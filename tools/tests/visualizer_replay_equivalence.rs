@@ -107,7 +107,7 @@ fn synthetic_generic_input_and_csv_replay_share_auxiliary_trace_outputs() -> Res
             early_fault_window_s: None,
         },
         VisualizerMountMode::Auto,
-        test_navigation_profile(),
+        FusionTuningConfig::default(),
         GnssOutageConfig::default(),
     )?;
 
@@ -155,7 +155,8 @@ fn generated_generic_replay() -> Result<GenericReplayInput> {
             vel_ned_mps: sample.vel_ned_mps,
             pos_std_m: gps_noise.pos_std_m,
             vel_std_mps: gps_noise.vel_std_mps,
-            heading_rad: None,
+            course_rad: None,
+            independent_heading_rad: None,
         })
         .collect::<Vec<_>>();
     let reference_attitude = measured
@@ -209,16 +210,10 @@ fn generated_generic_replay() -> Result<GenericReplayInput> {
     })
 }
 
-fn test_navigation_profile() -> FusionTuningConfig {
-    let mut profile = FusionTuningConfig::default();
-    profile.initialization.heading_prior_rad = Some(0.0);
-    profile
-}
-
 fn replay_config() -> GenericReplayJobConfig {
     GenericReplayJobConfig::complete(
         VisualizerMountMode::Auto,
-        test_navigation_profile(),
+        FusionTuningConfig::default(),
         GnssOutageConfig::default(),
     )
 }
@@ -262,7 +257,7 @@ fn gnss_csv(samples: &[GenericGnssSample]) -> String {
             sample.vel_std_mps[1],
             sample.vel_std_mps[2],
             sample
-                .heading_rad
+                .course_rad
                 .map(|heading| format!("{heading:.17}"))
                 .unwrap_or_else(|| "nan".to_string())
         )

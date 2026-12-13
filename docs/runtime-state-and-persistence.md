@@ -15,9 +15,12 @@ $t_g-\hat\tau$. `NavigationSolution.epoch_s` reports the resulting lag.
 Before initialization, 65 completed gravity windows retain their means, actual
 durations and end epochs for delayed-epoch selection. This capacity follows from
 the 64 retained raw apertures plus one preceding window; each completed window
-consumes at least one aperture. The records occupy 1,560 bytes before queue
-indices, about 1.5 KiB of additional facade storage. The filter core and its
-per-interval state size are unaffected, and no queue allocates memory.
+consumes at least one aperture. Each record includes both the force and gyro
+means. A pending motion alignment additionally retains a fixed-size
+preintegration factor and a bounded set of endpoint inputs; it does not retain
+an ever-growing trajectory. The main navigation state remains 21-dimensional,
+and no queue allocates memory. Current object sizes are reported in
+[](development/embedded-performance.md).
 
 Select latency to cover expected packet lateness and positive clock offset while
 remaining within queue capacity at the actual sensor rate. Capacity and lateness
@@ -65,16 +68,15 @@ does not clear an existing processing failure.
 ## Startup and coarse alignment
 
 `SensorFusion::from_prior` accepts the caller's valid local state and joint prior
-at an exact epoch. The convenience bootstrap instead requires a qualified
-stationary gravity window and an independent heading or explicit heading prior.
-It refines one joint startup distribution, including correction uncertainty.
-Moving startup requires a supplied prior; an old gravity window is not reused
-after detected motion while waiting for heading.
-While heading is unavailable, fresh nonoverlapping qualification windows
-replace older candidates in bounded history. Startup selects one window and an
-independent following gyro aperture at or before the physical receiver epoch.
-Explicitly considered calibration means remain fixed during this first
-likelihood as well as subsequent navigation.
+at an exact epoch. Automatic bootstrap first determines tilt from stationary
+gravity and then determines yaw from matched IMU/GNSS velocity increments.
+Subsequent motion transports the gravity and correction uncertainty; it does
+not treat an old gravity direction as a new stationary observation. Insufficient
+motion information keeps the local navigation state unavailable. A known
+mounting and independent heading can instead refine a supplied local prior
+while stationary. Both paths create one joint covariance, retaining shared
+IMU, receiver, geometry and timing noise. Explicitly considered calibration
+means retain their supplied values.
 
 Coarse alignment uses the same state, covariance and full accepted joint gain
 as navigation. The configured turn excitation and tilt uncertainty criteria
@@ -99,15 +101,20 @@ can cancel in car attitude; independent mounting uncertainty cannot be omitted.
 | --- | --- |
 | `NotReady` | No initialized navigation state. |
 | `Initializing` | Startup or coarse alignment is in progress. |
-| `Running` | Navigation is usable, GNSS is fresh and coarse criteria are met. |
+| `Running` | Navigation is usable, GNSS is fresh, its last result has no rejected blocks and coarse criteria are met. |
 | `DegradedDeadReckoning` | GNSS is stale while the retained navigation uncertainty remains usable. |
-| `Degraded` | The configured uncertainty or numerical criteria do not support usable navigation. |
+| `Degraded` | A receiver block is rejected, or uncertainty/numerical criteria do not support usable navigation. Inspect the reason mask and `navigation_usable` separately. |
 | `AwaitingGnssReseed` | An unsupported IMU gap or failed core aperture prevents continued processing. A fresh validated initialization is required. |
 
 The public `Stable` enum value is retained for interface continuity, but this
 baseline does not issue a qualified calibration-persistence verdict:
 `FusionHealth.stable` remains false. Small covariance alone cannot justify saving
 mounting or bias estimates as a known calibration.
+
+Receiver rejection health persists between fixes. An accepted velocity block
+does not hide a rejected position block, and IMU-only updates do not clear the
+warning. A subsequent clean receiver result clears it. This health reporting
+does not reset the filter, loosen innovation gates or change uncertainty.
 
 ## Ending a stream and restoring state
 

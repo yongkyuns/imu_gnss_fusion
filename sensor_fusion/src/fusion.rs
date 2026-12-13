@@ -2,6 +2,7 @@
 use crate::diagnostics::*;
 use crate::fusion_types::*;
 use crate::navigation::covariance::Udu;
+use crate::navigation::initialization::motion::MotionAlignment;
 use crate::navigation::initialization::{GravityObservation, refine_gravity_prior_with_policy};
 use crate::navigation::math::{self, Car, Ecef, Ned, Position, Rotation, Sensor, Vector3};
 use crate::navigation::prediction::ImuInput;
@@ -19,6 +20,7 @@ const GRAVITY_CAPACITY: usize = IMU_CAPACITY + 1;
 #[derive(Clone, Copy, Debug, Default)]
 struct GravityWindow {
     mean_specific_force: [f32; 3],
+    mean_angular_rate: [f32; 3],
     duration_s: f32,
     end_s: f64,
 }
@@ -36,6 +38,13 @@ struct BufferedImu {
     validity: ConstraintValidity,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct TurnQualification {
+    integral: [f32; 3],
+    duration_s: f32,
+    qualified: bool,
+}
+
 #[derive(Debug)]
 pub struct SensorFusion {
     config: Config,
@@ -49,15 +58,23 @@ pub struct SensorFusion {
     latest_imu: Option<ImuSample>,
     latest_gnss: Option<GnssSample>,
     gravity_sum: [f32; 3],
+    gravity_gyro_sum: [f32; 3],
     gravity_duration_s: f32,
     gravity: [GravityWindow; GRAVITY_CAPACITY],
     gravity_head: usize,
     gravity_len: usize,
+    stationary_gyro_reference: Option<GravityWindow>,
+    motion_alignment: Option<MotionAlignment>,
+    last_alignment_fix_s: Option<f64>,
     report: Option<StepReport>,
     fault: Option<RuntimeError>,
     initial_epoch_s: f64,
     last_accepted_gnss_s: Option<f64>,
+    // Receiver health persists between fixes, independently of IMU step reports
+    // and of whether another block from the same fix was accepted.
+    last_gnss_rejection_mask: u32,
     turn_angle_rad: f32,
+    turn_qualification: TurnQualification,
     distance_m: f32,
 }
 
@@ -67,7 +84,7 @@ impl Default for SensorFusion {
     }
 }
 impl SensorFusion {
-    /// Illustrative profile. A production system supplies a characterized Config.
+    /// Recorded-data baseline. A deployment supplies its characterized Config.
     pub fn new() -> Self {
         Self::with_config(Config::default()).expect("valid built-in navigation profile")
     }
@@ -86,9 +103,14 @@ impl SensorFusion {
             i.gravity_duration_s,
             i.max_stationary_speed_mps,
             i.max_stationary_gyro_radps,
+            i.stationary_gyro_change_gate,
             i.max_gravity_error_mps2,
             i.coarse_tilt_sigma_rad,
             i.minimum_turn_angle_rad,
+            i.motion_yaw_sigma_rad,
+            i.motion_window_max_s,
+            config.constraints.turn_qualification_s,
+            config.constraints.turn_confidence_sigma,
             config.health.gnss_stale_s,
             config.health.position_sigma_m,
             config.health.velocity_sigma_mps,
@@ -130,15 +152,21 @@ impl SensorFusion {
             latest_imu: None,
             latest_gnss: None,
             gravity_sum: [0.; 3],
+            gravity_gyro_sum: [0.; 3],
             gravity_duration_s: 0.,
             gravity: [GravityWindow::default(); GRAVITY_CAPACITY],
             gravity_head: 0,
             gravity_len: 0,
+            stationary_gyro_reference: None,
+            motion_alignment: None,
+            last_alignment_fix_s: None,
             report: None,
             fault: None,
             initial_epoch_s: 0.,
             last_accepted_gnss_s: None,
+            last_gnss_rejection_mask: 0,
             turn_angle_rad: 0.,
+            turn_qualification: TurnQualification::default(),
             distance_m: 0.,
         })
     }
@@ -310,6 +338,7 @@ impl SensorFusion {
         let stale = self
             .last_accepted_gnss_s
             .is_none_or(|t| filter.epoch_s() - t > f64::from(limits.gnss_stale_s));
+        let gnss_rejecting = self.last_gnss_rejection_mask != 0;
         let stopped = self.fault.is_some();
         let mut reasons = 0;
         if !self.mount_ready() {
@@ -317,6 +346,9 @@ impl SensorFusion {
         }
         if stale {
             reasons |= FUSION_HEALTH_REASON_GNSS_STALE;
+        }
+        if gnss_rejecting {
+            reasons |= FUSION_HEALTH_REASON_GNSS_REJECTING;
         }
         if uncertain {
             reasons |= FUSION_HEALTH_REASON_COVARIANCE_HIGH;
@@ -333,7 +365,7 @@ impl SensorFusion {
         }
         let state = if stopped {
             FusionState::AwaitingGnssReseed
-        } else if !usable {
+        } else if !usable || gnss_rejecting {
             FusionState::Degraded
         } else if stale {
             FusionState::DegradedDeadReckoning
@@ -346,7 +378,7 @@ impl SensorFusion {
             state,
             running: usable,
             stable: false,
-            degraded: !usable || stale,
+            degraded: !usable || stale || gnss_rejecting,
             navigation_usable: usable,
             reason_mask: reasons,
             metrics: FusionHealthMetrics {
@@ -354,9 +386,7 @@ impl SensorFusion {
                 distance_m: self.distance_m,
                 mount_sigma_max_deg: mount_sigma.to_degrees(),
                 attitude_sigma_max_deg: attitude_sigma.to_degrees(),
-                recent_gnss_issue_count: self.report.map_or(0, |r| {
-                    u32::from(r.diagnostics.rejected_mask() & 3 != 0 || r.timing_rejected)
-                }),
+                recent_gnss_issue_count: u32::from(gnss_rejecting),
                 ..FusionHealthMetrics::default()
             },
         }
@@ -390,8 +420,12 @@ impl SensorFusion {
         }
     }
 
-    fn profile_constraints(&self, sample: ImuSample) -> ConstraintValidity {
+    fn profile_constraints(&mut self, sample: ImuSample) -> ConstraintValidity {
         let policy = self.config.constraints;
+        // A completed window establishes rotation for following apertures. A
+        // noisy instantaneous gyro value is not evidence of mounting-tilt
+        // observability. This changes applicability only, never the raw inputs.
+        let turn_qualified = self.turn_qualification.qualified;
         let rate = self.filter.as_ref().map_or(0., |f| {
             let state = f.state();
             let corrected = math::add(sample.gyro_radps, state.b_omega.components);
@@ -406,9 +440,58 @@ impl SensorFusion {
                 .components[2]
                 .abs()
         });
+        if let (Some(filter), Some(previous)) = (self.filter.as_ref(), self.latest_imu) {
+            let duration = (sample.t_s - previous.t_s) as f32;
+            if self.fault.is_none()
+                && duration > 0.
+                && duration <= self.config.filter.max_interval_s
+                && sample
+                    .gyro_radps
+                    .iter()
+                    .chain(&sample.accel_mps2)
+                    .all(|x| x.is_finite())
+            {
+                for axis in 0..3 {
+                    self.turn_qualification.integral[axis] += sample.gyro_radps[axis] * duration;
+                }
+                self.turn_qualification.duration_s += duration;
+                let window = self.turn_qualification;
+                if window.duration_s >= policy.turn_qualification_s {
+                    let input = ImuInput {
+                        specific_force: [0.; 3],
+                        angular_rate: window.integral.map(|v| v / window.duration_s),
+                    };
+                    let model =
+                        navigation::measurement::gyro_turn::axial_rate(filter.state(), input);
+                    let state_variance = filter
+                        .covariance()
+                        .projected_variances(&model.h)
+                        .map_or(f32::INFINITY, |v| v[0]);
+                    let noise = self.config.filter.noise.imu.factor();
+                    let mean_variance = (0..6)
+                        .map(|column| {
+                            let value = (0..6)
+                                .map(|k| model.d[0][k] * noise[k][column])
+                                .sum::<f32>();
+                            value * value / window.duration_s
+                        })
+                        .sum::<f32>();
+                    // The current state can share noise with the completed
+                    // window. The sum of standard deviations bounds their
+                    // combined uncertainty without assuming independence.
+                    let lower_rate = (model.value[0] as f32).abs()
+                        - policy.turn_confidence_sigma
+                            * (libm::sqrtf(state_variance) + libm::sqrtf(mean_variance));
+                    self.turn_qualification = TurnQualification {
+                        qualified: lower_rate >= policy.min_turn_rate_radps,
+                        ..TurnQualification::default()
+                    };
+                }
+            }
+        }
         ConstraintValidity {
             rear_axle: policy.rear_axle,
-            gyro_turn: policy.gyro_turn && rate >= policy.min_turn_rate_radps,
+            gyro_turn: policy.gyro_turn && turn_qualified && rate >= policy.min_turn_rate_radps,
         }
     }
 
@@ -450,6 +533,10 @@ impl SensorFusion {
                 return Err(RuntimeError::ImuGap);
             }
             if self.filter.is_none() {
+                if duration > self.config.filter.max_interval_s {
+                    self.motion_alignment = None;
+                    self.clear_gravity_qualification();
+                }
                 self.accumulate_gravity(sample, duration);
             }
         }
@@ -458,7 +545,7 @@ impl SensorFusion {
             // Gravity-window samples are consumed only by the initialization
             // likelihood. Later raw apertures are retained until an exact-epoch
             // prior can be initialized from a receiver fix.
-            if self.filter.is_some() || had_gravity {
+            if self.filter.is_some() || self.motion_alignment.is_some() || had_gravity {
                 if self.imu_len == IMU_CAPACITY {
                     // Before any navigation prior exists this is a bounded raw
                     // input history, not discarded estimator information.
@@ -514,6 +601,7 @@ impl SensorFusion {
         if self.filter.is_some() {
             self.drain(sample.t_s - self.config.timing.buffer_latency_s)
         } else {
+            self.drain_alignment(sample.t_s - self.config.timing.buffer_latency_s)?;
             Ok(())
         }
     }
@@ -551,12 +639,16 @@ impl SensorFusion {
 
     fn clear_gravity_qualification(&mut self) {
         self.gravity_sum = [0.; 3];
+        self.gravity_gyro_sum = [0.; 3];
         self.gravity_duration_s = 0.;
         self.gravity_head = 0;
         self.gravity_len = 0;
-        self.imu.fill(None);
-        self.imu_head = 0;
-        self.imu_len = 0;
+        if self.motion_alignment.is_none() {
+            self.stationary_gyro_reference = None;
+            self.imu.fill(None);
+            self.imu_head = 0;
+            self.imu_len = 0;
+        }
     }
 
     fn accumulate_gravity(&mut self, sample: ImuSample, duration: f32) {
@@ -573,14 +665,29 @@ impl SensorFusion {
         }
         for k in 0..3 {
             self.gravity_sum[k] += sample.accel_mps2[k] * duration;
+            self.gravity_gyro_sum[k] += sample.gyro_radps[k] * duration;
         }
         self.gravity_duration_s += duration;
         if self.gravity_duration_s >= i.gravity_duration_s {
             let window = GravityWindow {
                 mean_specific_force: self.gravity_sum.map(|v| v / self.gravity_duration_s),
+                mean_angular_rate: self.gravity_gyro_sum.map(|v| v / self.gravity_duration_s),
                 duration_s: self.gravity_duration_s,
                 end_s: sample.t_s,
             };
+            if self
+                .stationary_gyro_reference
+                .is_some_and(|previous| !stationary_gyro_compatible(previous, window, &self.config))
+            {
+                // A speed/magnitude gate can admit body rocking or creeping.
+                // Do not replace the quiet bias/gravity observation with an
+                // incompatible window, or condition any estimator covariance
+                // on the selection. Keep the pending motion experiment and
+                // its last accepted gyro reference.
+                self.clear_gravity_qualification();
+                return;
+            }
+            self.stationary_gyro_reference = Some(window);
             let index = if self.gravity_len == GRAVITY_CAPACITY {
                 let index = self.gravity_head;
                 self.gravity_head = (self.gravity_head + 1) % GRAVITY_CAPACITY;
@@ -592,8 +699,178 @@ impl SensorFusion {
             };
             self.gravity[index] = window;
             self.gravity_sum = [0.; 3];
+            self.gravity_gyro_sum = [0.; 3];
             self.gravity_duration_s = 0.;
         }
+    }
+
+    /// Advance only completed apertures. A pending receiver fix stays inside
+    /// the retained raw history, just as it does during normal navigation.
+    fn drain_alignment(&mut self, watermark: f64) -> Result<(), RuntimeError> {
+        while self.motion_alignment.is_some() && self.imu_len > 0 {
+            let entry = self.imu[self.imu_head].ok_or(RuntimeError::InvalidInput)?;
+            if entry.interval.end_s > watermark {
+                break;
+            }
+            let alignment = self
+                .motion_alignment
+                .as_mut()
+                .ok_or(RuntimeError::InvalidInput)?;
+            if entry.interval.end_s > alignment.epoch_s() {
+                let interval = ImuInterval {
+                    start_s: alignment.epoch_s().max(entry.interval.start_s),
+                    ..entry.interval
+                };
+                if interval.start_s > alignment.epoch_s() {
+                    self.motion_alignment = None;
+                    self.clear_gravity_qualification();
+                    return Ok(());
+                }
+                alignment
+                    .propagate(interval, entry.measured_aperture_s)
+                    .map_err(initialization_error)?;
+            }
+            self.imu[self.imu_head] = None;
+            self.imu_head = (self.imu_head + 1) % IMU_CAPACITY;
+            self.imu_len -= 1;
+        }
+        Ok(())
+    }
+
+    fn try_motion_alignment(&mut self, gnss: GnssSample) -> Result<(), RuntimeError> {
+        if self.last_alignment_fix_s == Some(gnss.t_s)
+            || gnss.velocity_mode == VelocityMode::Unavailable
+        {
+            return Ok(());
+        }
+        let config = self.config.initialization;
+        let epoch = gnss.t_s - f64::from(config.delay_s);
+        if self.latest_imu.is_none_or(|imu| imu.t_s < epoch) {
+            return Ok(());
+        }
+        let observation = to_ecef(gnss)?;
+        let quiet = stationary_gnss(gnss, config.max_stationary_speed_mps);
+        let gravity = (0..self.gravity_len)
+            .rev()
+            .map(|offset| self.gravity[(self.gravity_head + offset) % GRAVITY_CAPACITY])
+            .find(|window| window.end_s <= epoch);
+
+        // Refresh the starting epoch while stopped. This is a new alignment
+        // experiment, not repeated conditioning of a navigation covariance.
+        if quiet && let Some(gravity) = gravity {
+            self.motion_alignment = Some(
+                MotionAlignment::new(
+                    observation,
+                    gravity.mean_specific_force,
+                    gravity.mean_angular_rate,
+                    gravity.duration_s,
+                    self.config,
+                )
+                .map_err(initialization_error)?,
+            );
+            self.last_alignment_fix_s = Some(gnss.t_s);
+            self.discard_imu_through(epoch);
+            return Ok(());
+        }
+        let Some(alignment) = self.motion_alignment.as_ref() else {
+            self.last_alignment_fix_s = Some(gnss.t_s);
+            return Ok(());
+        };
+        if epoch < alignment.epoch_s() {
+            return Err(RuntimeError::ObservationTooLate);
+        }
+        self.drain_alignment(epoch)?;
+        let Some(mut trial) = self.motion_alignment.clone() else {
+            return Ok(());
+        };
+        let mut finish_epoch = epoch;
+        if trial.epoch_s() < epoch {
+            let Some(entry) = self.imu[self.imu_head] else {
+                return Ok(());
+            };
+            if entry.interval.start_s > trial.epoch_s() || entry.interval.end_s < epoch {
+                return Ok(());
+            }
+            trial
+                .propagate(
+                    ImuInterval {
+                        start_s: trial.epoch_s(),
+                        end_s: epoch,
+                        input: entry.interval.input,
+                    },
+                    entry.measured_aperture_s,
+                )
+                .map_err(initialization_error)?;
+            finish_epoch = entry.interval.end_s;
+        }
+        self.last_alignment_fix_s = Some(gnss.t_s);
+        let Some((state, covariance)) = trial
+            .finish(observation, config.motion_yaw_sigma_rad, finish_epoch)
+            .map_err(initialization_error)?
+        else {
+            if epoch - trial.start_s() >= f64::from(config.motion_window_max_s) {
+                // Creep can precede useful acceleration for many seconds.
+                // Restart only the velocity-comparison span; keep the original
+                // gravity, relative attitude and correction uncertainty.
+                trial
+                    .rebase(observation, finish_epoch)
+                    .map_err(initialization_error)?;
+                self.motion_alignment = Some(trial);
+                self.discard_imu_through(finish_epoch);
+            }
+            return Ok(());
+        };
+        let lla = math::ecef_to_geodetic(state.x_e).ok_or(RuntimeError::InvalidInput)?;
+        let q_en = math::ned_to_ecef(lla[0], lla[1]).ok_or(RuntimeError::InvalidInput)?;
+        self.install_initial_prior(
+            state,
+            covariance,
+            finish_epoch,
+            Anchor {
+                position: state.x_e,
+                q_en,
+                lla: [lla[0].to_degrees(), lla[1].to_degrees(), lla[2]],
+            },
+        )
+    }
+
+    fn discard_imu_through(&mut self, epoch: f64) {
+        while self.imu_len > 0 {
+            let index = self.imu_head;
+            let Some(mut entry) = self.imu[index] else {
+                break;
+            };
+            if entry.interval.end_s <= epoch {
+                self.imu[index] = None;
+                self.imu_head = (index + 1) % IMU_CAPACITY;
+                self.imu_len -= 1;
+            } else {
+                entry.interval.start_s = entry.interval.start_s.max(epoch);
+                self.imu[index] = Some(entry);
+                break;
+            }
+        }
+    }
+
+    fn install_initial_prior(
+        &mut self,
+        state: NominalState,
+        prior: Udu<21>,
+        epoch: f64,
+        anchor: Anchor,
+    ) -> Result<(), RuntimeError> {
+        self.filter = Some(NavigationFilter::new(
+            self.config.filter,
+            state,
+            prior,
+            epoch,
+        )?);
+        self.anchor = Some(anchor);
+        self.initial_epoch_s = epoch;
+        self.last_accepted_gnss_s = Some(epoch);
+        self.motion_alignment = None;
+        self.discard_imu_through(epoch);
+        Ok(())
     }
 
     fn try_initialize(&mut self, gnss: GnssSample) -> Result<(), RuntimeError> {
@@ -601,6 +878,11 @@ impl SensorFusion {
             return Ok(());
         };
         let i = self.config.initialization;
+        if matches!(i.mount_mode, MountMode::Auto)
+            || gnss.heading_rad.or(i.heading_prior_rad).is_none()
+        {
+            return self.try_motion_alignment(gnss);
+        }
         if !stationary_gnss(gnss, i.max_stationary_speed_mps) {
             return Ok(());
         }
@@ -776,33 +1058,16 @@ impl SensorFusion {
             }
         }
         let prior = Udu::from_factor_in_place(&mut factor, 33).map_err(numeric)?;
-        self.filter = Some(NavigationFilter::new(
-            self.config.filter,
+        self.install_initial_prior(
             state,
             prior,
             epoch,
-        )?);
-        self.anchor = Some(Anchor {
-            position,
-            q_en,
-            lla: [gnss.lat_deg, gnss.lon_deg, gnss.height_m],
-        });
-        self.initial_epoch_s = epoch;
-        self.last_accepted_gnss_s = Some(epoch);
-        while self.imu_len > 0 {
-            let index = self.imu_head;
-            let mut entry = self.imu[index].ok_or(RuntimeError::InvalidInput)?;
-            if entry.interval.end_s <= epoch {
-                self.imu[index] = None;
-                self.imu_head = (index + 1) % IMU_CAPACITY;
-                self.imu_len -= 1;
-            } else {
-                entry.interval.start_s = epoch;
-                self.imu[index] = Some(entry);
-                break;
-            }
-        }
-        Ok(())
+            Anchor {
+                position,
+                q_en,
+                lla: [gnss.lat_deg, gnss.lon_deg, gnss.height_m],
+            },
+        )
     }
 
     fn drain(&mut self, watermark: f64) -> Result<(), RuntimeError> {
@@ -851,6 +1116,14 @@ impl SensorFusion {
                     return Err(error);
                 }
             };
+            if observation.is_some() {
+                self.last_gnss_rejection_mask = if report.timing_rejected {
+                    GNSS_EVENT_POSITION_REJECTED | GNSS_EVENT_VELOCITY_REJECTED
+                } else {
+                    u32::from(report.diagnostics.rejected_mask())
+                        & (GNSS_EVENT_POSITION_REJECTED | GNSS_EVENT_VELOCITY_REJECTED)
+                };
+            }
             if observation.is_some()
                 && !report.timing_rejected
                 && report.diagnostics.blocks[..2].iter().any(|b| b.accepted)
@@ -899,6 +1172,60 @@ impl SensorFusion {
     }
 }
 
+/// Consistency of two disjoint physical gyro means under stationary motion.
+///
+/// White-noise mean differences have covariance Qw (1/T0 + 1/T1). For
+/// Brownian gyro correction, integrating both window means gives the exact
+/// kernel center_spacing - (T0 + T1)/6. The completed windows share no raw
+/// apertures. A passing test does not identify zero body rate: a constant rate
+/// or a sufficiently gradual change remains confounded with gyro correction.
+fn stationary_gyro_compatible(
+    previous: GravityWindow,
+    next: GravityWindow,
+    config: &Config,
+) -> bool {
+    let mean_scale = libm::sqrtf(1. / previous.duration_s + 1. / next.duration_s);
+    let center_spacing =
+        (next.end_s - previous.end_s) as f32 + 0.5 * (previous.duration_s - next.duration_s);
+    let bias_span = center_spacing - (previous.duration_s + next.duration_s) / 6.;
+    if !bias_span.is_finite() || bias_span < 0. {
+        return false;
+    }
+    let bias_scale = libm::sqrtf(bias_span);
+    let imu = config.filter.noise.imu.factor();
+    let bias_clock = config.filter.noise.bias_clock.factor();
+    let mut rows = [[0.; 13]; 3];
+    for axis in 0..3 {
+        for source in 0..6 {
+            rows[axis][source] = imu[axis + 3][source] * mean_scale;
+        }
+        for source in 0..7 {
+            rows[axis][source + 6] = bias_clock[axis + 3][source] * bias_scale;
+        }
+    }
+    let Ok(covariance) = Udu::from_factor_in_place(&mut rows, 13) else {
+        return false;
+    };
+    let mut whitened = math::sub(next.mean_angular_rate, previous.mean_angular_rate);
+    let mut distance = 0.;
+    for axis in (0..3).rev() {
+        for later in axis + 1..3 {
+            whitened[axis] -= covariance.upper()[axis][later] * whitened[later];
+        }
+        let variance = covariance.pivots()[axis];
+        if variance == 0. {
+            // Deliberately exact input directions admit only an exact match;
+            // no variance floor is introduced to make a gate invertible.
+            if whitened[axis] != 0. {
+                return false;
+            }
+        } else {
+            distance += whitened[axis] * whitened[axis] / variance;
+        }
+    }
+    distance.is_finite() && distance <= config.initialization.stationary_gyro_change_gate
+}
+
 fn stationary_gnss(sample: GnssSample, limit: f32) -> bool {
     let speed = if sample.velocity_mode == VelocityMode::ThreeDimensional {
         norm(sample.vel_ned_mps)
@@ -921,6 +1248,16 @@ fn identity21() -> [[f32; 21]; 21] {
 }
 fn numeric(e: navigation::covariance::NumericalError) -> RuntimeError {
     RuntimeError::Filter(navigation::FilterError::Numerical(e))
+}
+fn initialization_error(e: navigation::initialization::InitializationError) -> RuntimeError {
+    use navigation::initialization::InitializationError;
+    match e {
+        InitializationError::Model(error) => {
+            RuntimeError::Filter(navigation::FilterError::Model(error))
+        }
+        InitializationError::Numerical(error) => numeric(error),
+        InitializationError::InvalidObservation => RuntimeError::InvalidInput,
+    }
 }
 fn to_ecef(g: GnssSample) -> Result<GnssObservation, RuntimeError> {
     let dimensions = match g.velocity_mode {
@@ -1003,4 +1340,150 @@ fn to_ecef(g: GnssSample) -> Result<GnssObservation, RuntimeError> {
         velocity_projection,
         covariance: MeasurementCovariance::from_factor(factor).map_err(numeric)?,
     })
+}
+
+#[cfg(test)]
+mod stationary_gyro_tests {
+    use super::*;
+    use crate::navigation::SpectralDensity;
+
+    fn window(end_s: f64, rate: [f32; 3]) -> GravityWindow {
+        GravityWindow {
+            mean_specific_force: [0., 0., -9.80665],
+            mean_angular_rate: rate,
+            duration_s: 1.,
+            end_s,
+        }
+    }
+
+    #[test]
+    fn quiet_gate_retains_correlated_axes_and_exact_directions() {
+        let mut config = Config::default();
+        let mut intensity = [[0.; 6]; 6];
+        for axis in 0..3 {
+            intensity[axis + 3][axis + 3] = 1e-7;
+        }
+        intensity[3][4] = 0.99e-7;
+        intensity[4][3] = 0.99e-7;
+        config.filter.noise.imu = SpectralDensity::correlated(intensity).unwrap();
+        config.filter.noise.bias_clock = SpectralDensity::diagonal([0.; 7]).unwrap();
+        let previous = window(1., [0.; 3]);
+        // A diagonal-only gate rejects the common direction and accepts the
+        // small difference direction: both decisions would be incorrect.
+        assert!(stationary_gyro_compatible(
+            previous,
+            window(2., [0.0017, 0.0017, 0.]),
+            &config,
+        ));
+        assert!(!stationary_gyro_compatible(
+            previous,
+            window(2., [0.0003, -0.0003, 0.]),
+            &config,
+        ));
+
+        config.filter.noise.imu = SpectralDensity::diagonal([0.; 6]).unwrap();
+        assert!(stationary_gyro_compatible(
+            previous,
+            window(2., [0.; 3]),
+            &config
+        ));
+        assert!(!stationary_gyro_compatible(
+            previous,
+            window(2., [1e-12, 0., 0.]),
+            &config,
+        ));
+    }
+
+    #[test]
+    fn quiet_gate_integrates_bias_drift_over_disjoint_unequal_means() {
+        let mut config = Config::default();
+        config.filter.noise.imu = SpectralDensity::diagonal([0.; 6]).unwrap();
+        config.filter.noise.bias_clock =
+            SpectralDensity::diagonal([0., 0., 0., 1., 1., 1., 0.]).unwrap();
+        let previous = GravityWindow {
+            duration_s: 2.,
+            ..window(2., [0.; 3])
+        };
+        // Integrating the Brownian covariance min(s,t) over both means
+        // distinguishes their uncertainty from two point observations.
+        let next = GravityWindow {
+            duration_s: 2.,
+            ..window(5., [1., 0., 0.])
+        };
+        // Equal two-second means separated by one second: 3 - 4/6 = 7/3.
+        config.initialization.stationary_gyro_change_gate = 0.42;
+        assert!(!stationary_gyro_compatible(previous, next, &config));
+        config.initialization.stationary_gyro_change_gate = 0.44;
+        assert!(stationary_gyro_compatible(previous, next, &config));
+        let unequal = GravityWindow {
+            duration_s: 1.,
+            ..window(4., [1., 0., 0.])
+        };
+        // Unequal means [0,2] and [3,4]: center spacing 2.5 minus 3/6 = 2.
+        config.initialization.stationary_gyro_change_gate = 0.49;
+        assert!(!stationary_gyro_compatible(previous, unequal, &config));
+        config.initialization.stationary_gyro_change_gate = 0.51;
+        assert!(stationary_gyro_compatible(previous, unequal, &config));
+    }
+
+    #[test]
+    fn incompatible_quiet_gyro_preserves_pending_alignment_at_different_sample_rates() {
+        for samples in [64, 256] {
+            let mut fusion = SensorFusion::new();
+            let previous = window(120., [-0.0010426382, -0.010574156, 0.00568668]);
+            let receiver = GnssSample {
+                t_s: previous.end_s,
+                lat_deg: 43.,
+                lon_deg: -79.,
+                height_m: 100.,
+                vel_ned_mps: [0.; 3],
+                velocity_mode: VelocityMode::ThreeDimensional,
+                pos_std_m: [1.; 3],
+                vel_std_mps: [0.1; 3],
+                velocity_covariance_ned: None,
+                heading_rad: None,
+            };
+            fusion.latest_gnss = Some(receiver);
+            fusion.stationary_gyro_reference = Some(previous);
+            fusion.gravity[0] = previous;
+            fusion.gravity_len = 1;
+            fusion.motion_alignment = Some(
+                MotionAlignment::new(
+                    to_ecef(receiver).unwrap(),
+                    previous.mean_specific_force,
+                    previous.mean_angular_rate,
+                    previous.duration_s,
+                    fusion.config,
+                )
+                .unwrap(),
+            );
+            let duration = 1. / samples as f32;
+            for second in 0..3 {
+                for sample in 1..=samples {
+                    fusion.accumulate_gravity(
+                        ImuSample {
+                            t_s: 120. + f64::from(second) + f64::from(sample) / f64::from(samples),
+                            gyro_radps: if second < 2 {
+                                // Actual one-second departure mean from the stop/go
+                                // recording; all original magnitude gates admit it.
+                                [0.002352104, -0.011328406, 0.0050900467]
+                            } else {
+                                previous.mean_angular_rate
+                            },
+                            accel_mps2: previous.mean_specific_force,
+                        },
+                        duration,
+                    );
+                }
+                assert!(fusion.motion_alignment.is_some());
+                if second < 2 {
+                    assert_eq!(fusion.gravity_len, 0);
+                    assert_eq!(fusion.stationary_gyro_reference.unwrap().end_s, 120.);
+                } else {
+                    assert_eq!(fusion.gravity_len, 1);
+                    assert_eq!(fusion.stationary_gyro_reference.unwrap().end_s, 123.);
+                }
+            }
+        }
+    }
 }

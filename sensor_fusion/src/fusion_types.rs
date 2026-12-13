@@ -49,11 +49,18 @@ pub enum VelocityMode {
 
 #[derive(Clone, Copy, Debug)]
 pub enum MountMode {
-    /// Gravity supplies an initial tilt seed, with uncertain vehicle bank.
-    /// Mounting yaw must already lie in the local prior's convergence basin.
+    /// Gravity supplies sensor tilt; matched IMU/GNSS velocity increments
+    /// determine sensor yaw before the local navigation filter is created.
     Auto,
     /// Sensor-to-car q_cs, scalar-first Hamilton; never the inverse rotation.
     Manual([f32; 4]),
+}
+
+/// Velocity alone leaves the car's forward direction ambiguous by 180 degrees.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InitialTravelDirection {
+    Forward,
+    Reverse,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct InitializationConfig {
@@ -61,6 +68,11 @@ pub struct InitializationConfig {
     pub gravity_duration_s: f32,
     pub max_stationary_speed_mps: f32,
     pub max_stationary_gyro_radps: f32,
+    /// Squared Mahalanobis limit for the change between disjoint quiet gyro
+    /// means, using configured white intensity and bias random-walk intensity.
+    /// A consistency check; constant or sufficiently slow body rotation can
+    /// still be indistinguishable from gyro correction drift.
+    pub stationary_gyro_change_gate: f32,
     pub max_gravity_error_mps2: f32,
     /// One-sigma residual acceleration during the independent gravity window.
     /// This physical uncertainty is separate from the stationarity gate above.
@@ -68,6 +80,13 @@ pub struct InitializationConfig {
     /// Locally valid car-heading prior at stationary initialization, radians.
     /// A moving start instead supplies a complete prior through from_prior.
     pub heading_prior_rad: Option<f32>,
+    /// Largest one-sigma yaw uncertainty admitted by motion alignment. The
+    /// actual derived covariance is retained when the navigation state starts.
+    pub motion_yaw_sigma_rad: f32,
+    /// Maximum duration of one matched IMU/GNSS alignment span.
+    pub motion_window_max_s: f32,
+    /// Direction of the first motion used to identify the car's forward axis.
+    pub initial_travel_direction: InitialTravelDirection,
     /// Independent startup standard deviations in the 21-coordinate block order.
     /// Position/velocity/car-attitude entries are in local NED; corrections in
     /// sensor axes and mounting entries in car axes. The initializer maps these
@@ -93,6 +112,11 @@ pub struct ConstraintPolicy {
     /// The deployment profile warrants negligible transverse car angular rate.
     pub gyro_turn: bool,
     pub min_turn_rate_radps: f32,
+    /// Duration of the independent completed gyro window used to establish
+    /// sustained rotation. Prediction and observations still use every raw IMU.
+    pub turn_qualification_s: f32,
+    /// Required distance from zero rotation, in projected standard deviations.
+    pub turn_confidence_sigma: f32,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct HealthLimits {
@@ -110,15 +134,15 @@ pub struct Config {
     pub health: HealthLimits,
 }
 
-/// An illustrative SI-unit profile, not an IMU/receiver characterization.
-/// Production deployments provide measured noise intensities and joint priors.
+/// Baseline physical profile for the committed automotive recordings.
+/// IMU white noise and gyro drift are bounded from raw quiet intervals; the
+/// remaining priors and motion residuals require deployment characterization.
 impl Default for Config {
     fn default() -> Self {
-        let imu = SpectralDensity::diagonal([9e-4, 9e-4, 9e-4, 2.5e-5, 2.5e-5, 2.5e-5])
+        let imu = SpectralDensity::diagonal([1e-4, 1e-4, 1e-4, 1e-7, 1e-7, 1e-7])
             .expect("positive example intensity");
-        let bias_clock =
-            SpectralDensity::diagonal([1e-10, 1e-10, 1e-10, 1e-12, 1e-12, 1e-12, 1e-10])
-                .expect("positive example intensity");
+        let bias_clock = SpectralDensity::diagonal([1e-10, 1e-10, 1e-10, 1e-9, 1e-9, 1e-9, 1e-10])
+            .expect("positive example intensity");
         let rear_axle =
             SpectralDensity::diagonal([0.05, 0.05]).expect("positive example intensity");
         let gyro_turn =
@@ -141,9 +165,13 @@ impl Default for Config {
                 gravity_duration_s: 1.0,
                 max_stationary_speed_mps: 0.35,
                 max_stationary_gyro_radps: 0.03,
+                stationary_gyro_change_gate: 16.266237,
                 max_gravity_error_mps2: 0.3,
                 gravity_residual_std_mps2: 0.1,
                 heading_prior_rad: None,
+                motion_yaw_sigma_rad: 0.35,
+                motion_window_max_s: 10.,
+                initial_travel_direction: InitialTravelDirection::Forward,
                 prior_std: [
                     10., 10., 15., 1., 1., 1., 0.09, 0.09, 0.18, 0.15, 0.15, 0.15, 0.002, 0.002,
                     0.002, 0.15, 0.15, 0.18, 0.01, 0.25, 0.5,
@@ -161,6 +189,8 @@ impl Default for Config {
                 rear_axle: true,
                 gyro_turn: true,
                 min_turn_rate_radps: 0.03,
+                turn_qualification_s: 1.,
+                turn_confidence_sigma: 3.,
             },
             health: HealthLimits {
                 gnss_stale_s: 5.,

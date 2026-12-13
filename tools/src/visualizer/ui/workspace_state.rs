@@ -264,6 +264,11 @@ impl WorkspaceState {
         self.applied.is_some() && !data.navigation_initialized
     }
 
+    pub fn navigation_health_warning(&self, data: &PlotData) -> Option<&'static str> {
+        self.applied.as_ref()?;
+        super::state::navigation_health_warning(data)
+    }
+
     pub fn set_plot_visible(&mut self, plot: AnalysisPlot, visible: bool) {
         if visible && !self.plots.contains(&plot) {
             self.plots.push(plot);
@@ -394,6 +399,40 @@ mod tests {
             "Replay complete: navigation initialized"
         );
         assert_eq!(data.imu_raw_gyro[0].points, [[0.0, 0.0]]);
+    }
+
+    #[test]
+    fn degraded_receiver_health_remains_visible_until_a_new_result_is_applied() {
+        let mut workspace = WorkspaceState::default();
+        let mut data = PlotData {
+            navigation_initialized: true,
+            navigation_degraded: true,
+            navigation_health_reason_mask: sensor_fusion::FUSION_HEALTH_REASON_GNSS_REJECTING,
+            ..Default::default()
+        };
+        assert!(workspace.navigation_health_warning(&data).is_none());
+        workspace.applied = Some(RunSnapshot {
+            label: "Recording".into(),
+            settings: "{}".into(),
+        });
+        assert!(!workspace.initialization_incomplete(&data));
+        let warning = workspace.navigation_health_warning(&data).unwrap();
+        assert!(warning.contains("GNSS position or velocity updates were being rejected"));
+        assert_eq!(
+            super::super::state::replay_completion_status(&data),
+            "Replay complete: navigation degraded (GNSS updates rejected)"
+        );
+        workspace.pending = workspace.applied.clone();
+        assert_eq!(workspace.navigation_health_warning(&data), Some(warning));
+        assert!(data.navigation_cmp_pos.is_empty());
+
+        data.navigation_degraded = false;
+        data.navigation_health_reason_mask = 0;
+        assert!(workspace.navigation_health_warning(&data).is_none());
+        assert_eq!(
+            super::super::state::replay_completion_status(&data),
+            "Replay complete: navigation initialized"
+        );
     }
 
     #[test]

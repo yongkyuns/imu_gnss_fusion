@@ -1,6 +1,6 @@
-//! Controlled local convergence on committed recordings, not cold-start capture.
+//! Recorded-data checks for default startup and controlled local convergence.
 //!
-//! The installation prior deliberately uses the mature recorded reference, then
+//! The local-prior experiment deliberately uses the mature recorded reference, then
 //! receives the SAME +5 degree car-roll perturbation in every recording. Early
 //! reference mount rows contain zero seeds and partially converged estimates;
 //! they cannot supply a known local installation prior. Only the initial pose
@@ -13,7 +13,6 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use flate2::read::GzDecoder;
-use sensor_fusion::Config;
 use sensor_fusion::navigation::covariance::Udu;
 use sensor_fusion::navigation::math::{self, Car, Ned, Rotation, Sensor, Vector3};
 use sensor_fusion::navigation::prediction::ImuInput;
@@ -21,6 +20,7 @@ use sensor_fusion::navigation::{
     ConstraintValidity, GnssObservation, ImuInterval, MeasurementCovariance, NavigationFilter,
     NominalState, Observations, Phase, VelocityProjection,
 };
+use sensor_fusion::{Config, GnssSample, ImuSample, SensorFusion, VelocityMode};
 
 const DATASETS: [&str; 9] = [
     "urban-short-turn-loop-nominal-001",
@@ -120,6 +120,522 @@ fn known_installation_prior_converges_on_recorded_turns() {
         "recorded local-prior regressions:\n{}",
         failures.join("\n")
     );
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct ErrorSummary {
+    samples: usize,
+    squared_sum: f64,
+    maximum: f64,
+    last: f64,
+}
+
+impl ErrorSummary {
+    fn add(&mut self, error: f64) {
+        assert!(error.is_finite(), "nonfinite recorded navigation error");
+        self.samples += 1;
+        self.squared_sum += error * error;
+        self.maximum = self.maximum.max(error.abs());
+        self.last = error;
+    }
+
+    fn rms(self) -> f64 {
+        (self.squared_sum / self.samples as f64).sqrt()
+    }
+}
+
+#[derive(Debug, Default)]
+struct TrackingSummary {
+    horizontal_m: ErrorSummary,
+    vertical_m: ErrorSummary,
+    velocity_mps: ErrorSummary,
+}
+
+impl TrackingSummary {
+    fn add(&mut self, position_ned: [f32; 3], velocity: [f32; 3]) {
+        self.horizontal_m
+            .add(f64::from(position_ned[0].hypot(position_ned[1])));
+        self.vertical_m.add(f64::from(position_ned[2]));
+        self.velocity_mps.add(norm(velocity));
+    }
+}
+
+/// Match the demo acquisition ordering, without input decimation, a supplied
+/// installation, or a reference-derived heading. Observers only evaluate the
+/// completed navigation state and cannot change the filter's inputs or prior.
+fn replay_default(recording: &Recording, mut observe: impl FnMut(&SensorFusion)) -> SensorFusion {
+    let mut fusion = SensorFusion::with_config(Config::default()).unwrap();
+    let mut imu_index = 0;
+    let mut receiver_index = 0;
+    let mut last_epoch = None;
+    while imu_index < recording.imu.len() || receiver_index < recording.gnss.len() {
+        let imu_next = match (
+            recording.imu.get(imu_index),
+            recording.gnss.get(receiver_index),
+        ) {
+            (Some(imu), Some(fix)) => imu.time <= fix.time,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => break,
+        };
+        let (input_epoch, update) = if imu_next {
+            let sample = recording.imu[imu_index];
+            imu_index += 1;
+            (
+                sample.time,
+                fusion.process_imu(ImuSample {
+                    t_s: sample.time,
+                    gyro_radps: sample.input.angular_rate,
+                    accel_mps2: sample.input.specific_force,
+                }),
+            )
+        } else {
+            let fix = recording.gnss[receiver_index];
+            receiver_index += 1;
+            (
+                fix.time,
+                fusion.process_gnss(GnssSample {
+                    t_s: fix.time,
+                    lat_deg: fix.lla[0],
+                    lon_deg: fix.lla[1],
+                    height_m: fix.lla[2],
+                    vel_ned_mps: fix.velocity,
+                    velocity_mode: VelocityMode::ThreeDimensional,
+                    pos_std_m: fix.position_std,
+                    vel_std_mps: fix.velocity_std,
+                    velocity_covariance_ned: None,
+                    heading_rad: None,
+                }),
+            )
+        };
+        assert!(
+            update.error.is_none(),
+            "input at {input_epoch}: {:?}",
+            update.error
+        );
+        if let Some(filter) = fusion.navigation()
+            && last_epoch != Some(filter.epoch_s())
+        {
+            last_epoch = Some(filter.epoch_s());
+            observe(&fusion);
+        }
+    }
+    assert!(
+        fusion.navigation().is_some(),
+        "default raw replay never initialized"
+    );
+    assert!(
+        fusion.end_trip().error.is_none(),
+        "final buffered apertures failed"
+    );
+    fusion
+}
+
+/// Availability and numerical robustness gate for every supported raw fixture.
+/// Accuracy is evaluated separately by the targeted tracking tests; a degraded
+/// final status is legitimate when the receiver's observations are inconsistent.
+#[test]
+#[ignore = "committed all-recording default-startup gate; run dedicated release CI command"]
+#[allow(clippy::assertions_on_constants)]
+fn default_startup_completes_all_bundled_recordings() {
+    assert!(
+        !cfg!(debug_assertions),
+        "run this recorded-data gate with --release"
+    );
+    for dataset in DATASETS {
+        println!("default raw replay: {dataset}");
+        let recording = Recording::load(&dataset_root().join(dataset)).unwrap();
+        let mut initialized_s = None;
+        let fusion = replay_default(&recording, |fusion| {
+            initialized_s.get_or_insert(fusion.navigation().unwrap().epoch_s());
+        });
+        let final_epoch = fusion.navigation().unwrap().epoch_s();
+        assert_eq!(final_epoch, recording.imu.last().unwrap().time);
+        assert!(
+            fusion.solution().is_some(),
+            "{dataset}: invalid final solution"
+        );
+        println!(
+            "{dataset}: initialized={initialized_s:?}, final epoch={final_epoch}, \
+            raw IMU={}, GNSS={}, final health={:?}",
+            recording.imu.len(),
+            recording.gnss.len(),
+            fusion.health()
+        );
+    }
+}
+
+/// End-to-end acceptance criteria for the demo's unchanged physical profile.
+/// Reference values are used only for evaluation after the raw update. The
+/// historical heading column is ordinary course, including zero placeholders
+/// at rest, and cannot supply an independent heading observation.
+#[test]
+#[ignore = "committed default-startup full-navigation regression; run dedicated release CI command"]
+#[allow(clippy::assertions_on_constants)]
+fn covered_parking_default_startup_tracks_recorded_navigation() {
+    assert!(
+        !cfg!(debug_assertions),
+        "run this recorded-data gate with --release"
+    );
+    let recording =
+        Recording::load(&dataset_root().join("covered-parking-urban-drive-gnss-outage-001"))
+            .unwrap();
+    let mut initialized_s = None;
+    let mut ready_s = None;
+    let mut next_sample_s = 0.;
+    let mut initial_accelerometer_correction = 0.;
+    let mut startup = TrackingSummary::default();
+    let mut preoutage = TrackingSummary::default();
+    let mut outage = TrackingSummary::default();
+    let mut recovery = TrackingSummary::default();
+    let mut moving_attitude_deg = ErrorSummary::default();
+    let mut moving_heading_deg = ErrorSummary::default();
+    let mut tail_mount_tilt_deg = ErrorSummary::default();
+    let mut gnss_blocks = [[0_usize; 2]; 2];
+    let mut timing_rejected = 0;
+    let mut recovered_fix_s = None;
+    let final_epoch = recording.imu.last().unwrap().time;
+
+    replay_default(&recording, |fusion| {
+        let filter = fusion.navigation().unwrap();
+        let epoch = filter.epoch_s();
+        if initialized_s.is_none() {
+            initialized_s = Some(epoch);
+            initial_accelerometer_correction = norm(filter.state().b_f.components);
+        }
+        if fusion.mount_ready() && ready_s.is_none() {
+            ready_s = Some(epoch);
+        }
+        if let Some(report) = fusion.diagnostics() {
+            if (300. ..1122.5).contains(&epoch) {
+                for (index, counts) in gnss_blocks.iter_mut().enumerate() {
+                    let block = report.diagnostics.blocks[index];
+                    if block.present {
+                        counts[usize::from(!block.accepted)] += 1;
+                    }
+                }
+                timing_rejected += usize::from(report.timing_rejected);
+            }
+            if (1250. ..1280.).contains(&epoch)
+                && report.diagnostics.blocks[..2]
+                    .iter()
+                    .all(|b| b.present && b.accepted)
+                && recovered_fix_s.is_none()
+            {
+                recovered_fix_s = Some(epoch);
+            }
+        }
+        if epoch < next_sample_s {
+            return;
+        }
+        next_sample_s = epoch.floor() + 1.;
+        let solution = fusion.solution().expect("finite navigation covariance");
+        let state = filter.state();
+        let reference = nearest(&recording.position, epoch, |p| p.time).unwrap();
+        // The reference export has a 2.54s gap near 481s. Navigation still
+        // consumes every raw input; a missing reference cannot define an error.
+        if (reference.time - epoch).abs() > 0.05 {
+            return;
+        }
+        let ref_ecef = math::geodetic_to_ecef(
+            reference.lla[0].to_radians(),
+            reference.lla[1].to_radians(),
+            reference.lla[2],
+        )
+        .unwrap();
+        let q_ne = math::ned_to_ecef(reference.lla[0].to_radians(), reference.lla[1].to_radians())
+            .unwrap()
+            .inverse();
+        let position_error = q_ne
+            .rotate(Vector3::new(core::array::from_fn(|i| {
+                (state.x_e.components[i] - ref_ecef.components[i]) as f32
+            })))
+            .components;
+        let velocity = q_ne.rotate(state.v_e).components;
+        let velocity_error = core::array::from_fn(|i| velocity[i] - reference.velocity[i]);
+        if epoch < 300. {
+            startup.add(position_error, velocity_error);
+        }
+        if (300. ..1122.5).contains(&epoch) {
+            preoutage.add(position_error, velocity_error);
+        }
+        if (1122.5..1250.).contains(&epoch) {
+            outage.add(position_error, velocity_error);
+        }
+        if (1280. ..1310.).contains(&epoch) {
+            recovery.add(position_error, velocity_error);
+        }
+
+        // Recorded pitch becomes nearly +/-90 degrees at some stationary fixes
+        // because the reference uses velocity direction. Evaluate attitude only
+        // when receiver speed supplies a meaningful direction of travel.
+        let fix = nearest(&recording.gnss, epoch, |g| g.time).unwrap();
+        if (300. ..1122.5).contains(&epoch)
+            && (fix.time - epoch).abs() < 0.6
+            && fix.velocity[0].hypot(fix.velocity[1]) >= 3.
+        {
+            let attitude = nearest(&recording.attitude, epoch, |a| a.time).unwrap();
+            assert!(
+                (attitude.time - epoch).abs() <= 0.05,
+                "reference attitude gap"
+            );
+            let actual = q_ne.compose(&state.car_attitude()).quaternion();
+            let expected = quaternion(attitude.degrees);
+            let dot = actual
+                .iter()
+                .zip(expected)
+                .map(|(a, b)| f64::from(*a) * f64::from(b))
+                .sum::<f64>();
+            moving_attitude_deg.add(2. * dot.abs().clamp(0., 1.).acos().to_degrees());
+            let [w, x, y, z] = actual.map(f64::from);
+            let yaw = (2. * (w * z + x * y)).atan2(1. - 2. * (y * y + z * z));
+            let error = yaw - attitude.degrees[2].to_radians();
+            moving_heading_deg.add(error.sin().atan2(error.cos()).to_degrees());
+        }
+        if epoch >= final_epoch - 60. {
+            let reference = nearest(&recording.mount, epoch, |m| m.time).unwrap();
+            tail_mount_tilt_deg.add(tilt_degrees(
+                state.q_cs,
+                legacy_mount(reference.degrees).unwrap(),
+            ));
+        }
+        assert!(solution.velocity_n.iter().all(|x| x.is_finite()));
+    });
+    println!(
+        "covered parking default: initialized={initialized_s:?}, ready={ready_s:?}, \
+        initial accelerometer correction={initial_accelerometer_correction}, \
+        receiver blocks [accepted,rejected]={gnss_blocks:?}, timing_rejected={timing_rejected}, \
+        recovered fix={recovered_fix_s:?}\nstartup={startup:?}\npreoutage={preoutage:?}\noutage={outage:?}\n\
+        recovery={recovery:?}\nmoving attitude={moving_attitude_deg:?}, \
+        moving heading={moving_heading_deg:?}, tail mount tilt={tail_mount_tilt_deg:?}"
+    );
+
+    // These are application acceptance bounds, not parameters used by the
+    // filter. They reject divergence while allowing the recorded receiver's
+    // metre-scale errors and differences between reference estimators.
+    assert!(
+        initialized_s.is_some_and(|t| t < 300.),
+        "initialization missed early driving excitation"
+    );
+    assert!(
+        initial_accelerometer_correction < 1.,
+        "gravity mismatch became an implausible bias"
+    );
+    assert!(
+        startup.horizontal_m.rms() < 10.,
+        "startup horizontal RMS: {startup:?}"
+    );
+    assert!(
+        startup.velocity_mps.rms() < 2.,
+        "startup velocity RMS: {startup:?}"
+    );
+    assert!(
+        ready_s.is_some_and(|t| t < 1122.5),
+        "mount tilt did not converge before outage"
+    );
+    assert!(
+        preoutage.horizontal_m.samples >= 750,
+        "insufficient preoutage navigation coverage"
+    );
+    assert!(
+        preoutage.horizontal_m.rms() < 5.,
+        "preoutage horizontal RMS: {preoutage:?}"
+    );
+    assert!(
+        preoutage.vertical_m.rms() < 10.,
+        "preoutage vertical RMS: {preoutage:?}"
+    );
+    assert!(
+        preoutage.velocity_mps.rms() < 1.,
+        "preoutage velocity RMS: {preoutage:?}"
+    );
+    assert!(moving_attitude_deg.samples >= 500);
+    assert!(
+        moving_attitude_deg.rms() < 5.,
+        "moving attitude: {moving_attitude_deg:?}"
+    );
+    assert!(
+        moving_heading_deg.rms() < 5.,
+        "moving heading: {moving_heading_deg:?}"
+    );
+    for [accepted, rejected] in gnss_blocks {
+        assert!(
+            accepted > 1400 && accepted > 9 * rejected,
+            "receiver aiding was lost"
+        );
+    }
+    assert!(
+        outage.horizontal_m.samples >= 120,
+        "outage trajectory missing"
+    );
+    assert!(
+        recovered_fix_s.is_some(),
+        "receiver did not recover within 30 seconds"
+    );
+    assert!(recovery.horizontal_m.samples >= 25);
+    assert!(
+        recovery.horizontal_m.rms() < 5.,
+        "postoutage horizontal RMS: {recovery:?}"
+    );
+    assert!(
+        recovery.velocity_mps.rms() < 1.,
+        "postoutage velocity RMS: {recovery:?}"
+    );
+    assert!(tail_mount_tilt_deg.samples >= 50 && tail_mount_tilt_deg.maximum < 3.);
+}
+
+/// This recording creeps for longer than one alignment window after its last
+/// quiet gravity observation. Startup must preserve that gravity information
+/// while rebasing velocity differences, rather than wait for the next stop.
+#[test]
+#[ignore = "committed slow-creep startup regression; run dedicated release CI command"]
+#[allow(clippy::assertions_on_constants)]
+fn stop_go_default_alignment_survives_slow_creep_before_acceleration() {
+    assert!(
+        !cfg!(debug_assertions),
+        "run this recorded-data gate with --release"
+    );
+    let recording = Recording::load(&dataset_root().join("urban-stop-go-large-mount-001")).unwrap();
+    let mut initialized_s = None;
+    let mut ready_s = None;
+    let mut initial_accelerometer_correction = 0.;
+    let mut next_sample_s = 0.;
+    let mut startup = TrackingSummary::default();
+    let mut tracking = TrackingSummary::default();
+    let mut moving_heading_deg = ErrorSummary::default();
+    let mut tail_mount_tilt_deg = ErrorSummary::default();
+    let mut gnss_blocks = [[0_usize; 2]; 2];
+    let final_epoch = recording.imu.last().unwrap().time;
+
+    let fusion = replay_default(&recording, |fusion| {
+        let filter = fusion.navigation().unwrap();
+        let epoch = filter.epoch_s();
+        let state = filter.state();
+        if initialized_s.is_none() {
+            initialized_s = Some(epoch);
+            initial_accelerometer_correction = norm(state.b_f.components);
+        }
+        if fusion.mount_ready() && ready_s.is_none() {
+            ready_s = Some(epoch);
+        }
+        if let Some(report) = fusion.diagnostics() {
+            for (index, counts) in gnss_blocks.iter_mut().enumerate() {
+                let block = report.diagnostics.blocks[index];
+                if block.present {
+                    counts[usize::from(!block.accepted)] += 1;
+                }
+            }
+        }
+        if epoch < next_sample_s {
+            return;
+        }
+        next_sample_s = epoch.floor() + 1.;
+        let reference = nearest(&recording.position, epoch, |p| p.time).unwrap();
+        if (reference.time - epoch).abs() > 0.05 {
+            return;
+        }
+        let ref_ecef = math::geodetic_to_ecef(
+            reference.lla[0].to_radians(),
+            reference.lla[1].to_radians(),
+            reference.lla[2],
+        )
+        .unwrap();
+        let q_ne = math::ned_to_ecef(reference.lla[0].to_radians(), reference.lla[1].to_radians())
+            .unwrap()
+            .inverse();
+        let position_error = q_ne
+            .rotate(Vector3::new(core::array::from_fn(|i| {
+                (state.x_e.components[i] - ref_ecef.components[i]) as f32
+            })))
+            .components;
+        let velocity = q_ne.rotate(state.v_e).components;
+        let velocity_error = core::array::from_fn(|i| velocity[i] - reference.velocity[i]);
+        if epoch < 200. {
+            startup.add(position_error, velocity_error);
+        } else {
+            tracking.add(position_error, velocity_error);
+        }
+        let fix = nearest(&recording.gnss, epoch, |g| g.time).unwrap();
+        if epoch >= 200.
+            && (fix.time - epoch).abs() < 0.6
+            && fix.velocity[0].hypot(fix.velocity[1]) >= 3.
+        {
+            let attitude = nearest(&recording.attitude, epoch, |a| a.time).unwrap();
+            assert!(
+                (attitude.time - epoch).abs() <= 0.05,
+                "reference attitude gap"
+            );
+            let [w, x, y, z] = q_ne
+                .compose(&state.car_attitude())
+                .quaternion()
+                .map(f64::from);
+            let yaw = (2. * (w * z + x * y)).atan2(1. - 2. * (y * y + z * z));
+            let error = yaw - attitude.degrees[2].to_radians();
+            moving_heading_deg.add(error.sin().atan2(error.cos()).to_degrees());
+        }
+        if epoch >= final_epoch - 60. {
+            let reference = nearest(&recording.mount, epoch, |m| m.time).unwrap();
+            tail_mount_tilt_deg.add(tilt_degrees(
+                state.q_cs,
+                legacy_mount(reference.degrees).unwrap(),
+            ));
+        }
+        assert!(
+            fusion.solution().is_some(),
+            "nonfinite navigation covariance"
+        );
+    });
+    println!(
+        "stop-go default: initialized={initialized_s:?}, ready={ready_s:?}, \
+        initial accelerometer correction={initial_accelerometer_correction}, \
+        receiver blocks [accepted,rejected]={gnss_blocks:?}\nstartup={startup:?}\n\
+        tracking={tracking:?}\nmoving heading={moving_heading_deg:?}, \
+        tail mount tilt={tail_mount_tilt_deg:?}"
+    );
+    // Initialization must use the first drive, rather than the next quiet stop
+    // near 393 s. Tracking bounds match the metre-scale reference/receiver
+    // tolerance of the covered-parking test, with no reference input to startup.
+    assert!(
+        initialized_s.is_some_and(|t| t < 200.),
+        "missed first driving excitation"
+    );
+    assert!(
+        ready_s.is_some_and(|t| t < 250.),
+        "mount tilt missed first driving turns"
+    );
+    assert!(initial_accelerometer_correction < 1.);
+    assert!(startup.horizontal_m.samples >= 20);
+    assert!(startup.horizontal_m.rms() < 10. && startup.velocity_mps.rms() < 2.);
+    assert!(tracking.horizontal_m.samples >= 250);
+    assert!(
+        tracking.horizontal_m.rms() < 5.,
+        "horizontal tracking: {tracking:?}"
+    );
+    assert!(
+        tracking.vertical_m.rms() < 10.,
+        "vertical tracking: {tracking:?}"
+    );
+    assert!(
+        tracking.velocity_mps.rms() < 1.,
+        "velocity tracking: {tracking:?}"
+    );
+    assert!(moving_heading_deg.samples >= 150 && moving_heading_deg.rms() < 5.);
+    assert!(tail_mount_tilt_deg.samples >= 50 && tail_mount_tilt_deg.maximum < 3.);
+    for [accepted, rejected] in gnss_blocks {
+        assert!(
+            accepted > 500 && accepted > 9 * rejected,
+            "receiver aiding was lost"
+        );
+    }
+    assert!(fusion.health().navigation_usable);
+}
+
+fn norm(vector: [f32; 3]) -> f64 {
+    vector
+        .iter()
+        .map(|x| f64::from(*x).powi(2))
+        .sum::<f64>()
+        .sqrt()
 }
 
 fn run_recording(dataset: &str) -> Result<Metrics> {

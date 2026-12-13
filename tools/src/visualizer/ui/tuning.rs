@@ -58,6 +58,8 @@ pub(super) fn draw_navigation_tuning(
             value(ui, &format!("Gyro-turn {} intensity [rad²/s]", ["roll","pitch"][i]), &mut cfg.noise.gyro_turn[i][i], 1e-6);
         }
         value(ui, "Minimum qualified turn rate [rad/s]", &mut cfg.constraints.min_turn_rate_radps, 0.001);
+        value(ui, "Turn qualification duration [s]", &mut cfg.constraints.turn_qualification_s, 0.1);
+        value(ui, "Turn confidence [standard deviations]", &mut cfg.constraints.turn_confidence_sigma, 0.1);
     });
     ui.collapsing("Timing and geometry", |ui| {
         ui.horizontal(|ui| {
@@ -114,11 +116,17 @@ pub(super) fn draw_navigation_tuning(
 }
 
 pub(super) fn draw_initialization_tuning(ui: &mut egui::Ui, cfg: &mut FusionTuningConfig) {
-    ui.label("One gravity initialization followed by gyro-turn mounting-tilt updates in the same navigation state.");
+    ui.label("Automatic startup finds sensor tilt from gravity, then aligns yaw by matching IMU and GNSS velocity changes. Gyro turns subsequently refine mounting tilt.");
     value(
         ui,
         "Gravity initialization duration [s]",
         &mut cfg.initialization.gravity_duration_s,
+        0.1,
+    );
+    value(
+        ui,
+        "Stationary gyro change gate [squared Mahalanobis distance]",
+        &mut cfg.initialization.stationary_gyro_change_gate,
         0.1,
     );
     let mut heading_known = cfg.initialization.heading_prior_rad.is_some();
@@ -138,7 +146,23 @@ pub(super) fn draw_initialization_tuning(ui: &mut egui::Ui, cfg: &mut FusionTuni
         );
         *heading = degrees.to_radians();
     }
-    ui.label("Startup requires a stationary gravity window and a local heading prior. Receiver course is not an independent heading measurement.");
+    ui.label("A heading prior allows stationary startup with a known mounting prior. Automatic mounting waits for informative motion; course at rest is not a heading measurement.");
+    ui.checkbox(
+        &mut cfg.initialization.initial_motion_forward,
+        "First alignment motion is forward",
+    );
+    value(
+        ui,
+        "Maximum startup yaw uncertainty [rad]",
+        &mut cfg.initialization.motion_yaw_sigma_rad,
+        0.01,
+    );
+    value(
+        ui,
+        "Maximum motion alignment window [s]",
+        &mut cfg.initialization.motion_window_max_s,
+        0.5,
+    );
     value(
         ui,
         "Gravity residual standard deviation [m/s²]",

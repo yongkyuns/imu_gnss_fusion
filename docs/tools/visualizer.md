@@ -168,16 +168,19 @@ covariance supplied with each fix, qualified vehicle constraints, geometry,
 timing, initialization, and health limits. A single navigation filter owns
 both initialization and running estimates. Initialization markers indicate
 lifecycle transitions; there is no separate alignment filter or
-measurement-specific gain mask. Automatic startup needs a qualified stationary
-gravity interval and an independent heading prior within a local initialization
-basin. A reference-assisted run must be interpreted as using that supplied prior.
+measurement-specific gain mask. Automatic startup obtains sensor tilt from a
+qualified stationary gravity interval, then obtains yaw by matching IMU and
+GNSS velocity changes. Its first informative motion has the direction selected
+in the initialization profile (forward by default). A reference-assisted run
+must be interpreted as using that supplied mounting prior.
 
 A completed run that never creates a navigation solution shows **Navigation did
 not initialize** persistently above the workspace. **Initialization** opens the
-startup configuration: automatic startup needs qualified stationary IMU samples
-and an independent initial heading supplied by the recording or an explicit
-prior. The visualizer does not substitute GNSS course or reference/truth angles
-for a missing heading. Raw inputs and supplied references remain inspectable,
+startup configuration: automatic startup waits for enough motion information
+to determine yaw with the configured uncertainty. It never treats course at
+rest as a heading measurement or uses reference/truth angles as automatic
+initialization inputs. A known installation and independent heading can instead
+start from a local prior while stationary. Raw inputs and supplied references remain inspectable,
 and previous-run overlays retain their usual meaning. The outcome is recorded
 before display trimming, so an empty navigation trace alone does not mean that
 initialization failed.

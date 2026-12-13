@@ -61,7 +61,7 @@ jobs:
       - name: Check key tool binaries
         run: cargo check -p fusion_tools --bins --locked
 
-      - name: Navigation local convergence on committed recordings
+      - name: Navigation startup, tracking and local convergence on recordings
         run: |
           cargo test -p sensor_fusion --test navigation_theory --locked
           cargo test -p fusion_tools --release --test navigation_recorded --locked -- --ignored --nocapture
