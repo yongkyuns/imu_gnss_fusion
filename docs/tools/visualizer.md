@@ -122,6 +122,16 @@ measurement-specific gain mask. Automatic startup needs a qualified stationary
 gravity interval and an independent heading prior within a local initialization
 basin. A reference-assisted run must be interpreted as using that supplied prior.
 
+A completed run that never creates a navigation solution shows **Navigation did
+not initialize** persistently above the workspace. **Initialization** opens the
+startup configuration: automatic startup needs qualified stationary IMU samples
+and an independent initial heading supplied by the recording or an explicit
+prior. The visualizer does not substitute GNSS course or reference/truth angles
+for a missing heading. Raw inputs and supplied references remain inspectable,
+and previous-run overlays retain their usual meaning. The outcome is recorded
+before display trimming, so an empty navigation trace alone does not mean that
+initialization failed.
+
 ### Timeline And Inspection
 
 Hover a plot to synchronize its time cursor with other visible plots and map

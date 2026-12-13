@@ -96,6 +96,11 @@ impl RoadEventKind {
 #[cfg_attr(target_arch = "wasm32", derive(serde::Deserialize, serde::Serialize))]
 #[derive(Clone, Default)]
 pub struct PlotData {
+    /// Whether the completed replay has an actual navigation solution, before
+    /// display or transport decimation. This does not imply mounting readiness
+    /// or that the solution passes the configured health limits.
+    #[cfg_attr(target_arch = "wasm32", serde(default))]
+    pub navigation_initialized: bool,
     pub speed: Vec<Trace>,
     pub vehicle_motion_gyro: Vec<Trace>,
     pub vehicle_motion_accel: Vec<Trace>,

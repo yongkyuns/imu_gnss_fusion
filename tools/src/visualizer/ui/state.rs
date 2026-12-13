@@ -1,8 +1,16 @@
 //! Shared UI state enums and trace visibility classification.
 
-use crate::visualizer::model::{RoadEventKind, Trace};
+use crate::visualizer::model::{PlotData, RoadEventKind, Trace};
 
 pub(super) const NAVIGATION_FILTER_LABEL: &str = "Navigation";
+
+pub(super) fn replay_completion_status(data: &PlotData) -> &'static str {
+    if data.navigation_initialized {
+        "Replay complete: navigation initialized"
+    } else {
+        "Replay complete: navigation did not initialize"
+    }
+}
 
 /// Loaded CSV text with a content identity computed once, outside UI redraws.
 #[cfg(any(target_arch = "wasm32", test))]

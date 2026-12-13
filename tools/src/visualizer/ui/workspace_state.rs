@@ -260,6 +260,10 @@ impl Default for WorkspaceState {
 }
 
 impl WorkspaceState {
+    pub fn initialization_incomplete(&self, data: &PlotData) -> bool {
+        self.applied.is_some() && !data.navigation_initialized
+    }
+
     pub fn set_plot_visible(&mut self, plot: AnalysisPlot, visible: bool) {
         if visible && !self.plots.contains(&plot) {
             self.plots.push(plot);
@@ -328,6 +332,40 @@ pub(super) fn recording_range(data: &PlotData) -> Option<[f64; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initialization_outcome_uses_completed_run_metadata_not_visible_traces() {
+        let mut workspace = WorkspaceState::default();
+        let mut data = PlotData {
+            imu_raw_gyro: vec![Trace {
+                name: "Measured angular rate X [deg/s]".into(),
+                points: vec![[0.0, 0.0]],
+            }],
+            ..Default::default()
+        };
+        assert!(!workspace.initialization_incomplete(&data));
+        workspace.applied = Some(RunSnapshot {
+            label: "Recording".into(),
+            settings: "{}".into(),
+        });
+        assert!(workspace.initialization_incomplete(&data));
+        assert_eq!(
+            super::super::state::replay_completion_status(&data),
+            "Replay complete: navigation did not initialize"
+        );
+        // A pending rerun leaves the displayed result's outcome unchanged.
+        workspace.pending = workspace.applied.clone();
+        assert!(workspace.initialization_incomplete(&data));
+        // Output trimming may remove every navigation point after initialization.
+        data.navigation_initialized = true;
+        assert!(data.navigation_cmp_att.is_empty());
+        assert!(!workspace.initialization_incomplete(&data));
+        assert_eq!(
+            super::super::state::replay_completion_status(&data),
+            "Replay complete: navigation initialized"
+        );
+        assert_eq!(data.imu_raw_gyro[0].points, [[0.0, 0.0]]);
+    }
 
     #[test]
     fn layouts_preserve_panel_order_and_selection() {

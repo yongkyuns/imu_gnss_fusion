@@ -889,12 +889,17 @@ fn build_generic_replay_plot_data_impl(
         Ok::<(), anyhow::Error>(())
     })?;
 
-    // EOF closes the acquisition stream, so every retained physical aperture
-    // may now be processed without waiting for the configured packet latency.
-    let final_update = fusion.end_trip();
-    if let Some(error) = final_update.error {
-        bail!("navigation could not finish the buffered acquisition stream: {error:?}");
+    // EOF closes the acquisition stream, so an initialized filter can process
+    // its remaining physical apertures without waiting for packet latency.
+    // Startup history cannot be propagated without a prior; keep its raw and
+    // reference traces available and report the actual initialization outcome.
+    if fusion.navigation().is_some() {
+        let final_update = fusion.end_trip();
+        if let Some(error) = final_update.error {
+            bail!("navigation could not finish the buffered acquisition stream: {error:?}");
+        }
     }
+    let navigation_initialized = fusion.solution().is_some();
     if let Some(epoch) = fusion.navigation().map(|filter| filter.epoch_s()) {
         if navigation_pos_n
             .last()
@@ -984,6 +989,7 @@ fn build_generic_replay_plot_data_impl(
     attach_road_segment_trigger_traces(&mut road_segments, &road_event_motion);
 
     let mut data = PlotData {
+        navigation_initialized,
         speed: vec![Trace {
             name: "GNSS speed [m/s]".to_string(),
             points: gnss_speed,

@@ -1391,11 +1391,12 @@ impl App {
                             } else {
                                 WebInputMode::RealData
                             };
+                            let outcome = super::state::replay_completion_status(&self.data);
                             self.web_status = if is_synthetic {
-                                format!("Synthetic scenario loaded: {}", output.label)
+                                format!("{outcome}: {}", output.label)
                             } else {
                                 format!(
-                                    "Dataset loaded: {} ({} / {})",
+                                    "{outcome}: {} ({} / {})",
                                     output.label, output.imu_name, output.gnss_name,
                                 )
                             };

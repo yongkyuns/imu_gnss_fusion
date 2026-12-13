@@ -303,7 +303,8 @@ impl App {
                     self.map_center = map_center_from_traces(&self.data.navigation_map);
                     self.has_itow = false;
                     self.data_origin = DataOrigin::Synthetic;
-                    self.replay_status = Some("Synthetic replay refreshed".to_string());
+                    self.replay_status =
+                        Some(super::state::replay_completion_status(&self.data).to_string());
                 }
                 Err(err) => {
                     self.workspace.pending = None;

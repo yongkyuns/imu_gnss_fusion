@@ -44,6 +44,15 @@ impl App {
                     #[cfg(target_arch = "wasm32")]
                     if self.web_datasets.loading_replay || self.web_datasets.loading_dataset { ui.spinner(); ui.weak(&self.web_status); }
                 });
+                if self.workspace.initialization_incomplete(&self.data) {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.colored_label(self.ui_theme.palette().warning, "Navigation did not initialize");
+                        if ui.button("Initialization").clicked() {
+                            self.tuning_panel = Some(TuningPanel::Initialization);
+                        }
+                    });
+                    ui.label("Automatic startup requires qualified stationary IMU samples and an independent initial heading. Raw and reference data remain available.");
+                }
                 ui.add_space(3.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.selectable_value(&mut self.page, Page::Overview, "Workspace");

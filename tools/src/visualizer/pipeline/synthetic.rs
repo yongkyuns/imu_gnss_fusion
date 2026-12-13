@@ -713,3 +713,86 @@ fn sample_trace_at(trace: &Trace, t_s: f64) -> Option<f64> {
     let u = ((t_s - a[0]) / dt).clamp(0.0, 1.0);
     Some(a[1] + u * (b[1] - a[1]))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::visualizer::replay_job::decimate_for_transport;
+
+    fn short_scenario(motion: &str) -> SyntheticVisualizerConfig {
+        SyntheticVisualizerConfig {
+            motion_def: None,
+            motion_label: "initialization-outcome.scenario".to_owned(),
+            motion_text: Some(format!(
+                "initial lat=32 lon=120 alt=20 speed=0 yaw=0 pitch=0 roll=0\n{motion}\n"
+            )),
+            noise_mode: SyntheticNoiseMode::Truth,
+            disable_imu_noise: false,
+            disable_gnss_noise: false,
+            seed: 7,
+            mount_rpy_deg: [0.0; 3],
+            imu_hz: 25.0,
+            gnss_hz: 2.0,
+            gnss_time_shift_ms: 0.0,
+            early_vel_bias_ned_mps: [0.0; 3],
+            early_fault_window_s: None,
+        }
+    }
+
+    #[test]
+    fn synthetic_replay_without_heading_preserves_raw_and_truth_inputs() -> Result<()> {
+        // Cover both retained stationary startup history and history cleared
+        // by subsequent motion. Neither is a completed navigation prior.
+        for motion in ["wait 3s", "wait 2s\naccelerate 1.0m/s^2 for 1s"] {
+            let mut data = build_synthetic_plot_data(
+                &short_scenario(motion),
+                VisualizerMountMode::Auto,
+                FusionTuningConfig::default(),
+                GnssOutageConfig::default(),
+            )?;
+            assert!(!data.navigation_initialized);
+            for name in [
+                "Synthetic raw IMU accel Z [m/s^2]",
+                "Synthetic GNSS horizontal speed [m/s]",
+                "Synthetic truth yaw [deg]",
+            ] {
+                let trace = data
+                    .trace_by_name(name)
+                    .expect("input trace remains available");
+                assert!(trace.points.len() > 1, "{name}");
+                assert!(trace.points.last().unwrap()[0] >= 2.5, "{name}");
+            }
+            assert!(data.trace_by_name("Navigation posN [m]").is_none());
+            decimate_for_transport(&mut data, 2);
+            assert!(!data.navigation_initialized);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn synthetic_replay_with_heading_reports_an_actual_flushed_solution() -> Result<()> {
+        let mut profile = FusionTuningConfig::default();
+        // The controlled scenario declares this known initial heading. The
+        // production builder must not infer it from the reference or course.
+        profile.initialization.heading_prior_rad = Some(0.0);
+        let mut data = build_synthetic_plot_data(
+            &short_scenario("wait 3s"),
+            VisualizerMountMode::Auto,
+            profile,
+            GnssOutageConfig::default(),
+        )?;
+        assert!(data.navigation_initialized);
+        let navigation = data.trace_by_name("Navigation posN [m]").unwrap();
+        let raw = data
+            .trace_by_name("Synthetic raw IMU accel Z [m/s^2]")
+            .unwrap();
+        assert!(navigation.points.len() > 1);
+        assert_eq!(
+            navigation.points.last().unwrap()[0],
+            raw.points.last().unwrap()[0]
+        );
+        decimate_for_transport(&mut data, 2);
+        assert!(data.navigation_initialized);
+        Ok(())
+    }
+}
