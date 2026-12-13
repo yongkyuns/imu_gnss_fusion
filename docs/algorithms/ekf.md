@@ -4,6 +4,10 @@ The runtime filter is an error-state EKF with generated symbolic Jacobians and a
 small embedded-oriented update path. This page is the map for the self-contained
 algorithm reference.
 
+## Target Design
+
+The replacement filter is specified in the [target navigation filter formulation](../architecture.md#target-navigation-filter-formulation). The complete {download}`mathematical paper <../navigation-filter-formulation.tex>` defines the 21-coordinate ECEF error-state model and its Jacobians. The runtime reference below still describes the existing implementation.
+
 ## Core Pages
 
 - [](frames.md): active rotations, frame names, mount convention, and injection sides.
