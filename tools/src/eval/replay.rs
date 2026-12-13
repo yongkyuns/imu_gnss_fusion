@@ -5,11 +5,11 @@ pub enum ReplayEvent<'a> {
     Gnss(usize, &'a GenericGnssSample),
 }
 
-pub fn for_each_event(
+pub fn for_each_event<E>(
     imu_samples: &[GenericImuSample],
     gnss_samples: &[GenericGnssSample],
-    mut f: impl FnMut(ReplayEvent<'_>),
-) {
+    mut f: impl FnMut(ReplayEvent<'_>) -> Result<(), E>,
+) -> Result<(), E> {
     let mut imu_idx = 0usize;
     let mut gnss_idx = 0usize;
     while imu_idx < imu_samples.len() || gnss_idx < gnss_samples.len() {
@@ -22,11 +22,12 @@ pub fn for_each_event(
             (None, None) => break,
         };
         if take_imu {
-            f(ReplayEvent::Imu(imu_idx, &imu_samples[imu_idx]));
+            f(ReplayEvent::Imu(imu_idx, &imu_samples[imu_idx]))?;
             imu_idx += 1;
         } else {
-            f(ReplayEvent::Gnss(gnss_idx, &gnss_samples[gnss_idx]));
+            f(ReplayEvent::Gnss(gnss_idx, &gnss_samples[gnss_idx]))?;
             gnss_idx += 1;
         }
     }
+    Ok(())
 }

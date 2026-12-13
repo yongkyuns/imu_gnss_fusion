@@ -127,7 +127,7 @@
 </text>
 <text class="label" x="752" y="530" fill="#536174" font-size="12" font-weight="normal" text-anchor="start">
 <tspan x="752" dy="0">generic + synthetic builders</tspan>
-<tspan x="752" dy="16.200000000000003">EKF replay traces</tspan>
+<tspan x="752" dy="16.200000000000003">navigation replay traces</tspan>
 </text>
 <rect x="738" y="660" width="249" height="126" rx="8" fill="#FFFFFF" stroke="#C3D1EF" stroke-width="1"/>
 <text x="752" y="672" fill="#172033" font-size="15" font-weight="700" text-anchor="start">
@@ -153,35 +153,35 @@
 </text>
 <rect x="1078" y="364" width="249" height="112" rx="8" fill="#FFFFFF" stroke="#E9B8C2" stroke-width="1"/>
 <text x="1092" y="376" fill="#172033" font-size="15" font-weight="700" text-anchor="start">
-<tspan x="1092" dy="0">align::Align</tspan>
+<tspan x="1092" dy="0">initialization</tspan>
 </text>
 <text class="label" x="1092" y="402" fill="#536174" font-size="12" font-weight="normal" text-anchor="start">
-<tspan x="1092" dy="0">stationary tilt init</tspan>
-<tspan x="1092" dy="16.200000000000003">GNSS-window mount q_cs</tspan>
+<tspan x="1092" dy="0">independent gravity likelihood</tspan>
+<tspan x="1092" dy="16.200000000000003">local attitude and heading prior</tspan>
 </text>
 <rect x="1078" y="506" width="249" height="126" rx="8" fill="#FFFFFF" stroke="#E9B8C2" stroke-width="1"/>
 <text x="1092" y="518" fill="#172033" font-size="15" font-weight="700" text-anchor="start">
-<tspan x="1092" dy="0">EKF runtime</tspan>
+<tspan x="1092" dy="0">NavigationFilter</tspan>
 </text>
 <text class="label" x="1092" y="544" fill="#536174" font-size="12" font-weight="normal" text-anchor="start">
-<tspan x="1092" dy="0">18 error states</tspan>
-<tspan x="1092" dy="16.200000000000003">prediction + GNSS / NHC / ZUPT updates</tspan>
+<tspan x="1092" dy="0">21-error ECEF navigation</tspan>
+<tspan x="1092" dy="16.200000000000003">one common aperture factor</tspan>
 </text>
 <rect x="1078" y="662" width="249" height="112" rx="8" fill="#FFFFFF" stroke="#E9B8C2" stroke-width="1"/>
 <text x="1092" y="674" fill="#172033" font-size="15" font-weight="700" text-anchor="start">
-<tspan x="1092" dy="0">ekf::State</tspan>
+<tspan x="1092" dy="0">prediction + measurements</tspan>
 </text>
 <text class="label" x="1092" y="700" fill="#536174" font-size="12" font-weight="normal" text-anchor="start">
-<tspan x="1092" dy="0">local NED EKF</tspan>
-<tspan x="1092" dy="16.200000000000003">attitude, velocity, bias, mount</tspan>
+<tspan x="1092" dy="0">normalized RK2, analytic Jacobians</tspan>
+<tspan x="1092" dy="16.200000000000003">GNSS, rear axle, gyro turn</tspan>
 </text>
 <rect x="1078" y="804" width="249" height="72" rx="8" fill="#FFFFFF" stroke="#E9B8C2" stroke-width="1"/>
 <text x="1092" y="816" fill="#172033" font-size="13" font-weight="700" text-anchor="start">
-<tspan x="1092" dy="0">generated models</tspan>
+<tspan x="1092" dy="0">covariance + estimation</tspan>
 </text>
 <text class="label" x="1092" y="840" fill="#536174" font-size="11" font-weight="normal" text-anchor="start">
-<tspan x="1092" dy="0">generated EKF code</tspan>
-<tspan x="1092" dy="14.3">SymPy-derived prediction + updates</tspan>
+<tspan x="1092" dy="0">positive UDU factorization</tspan>
+<tspan x="1092" dy="14.3">semantic gain permissions</tspan>
 </text>
 <rect x="1400" y="140" width="285" height="760" rx="10" fill="#FFF7E8" stroke="#E4C782" stroke-width="1"/>
 <text x="1418" y="158" fill="#5B3E10" font-size="19" font-weight="700" text-anchor="start">
@@ -236,12 +236,12 @@
 </text>
 <rect x="464" y="996" width="380" height="108" rx="8" fill="#FFF8EE" stroke="#E7CDA0" stroke-width="1"/>
 <text x="478" y="1008" fill="#172033" font-size="15" font-weight="700" text-anchor="start">
-<tspan x="478" dy="0">model generation</tspan>
+<tspan x="478" dy="0">symbolic validation</tspan>
 </text>
 <text class="label" x="478" y="1034" fill="#536174" font-size="12" font-weight="normal" text-anchor="start">
-<tspan x="478" dy="0">sensor_fusion/code_gen.py</tspan>
-<tspan x="478" dy="16.200000000000003">EKF formulation.py</tspan>
-<tspan x="478" dy="16.200000000000003">-&gt; generated Rust modules</tspan>
+<tspan x="478" dy="0">tools/navigation_validation</tspan>
+<tspan x="478" dy="16.200000000000003">independent SymPy reference</tspan>
+<tspan x="478" dy="16.200000000000003">-&gt; verification fixtures</tspan>
 </text>
 <rect x="868" y="996" width="380" height="108" rx="8" fill="#F3FAF8" stroke="#BBDDD2" stroke-width="1"/>
 <text x="882" y="1008" fill="#172033" font-size="15" font-weight="700" text-anchor="start">

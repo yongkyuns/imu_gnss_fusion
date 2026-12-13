@@ -3,7 +3,7 @@ import os
 
 enum AppPerformanceSignposts {
     private static let signposter = OSSignposter(
-        subsystem: Bundle.main.bundleIdentifier ?? "com.ykshin.ekf.imugnssphone",
+        subsystem: Bundle.main.bundleIdentifier ?? "com.ykshin.navigation.imugnssphone",
         category: "Performance"
     )
 

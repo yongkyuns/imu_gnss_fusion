@@ -65,6 +65,7 @@ fn main() -> Result<()> {
     let gnss_samples = gnss
         .iter()
         .map(|s| GenericGnssSample {
+            velocity_covariance_offdiag: [0.0; 3],
             t_s: s.t_s,
             lat_deg: s.lat_deg,
             lon_deg: s.lon_deg,

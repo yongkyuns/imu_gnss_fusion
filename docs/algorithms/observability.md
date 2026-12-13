@@ -1,72 +1,73 @@
-# Mount Observability
+# Observability and motion assumptions
 
-The current runtime uses sensor attitude $q_{ns}$ and sensor-to-car mounting
-$q_{cs}$. Navigation propagation is independent of mounting, while car-frame
-observations have direct mounting sensitivity. Direct sensitivity and complete
-observability are different properties.
+An observation's nonzero Jacobian column is a local sensitivity. It does not by
+itself establish that a parameter can be separated from all other unknowns over
+the available trajectory. Joint priors, sustained excitation, model validity and
+cross-covariances matter.
 
-See [](mount-states.md) for state interpretation, [](ekf-matrices.md) for
-Jacobians, and [](roll-observability.md) for the roll invariance.
+## Mounting tilt and car bank
 
-## Velocity NHC
+Gravity determines the sensor's tilt relative to local gravity. It does not
+uniquely determine how that tilt is divided between car bank and mounting.
+Gyro-turn observes small transverse **car body angular rates**. A horizontal
+turn with nonzero bank can violate this assumption even when Euler roll and
+pitch remain constant.
 
-The predicted car velocity and residuals are:
+A small residual does not establish that a banked turn has been separated from
+mounting error. Deployments must qualify the supported motion conditions and
+constraint-error intensity. Unsupported intervals omit the corresponding rows;
+they are not made valid by arbitrary variance inflation.
 
-$$
-v^c=C_{cs}C_{ns}^{T}v^n,\qquad
-r_y=-e_2^Tv^c,\qquad r_z=-e_3^Tv^c.
-$$
+The turn gain can correct only mounting tilt. Navigation attitude, gyro
+correction, timing and geometry can contribute uncertainty to the residual but
+cannot receive a turn-derived mean correction. Mount twist is not directly
+measured by an ideal vertical-axis turn.
 
-The full velocity Jacobian is:
+## Rear-axle distance
 
-$$
-H_c=\begin{bmatrix}
-0&C_{cn}&C_{cn}[v^n\times]&0&0&-[v^c\times]
-\end{bmatrix}.
-$$
-
-Thus NHC directly couples velocity, sensor attitude and mounting.
-For forward velocity, the mounting roll column vanishes. Changing mounting
-roll rotates the car lateral/down axes about the forward direction without
-changing a vector along that direction.
-
-| Motion or assumption | Mounting information |
-| --- | --- |
-| Initial gravity-dominance window | seeds a down-direction hypothesis; yaw remains unknown |
-| Forward velocity with known sensor attitude | constrains the car forward direction, hence two mount coordinates |
-| Pure velocity NHC | leaves rotation about the car forward axis unconstrained |
-| Planar turns used by coarse alignment | supplies tilt information under the angular-rate model |
-| Flat-road car-roll prior | anchors car roll through an explicit road assumption |
-| Bank, sideslip, suspension motion, gyro offset | can violate the assumed constraints |
-
-## Car-Roll Prior
-
-The optional runtime prior observes:
+For a longitudinal rear lever, the direct distance column in the lateral and
+vertical velocity constraint is
 
 $$
-\operatorname{roll}(q_{nc})\simeq0,\qquad q_{nc}=q_{ns}*q_{cs}^{-1}.
+H_{N,\ell_R}=\begin{bmatrix}-\omega_{ec,3}^c\\\omega_{ec,2}^c\end{bmatrix}.
 $$
 
-Its Jacobian contains both sensor-attitude and mounting columns. It is
-configured with `set_r_car_roll_prior` and runs at eligible velocity-NHC
-epochs. The default variance density is $0.1$; zero disables it.
+Straight motion supplies no direct information about this distance. Constant
+curvature can confound distance with mounting yaw, gyro correction and timing.
+Changing qualified motion and realistic joint priors are necessary to separate
+them. Rear-axle NHC also assumes negligible transverse slip or lift at that point.
 
-This supplies information that velocity NHC lacks. Sustained road bank can
-be mistaken for mounting error if the prior is trusted beyond its applicable
-motion envelope.
+## Antenna height
 
-## Coarse Alignment Versus Runtime
+At fixed attitude, antenna position observes a combination of IMU position and
+the rotated lever. A purely vertical antenna lever has no rotational velocity
+under pure car-vertical yaw. Planar yaw turns alone therefore do not identify
+antenna height. Use a measured installation prior and qualifying pitch/roll
+excitation or independent geometry information when online refinement is needed.
 
-Coarse alignment's turn-gyro constraint is an angular-rate observation.
-It can determine tilt during planar turns because a car yaw rate should
-have negligible car roll/pitch components under that model. It does not
-estimate gyro correction offsets, navigation attitude or road bank.
+## Clock offset
 
-The runtime's NHC is a velocity observation. Its full covariance allows
-navigation and calibration states to be corrected jointly, but does not
-make an unobserved mounting direction observable. A small innovation or
-small reported covariance alone does not validate the physical decomposition.
+At constant velocity, a position offset and a timestamp offset can produce the
+same position residual. GNSS velocity contains little timing information
+without changing motion. The timing column is the negative derivative of the
+actual antenna prediction, including lever motion.
 
-Reference comparisons and replay diagnostics should report physical mounting
-error, car-attitude error, the information supplied by each constraint, and
-performance when bank or sensor offsets violate the assumed model.
+A finite prior and an explicit `CalibrationPolicy` can retain clock uncertainty
+while holding its mean fixed when identification is unsupported. Packet arrival
+latency remains distinct from the acquisition-clock offset.
+
+## Noise correlation and consistency
+
+White-noise rate conversion is conditional on the model. Persistent sideslip,
+road bank, suspension motion and receiver smoothing do not become white when a
+variance is divided by an interval. Characterize the physical residual process
+with an independent reference before selecting a supported profile.
+
+Restricted gains are not unrestricted minimum-variance gains. Their innovations
+can be correlated even when physical noises are white. Assess model consistency
+against the actual restricted update, not an optimal-filter whiteness criterion
+that the implemented permission policy does not satisfy.
+
+The synthetic suite checks informative and uninformative limiting cases. Those
+checks do not establish global convergence or field applicability; see
+[](../testing.md).

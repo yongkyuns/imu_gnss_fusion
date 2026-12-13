@@ -1,27 +1,100 @@
-# Embedded Performance
+# Embedded resource qualification
 
-Embedded performance numbers are maintained as budget evidence for the public `SensorFusion` runtime plus `road_events`. The benchmark harness lives outside this repository in `rustcam/apps/fusion_bench`, so these numbers are reported as external evidence rather than repo-local tooling.
+The production navigation crate is `no_std` and uses fixed-size storage.
+SymPy, Python, high-accuracy integration and scenario generation remain in host
+tools. They add no runtime dependency.
 
-Latest maintained ESP32-S3 run:
+| Quantity | Representation |
+| --- | --- |
+| Global ECEF position and absolute epochs | `f64` |
+| Local velocity, rotations, calibration, lengths and clock offset | `f32` |
+| Effective J2 gravity and gradient | `f32` normalized-radius/unit-vector expressions; checked against an independent double-precision reference. |
+| Error-state matrices and UDU covariance | Fixed-size `f32` arrays |
+| Streaming queues | Bounded arrays; capacity failures are explicit |
+| Prediction/measurement derivatives | Analytic sparse operations; no runtime symbolic evaluation or finite differences |
 
-| Operation | Avg time | 100 Hz budget |
-| --- | ---: | ---: |
-| Runtime predict only | `950 us/step` | `9.5%` CPU |
-| Runtime IMU/10 Hz NHC, roll prior off | `1230 us/step` | `12.3%` CPU |
-| Runtime IMU/NHC, roll prior on | `1320 us/step` | `13.2%` CPU |
-| Runtime NHC every IMU | `3690 us/step` | `36.9%` CPU |
-| Runtime IMU + vehicle speed | `2620 us/step` | `26.2%` CPU |
-| Runtime IMU + 2 Hz GNSS stream | `1380 us/step` | `13.8%` CPU |
-| Road events update | `20 us/step` | `0.2%` CPU |
-| Runtime + road events | `1400 us/step` | `14.0%` CPU |
+The positive-factor update uses bounded scratch storage. A `no_std` build and
+absence of allocation do not establish a target stack bound or execution time.
+Measure the complete facade path, including initialization, GNSS-containing
+apertures, rejected blocks and diagnostic snapshot construction.
 
-Measured runtime breakdown:
+The previous filter's ESP32-S3 timing and type-size measurements are not evidence
+for this replacement. Target flash, static RAM, maximum stack and worst-case
+latency must be measured with matched compiler/profile settings on the intended
+MCU. Host synthetic timing does not substitute for that qualification.
 
-- predict-only baseline: `950 us/tick`;
-- decimated 10 Hz NHC increment: `280 us/tick` averaged over a 100 Hz stream;
-- decimated vehicle-roll prior increment: `90 us/tick` averaged over a 100 Hz stream;
-- NHC plus roll prior every IMU tick: `2740 us/tick` over predict-only.
+Record the target, toolchain, optimization profile, input rate, buffering
+latency, enabled observation families, memory measurements and timing
+percentiles with each benchmark. See [](../testing.md) for mathematical and
+build checks that can run before target measurement.
 
-The benchmark timer is coarse on the referenced embedded build, with roughly `10 ms` quantization over loops. Treat these as order-of-magnitude embedded budget numbers, not fine-grained cycle measurements.
+For a reproducible host comparison, the opt-in profile prints type sizes and
+per-step timing for prediction-only and constraint/GNSS processing:
 
-Historical type-layout measurements reported `SensorFusion` at `8.752 kB`. Current linked-region and symbol-table numbers should be remeasured when memory footprint matters for a release.
+```bash
+cargo test -p sensor_fusion --release --test navigation_theory \
+  profile_navigation_runtime -- --ignored --nocapture
+```
+
+Record hardware and compiler context with the output, and compare matched
+profiles. No target-MCU timing claim follows from this host result.
+
+## Measured host baseline
+
+The release profile on an AMD EPYC 9V74 x86-64 host with Rust 1.100.1 measured
+the following object sizes. These sizes reflect that host ABI; containing
+objects overlap with their members and must not be added together as a RAM
+estimate.
+
+| Object | Bytes | Role |
+| --- | ---: | --- |
+| `SensorFusion` | 8,568 | Persistent facade, core and bounded input queues. |
+| `NavigationFilter` | 2,480 | Persistent state, covariance and construction configuration. |
+| `Udu<21>` | 1,848 | One covariance factor. |
+| `NominalState` | 104 | One mixed-precision physical state. |
+| `FilterConfig` | 496 | One immutable physical model profile. |
+| `Prediction` | 3,120 | Temporary RK2 states and derivatives. |
+| `JointFactor<65>` | 8,128 | Temporary common error/observation factor. |
+
+Across 2,000 physical apertures, mean host time was 71.305 microseconds per
+prediction-only aperture and 111.399 microseconds with 100 Hz constraints and
+10 Hz GNSS. These are observed mean host timings, not worst-case execution
+times. Temporary object sizes do not measure peak stack: compiler allocation,
+inlining, simultaneous live values and other call frames affect that quantity.
+The benchmark command above remains the way to reproduce sizes and timing for
+a particular build; target MCU memory and latency still require measurement.
+
+## ARM compiler frame evidence
+
+A release assembly build for `thumbv7em-none-eabihf`, using Rust 1.100.1
+(`20ddd0171`, LLVM 23.1.5) and the default Cargo release profile, reserves the
+following stack space explicitly in individual functions:
+
+| Function | Explicit frame reservation, bytes |
+| --- | ---: |
+| `estimation::finish<65>` | 2,948 |
+| `estimation::marginal<65>` | 3,180 |
+| `Udu::from_factor_in_place<21, 33>` | 1,900 |
+| `refine_gravity_prior` | 16,476 |
+| `NavigationFilter::condition` | 21,524 |
+| `NavigationFilter::step_with_aperture` | 15,964 |
+| `SensorFusion::try_initialize` | 27,932 |
+
+These numbers sum the compiler's `.pad` directives. They exclude saved
+registers and callee frames, and therefore do not provide a peak stack bound.
+Active initialization and update call chains require substantially more than
+an 8 KB task stack. Fixed storage and a small persistent filter object do not
+establish that the current implementation fits a particular embedded task.
+No target stack budget has been assumed.
+
+The assembly can be regenerated with:
+
+```bash
+CARGO_INCREMENTAL=0 cargo rustc -p sensor_fusion --lib --release \
+  --target thumbv7em-none-eabihf --locked -- --emit=asm
+```
+
+Before deployment, measure the complete active stack, including callers,
+interrupt use and startup, with the actual firmware compiler and task layout.
+These compiler reservations are memory evidence; they make no claim about
+on-device execution time.

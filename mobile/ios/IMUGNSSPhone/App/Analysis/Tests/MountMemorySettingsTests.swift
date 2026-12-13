@@ -125,7 +125,7 @@ final class MountMemorySettingsTests: XCTestCase {
         XCTAssertTrue(MountMemoryPolicy.shouldStore(previous: previous, next: largerYaw))
     }
 
-    func testMountMemoryStorePolicyRequiresSettledEkfMount() {
+    func testMountMemoryStorePolicyRequiresSettledNavigationMount() {
         let initializedAt = Date(timeIntervalSince1970: 100.0)
 
         XCTAssertFalse(MountMemoryPolicy.canStoreSettledMount(initializedAt: nil, sampleDate: initializedAt))

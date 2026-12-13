@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import sys
 import tempfile
 import unittest
@@ -125,7 +126,7 @@ class ExportMotionFusionTests(unittest.TestCase):
             self.assertEqual(result.gnss_csv, (output_dir / "gnss.csv").resolve())
             self.assertEqual(result.summary_txt, (output_dir / "summary.txt").resolve())
             self.assertEqual(result.duration_s, 1.5)
-            self.assertEqual(result.skipped_gnss_missing_velocity, 1)
+            self.assertEqual(result.skipped_gnss_invalid_position, 0)
 
             with result.imu_csv.open(newline="", encoding="utf-8") as file:
                 imu_rows = list(csv.reader(file))
@@ -141,22 +142,23 @@ class ExportMotionFusionTests(unittest.TestCase):
             with result.gnss_csv.open(newline="", encoding="utf-8") as file:
                 gnss_rows = list(csv.reader(file))
             self.assertEqual(gnss_rows[0], export_motionfusion.GNSS_HEADER)
-            self.assertEqual(len(gnss_rows), 2)
+            self.assertEqual(len(gnss_rows), 3)
             self.assertAlmostEqual(float(gnss_rows[1][4]), 0.0, places=12)
             self.assertAlmostEqual(float(gnss_rows[1][5]), 2.0, places=12)
-            self.assertAlmostEqual(float(gnss_rows[1][10]), 0.5, places=12)
+            self.assertAlmostEqual(float(gnss_rows[1][10]), 2.0 * math.radians(2.0), places=12)
             self.assertAlmostEqual(float(gnss_rows[1][11]), 0.5, places=12)
-            self.assertAlmostEqual(float(gnss_rows[1][13]), 1.5707963267948966)
+            for index in [6, 12, 13]:
+                self.assertTrue(math.isnan(float(gnss_rows[1][index])))
+            for index in [4, 5, 6, 10, 11, 12, 13]:
+                self.assertTrue(math.isnan(float(gnss_rows[2][index])))
 
             summary = result.summary_txt.read_text(encoding="utf-8")
-            self.assertIn("counts: imu=2 gnss=1 barometer=0", summary)
+            self.assertIn("counts: imu=2 gnss=2 barometer=0", summary)
             self.assertIn("imu_active: start_s=0.000 end_s=1.000 duration_s=1.000 rate_hz=1.000", summary)
-            self.assertIn("gnss_active: start_s=0.500 end_s=0.500 duration_s=0.000 rate_hz=0.000", summary)
-            self.assertIn("missing_gnss_velocity_rows: 1", summary)
-            self.assertIn("derived_velocity=1", summary)
-            self.assertIn("skipped=1", summary)
-            self.assertIn("gnss_velocity_rows: explicit=0 derived_velocity=1 skipped_missing_velocity=1 WARN", summary)
-            self.assertIn("stream_health: WARN", summary)
+            self.assertIn("gnss_active: start_s=0.500 end_s=1.500 duration_s=1.000 rate_hz=1.000", summary)
+            self.assertIn("gnss_velocity_rows: explicit=0 derived_velocity=1 position_only=1", summary)
+            self.assertIn("skipped_invalid_gnss_position_rows: 0", summary)
+            self.assertIn("stream_health: OK", summary)
             self.assertIn("accel_magnitude_mps2:", summary)
             self.assertIn("gyro_magnitude_radps:", summary)
 
@@ -198,22 +200,22 @@ class ExportMotionFusionTests(unittest.TestCase):
             self.assertEqual(result.session_start_s, 0.0)
             self.assertEqual(result.session_end_s, 10.0)
             self.assertEqual(result.duration_s, 10.0)
-            self.assertEqual(result.skipped_gnss_missing_velocity, 1)
+            self.assertEqual(result.skipped_gnss_invalid_position, 0)
 
             summary = result.summary_txt.read_text(encoding="utf-8")
             self.assertIn("session_window_s: start=0.000 end=10.000", summary)
             self.assertIn("imu_active: start_s=0.000 end_s=2.500 duration_s=2.500 rate_hz=1.600", summary)
-            self.assertIn("gnss_active: start_s=0.500 end_s=9.000 duration_s=8.500 rate_hz=0.471", summary)
-            self.assertIn("stream_end_lag_s: imu_to_gnss_end=6.500 WARN, imu_to_session_end=7.500 WARN", summary)
+            self.assertIn("gnss_active: start_s=0.500 end_s=9.500 duration_s=9.000 rate_hz=0.556", summary)
+            self.assertIn("stream_end_lag_s: imu_to_gnss_end=7.000 WARN, imu_to_session_end=7.500 WARN", summary)
             self.assertIn("imu_large_gaps: count=1 WARN max_s=2.470 threshold_s=1.000", summary)
             self.assertIn("gnss_large_gaps: count=1 WARN max_s=5.500 threshold_s=5.000", summary)
-            self.assertIn("gnss_velocity_rows: explicit=0 derived_velocity=5 skipped_missing_velocity=1 WARN", summary)
+            self.assertIn("gnss_velocity_rows: explicit=0 derived_velocity=5 position_only=1", summary)
             self.assertIn("stream_health: WARN", summary)
-            self.assertIn("imu_ended_before_gnss_end_by_6.500s", summary)
+            self.assertIn("imu_ended_before_gnss_end_by_7.000s", summary)
             self.assertIn("imu_ended_before_session_end_by_7.500s", summary)
             self.assertIn("imu_large_gaps_1", summary)
             self.assertIn("gnss_large_gaps_1", summary)
-            self.assertIn("skipped_gnss_rows_1", summary)
+            self.assertNotIn("skipped_gnss_rows_", summary)
 
     def test_stationary_gnss_does_not_require_course(self) -> None:
         log = {
@@ -239,17 +241,22 @@ class ExportMotionFusionTests(unittest.TestCase):
 
             result = export_motionfusion.export_motionfusion(input_path, output_dir)
 
-            self.assertEqual(result.skipped_gnss_missing_velocity, 1)
+            self.assertEqual(result.skipped_gnss_invalid_position, 0)
             with result.gnss_csv.open(newline="", encoding="utf-8") as file:
                 gnss_rows = list(csv.reader(file))
-            self.assertEqual(len(gnss_rows), 3)
+            self.assertEqual(len(gnss_rows), 4)
             self.assertAlmostEqual(float(gnss_rows[1][4]), 0.0, places=12)
             self.assertAlmostEqual(float(gnss_rows[1][5]), 0.0, places=12)
-            self.assertAlmostEqual(float(gnss_rows[2][4]), 0.0, places=12)
+            self.assertAlmostEqual(float(gnss_rows[2][4]), 0.1, places=12)
             self.assertAlmostEqual(float(gnss_rows[2][5]), 0.0, places=12)
+            self.assertTrue(math.isnan(float(gnss_rows[3][4])))
+            for row in gnss_rows[1:]:
+                self.assertTrue(math.isnan(float(row[10])))
+                self.assertTrue(math.isnan(float(row[11])))
+                self.assertTrue(math.isnan(float(row[12])))
 
             summary = result.summary_txt.read_text(encoding="utf-8")
-            self.assertIn("missing_gnss_velocity_rows: 2 (derived_velocity=2, skipped=1 WARN)", summary)
+            self.assertIn("gnss_velocity_rows: explicit=0 derived_velocity=2 position_only=3", summary)
 
     def test_specific_force_recordings_are_not_sign_flipped(self) -> None:
         row = export_motionfusion.parse_imu_row(
@@ -268,7 +275,7 @@ class ExportMotionFusionTests(unittest.TestCase):
 
         self.assertEqual(row.accel, (-1.0, 2.0, -9.81))
 
-    def test_velocity_sigma_uses_speed_accuracy_without_course_inflation(self) -> None:
+    def test_velocity_covariance_includes_speed_and_course_uncertainty(self) -> None:
         row = export_motionfusion.parse_gnss_row(
             0.0,
             {
@@ -293,8 +300,46 @@ class ExportMotionFusionTests(unittest.TestCase):
 
         self.assertIsNotNone(row)
         assert row is not None
-        self.assertAlmostEqual(row.vel_std_mps[0], 0.5, places=12)
+        self.assertAlmostEqual(row.vel_std_mps[0], 20.0 * math.radians(30.0), places=12)
         self.assertAlmostEqual(row.vel_std_mps[1], 0.5, places=12)
+        self.assertTrue(math.isnan(row.velocity_ned_mps[2]))
+        self.assertTrue(math.isnan(row.vel_std_mps[2]))
+        self.assertTrue(math.isnan(row.heading_rad))
+
+    def test_correlated_horizontal_covariance_survives_export(self) -> None:
+        payload = gnss_event(0.0, speed_mps=10.0, course_deg=45.0)["gnss"]
+        row = export_motionfusion.parse_gnss_row(0.0, payload, "unit")
+        assert row is not None
+        longitudinal = 0.5**2
+        transverse = (10.0 * math.radians(2.0)) ** 2
+        self.assertAlmostEqual(row.vel_std_mps[0] ** 2, (longitudinal + transverse) / 2)
+        self.assertAlmostEqual(row.vel_std_mps[1] ** 2, (longitudinal + transverse) / 2)
+        self.assertAlmostEqual(row.velocity_covariance_offdiag[0], (longitudinal - transverse) / 2)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "gnss.csv"
+            export_motionfusion.write_gnss_csv(path, [row])
+            with path.open(newline="", encoding="utf-8") as file:
+                values = list(csv.reader(file))
+            self.assertEqual(len(values[0]), 17)
+            self.assertAlmostEqual(float(values[1][14]), row.velocity_covariance_offdiag[0])
+
+    def test_missing_uncertainty_keeps_position_and_known_speed_without_velocity_likelihood(self) -> None:
+        payload = gnss_event(0.0, speed_mps=4.0, course_deg=45.0)["gnss"]
+        payload["speedAccuracyMps"] = None
+        payload["velocityNorthMps"] = 2.0
+        payload["velocityEastMps"] = 3.0
+        payload["velocityDownMps"] = 500.0
+        row = export_motionfusion.parse_gnss_row(0.0, payload, "unit")
+        assert row is not None
+        self.assertEqual(row.velocity_ned_mps[:2], (2.0, 3.0))
+        self.assertTrue(math.isnan(row.velocity_ned_mps[2]))
+        self.assertTrue(all(math.isnan(x) for x in row.vel_std_mps))
+        self.assertTrue(math.isnan(row.heading_rad))
+
+    def test_missing_position_accuracy_is_rejected_without_a_fabricated_default(self) -> None:
+        payload = gnss_event(0.0, speed_mps=4.0, course_deg=45.0)["gnss"]
+        payload["horizontalAccuracyM"] = None
+        self.assertIsNone(export_motionfusion.parse_gnss_row(0.0, payload, "unit"))
 
     def test_unsupported_imu_frame_is_rejected(self) -> None:
         with self.assertRaisesRegex(ValueError, "attitudeReferenceFrame"):

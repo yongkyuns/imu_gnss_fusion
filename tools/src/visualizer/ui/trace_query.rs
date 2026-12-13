@@ -93,18 +93,23 @@ pub(super) fn mount_estimate_reference_traces<'a>(
     axis: &str,
 ) -> Option<(&'a Trace, &'a Trace)> {
     let estimate = match filter {
-        "EKF" => find_trace_exact(&data.ekf_misalignment, &format!("EKF mount {axis} [deg]")),
+        "Navigation" => find_trace_exact(
+            &data.navigation_misalignment,
+            &format!("Navigation mount {axis} [deg]"),
+        ),
         _ => None,
     }?;
     let reference_name = format!("Reference mount {axis} [deg]");
-    let reference = find_trace_exact(&data.ekf_misalignment, &reference_name)
-        .or_else(|| find_trace_exact(&data.align_cmp_att, &reference_name))?;
+    let reference = find_trace_exact(&data.navigation_misalignment, &reference_name)?;
     Some((estimate, reference))
 }
 
-pub(super) fn vehicle_car_velocity_traces(data: &PlotData) -> Vec<Trace> {
-    let velocity_groups = [data.ekf_cmp_vel.as_slice()];
-    let attitude_groups = [data.ekf_cmp_att.as_slice(), data.orientation.as_slice()];
+pub(super) fn vehicle_body_velocity_traces(data: &PlotData) -> Vec<Trace> {
+    let velocity_groups = [data.navigation_cmp_vel.as_slice()];
+    let attitude_groups = [
+        data.navigation_cmp_att.as_slice(),
+        data.orientation.as_slice(),
+    ];
     [
         BodyVelocityTraceSpec {
             label: "Reference",
@@ -116,17 +121,17 @@ pub(super) fn vehicle_car_velocity_traces(data: &PlotData) -> Vec<Trace> {
             yaw_names: &["Reference yaw [deg]", "Synthetic truth yaw [deg]"],
         },
         BodyVelocityTraceSpec {
-            label: "EKF",
-            vel_n_names: &["EKF velN [m/s]", "EKF vN [m/s]"],
-            vel_e_names: &["EKF velE [m/s]", "EKF vE [m/s]"],
-            vel_d_names: &["EKF velD [m/s]", "EKF vD [m/s]"],
-            roll_names: &["EKF roll [deg]"],
-            pitch_names: &["EKF pitch [deg]"],
-            yaw_names: &["EKF yaw [deg]"],
+            label: "Navigation",
+            vel_n_names: &["Navigation velN [m/s]", "Navigation vN [m/s]"],
+            vel_e_names: &["Navigation velE [m/s]", "Navigation vE [m/s]"],
+            vel_d_names: &["Navigation velD [m/s]", "Navigation vD [m/s]"],
+            roll_names: &["Navigation roll [deg]"],
+            pitch_names: &["Navigation pitch [deg]"],
+            yaw_names: &["Navigation yaw [deg]"],
         },
     ]
     .into_iter()
-    .flat_map(|spec| car_velocity_trace_set(spec, &velocity_groups, &attitude_groups))
+    .flat_map(|spec| body_velocity_trace_set(spec, &velocity_groups, &attitude_groups))
     .collect()
 }
 
@@ -140,7 +145,7 @@ struct BodyVelocityTraceSpec<'a> {
     yaw_names: &'a [&'static str],
 }
 
-fn car_velocity_trace_set(
+fn body_velocity_trace_set(
     spec: BodyVelocityTraceSpec<'_>,
     velocity_groups: &[&[Trace]],
     attitude_groups: &[&[Trace]],
@@ -184,7 +189,7 @@ fn car_velocity_trace_set(
         let Some(yaw_deg) = sample_trace_at(yaw, t_s) else {
             continue;
         };
-        let body = ned_velocity_to_car([p[1], ve, vd], roll_deg, pitch_deg, yaw_deg);
+        let body = ned_velocity_to_vehicle_body([p[1], ve, vd], roll_deg, pitch_deg, yaw_deg);
         longitudinal.push([t_s, body[0]]);
         lateral.push([t_s, body[1]]);
         vertical.push([t_s, body[2]]);
@@ -214,7 +219,7 @@ fn find_trace_by_names<'a>(groups: &[&'a [Trace]], names: &[&str]) -> Option<&'a
         .find_map(|group| names.iter().find_map(|name| find_trace_exact(group, name)))
 }
 
-fn ned_velocity_to_car(
+fn ned_velocity_to_vehicle_body(
     vel_ned_mps: [f64; 3],
     roll_deg: f64,
     pitch_deg: f64,
@@ -224,15 +229,15 @@ fn ned_velocity_to_car(
     let (sp, cp) = pitch_deg.to_radians().sin_cos();
     let (sy, cy) = yaw_deg.to_radians().sin_cos();
 
-    let c_nc = [
+    let c_nb = [
         [cp * cy, sr * sp * cy - cr * sy, cr * sp * cy + sr * sy],
         [cp * sy, sr * sp * sy + cr * cy, cr * sp * sy - sr * cy],
         [-sp, sr * cp, cr * cp],
     ];
     [
-        c_nc[0][0] * vel_ned_mps[0] + c_nc[1][0] * vel_ned_mps[1] + c_nc[2][0] * vel_ned_mps[2],
-        c_nc[0][1] * vel_ned_mps[0] + c_nc[1][1] * vel_ned_mps[1] + c_nc[2][1] * vel_ned_mps[2],
-        c_nc[0][2] * vel_ned_mps[0] + c_nc[1][2] * vel_ned_mps[1] + c_nc[2][2] * vel_ned_mps[2],
+        c_nb[0][0] * vel_ned_mps[0] + c_nb[1][0] * vel_ned_mps[1] + c_nb[2][0] * vel_ned_mps[2],
+        c_nb[0][1] * vel_ned_mps[0] + c_nb[1][1] * vel_ned_mps[1] + c_nb[2][1] * vel_ned_mps[2],
+        c_nb[0][2] * vel_ned_mps[0] + c_nb[1][2] * vel_ned_mps[1] + c_nb[2][2] * vel_ned_mps[2],
     ]
 }
 
@@ -241,8 +246,11 @@ pub(super) fn attitude_error_traces(data: &PlotData, axis: &str) -> Vec<Trace> {
         return Vec::new();
     };
     [(
-        "EKF",
-        find_trace_exact(&data.ekf_cmp_att, &format!("EKF {axis} [deg]")),
+        "Navigation",
+        find_trace_exact(
+            &data.navigation_cmp_att,
+            &format!("Navigation {axis} [deg]"),
+        ),
     )]
     .into_iter()
     .filter_map(|(system, estimate)| {
@@ -254,12 +262,15 @@ pub(super) fn attitude_error_traces(data: &PlotData, axis: &str) -> Vec<Trace> {
 fn reference_attitude_trace<'a>(data: &'a PlotData, axis: &str) -> Option<&'a Trace> {
     let reference_name = format!("Reference {axis} [deg]");
     let synthetic_name = format!("Synthetic truth {axis} [deg]");
-    [data.ekf_cmp_att.as_slice(), data.orientation.as_slice()]
-        .into_iter()
-        .find_map(|group| {
-            find_trace_exact(group, &reference_name)
-                .or_else(|| find_trace_exact(group, &synthetic_name))
-        })
+    [
+        data.navigation_cmp_att.as_slice(),
+        data.orientation.as_slice(),
+    ]
+    .into_iter()
+    .find_map(|group| {
+        find_trace_exact(group, &reference_name)
+            .or_else(|| find_trace_exact(group, &synthetic_name))
+    })
 }
 
 fn attitude_error_trace(

@@ -2,7 +2,7 @@
 
 use crate::visualizer::model::{RoadEventKind, Trace};
 
-pub(super) const EKF_FILTER_LABEL: &str = "EKF";
+pub(super) const NAVIGATION_FILTER_LABEL: &str = "Navigation";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum DataOrigin {
@@ -12,8 +12,8 @@ pub(super) enum DataOrigin {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum TuningPanel {
-    Ekf,
-    Align,
+    Navigation,
+    Initialization,
     RoadEvents,
 }
 
@@ -79,7 +79,7 @@ impl EventVisibility {
 pub(super) struct TraceVisibility {
     pub show_reference: bool,
     pub show_align: bool,
-    pub show_ekf: bool,
+    pub show_navigation: bool,
 }
 
 impl TraceVisibility {
@@ -95,7 +95,7 @@ impl TraceVisibility {
         if !self.show_align && (is_align_trace_name(name) || is_align_plot_title(plot_title)) {
             return false;
         }
-        if !self.show_ekf && is_ekf_trace_name(name) {
+        if !self.show_navigation && is_navigation_trace_name(name) {
             return false;
         }
         true
@@ -118,17 +118,17 @@ fn is_align_plot_title(title: &str) -> bool {
     title.starts_with("Align ")
 }
 
-fn is_ekf_trace_name(name: &str) -> bool {
-    name.starts_with("EKF")
-        || name.contains(" EKF")
-        || name.contains("ekf")
-        || name.contains("EKF initialized")
-        || name.contains("ekf initialized")
+fn is_navigation_trace_name(name: &str) -> bool {
+    name.starts_with("Navigation")
+        || name.contains(" Navigation")
+        || name.contains("navigation")
+        || name.contains("Navigation initialized")
+        || name.contains("navigation initialized")
         || name.contains("mount ready")
 }
 
 pub(super) fn display_filter_trace_name(name: &str) -> String {
-    name.replace("EKF", EKF_FILTER_LABEL)
+    name.replace("Navigation", NAVIGATION_FILTER_LABEL)
 }
 
 #[cfg(test)]
@@ -143,16 +143,16 @@ mod tests {
     }
 
     #[test]
-    fn ekf_toggle_hides_ekf_traces() {
+    fn navigation_toggle_hides_navigation_traces() {
         let visibility = TraceVisibility {
             show_reference: true,
             show_align: true,
-            show_ekf: true,
+            show_navigation: true,
         };
 
         assert!(visibility.allows(&trace("Reference mount roll [deg]")));
         assert!(visibility.allows(&trace("Align mount quaternion error [deg]")));
-        assert!(visibility.allows(&trace("EKF mount roll [deg]")));
+        assert!(visibility.allows(&trace("Navigation mount roll [deg]")));
         assert!(visibility.allows(&trace("mount ready")));
     }
 
@@ -161,33 +161,35 @@ mod tests {
         let reference_off = TraceVisibility {
             show_reference: false,
             show_align: true,
-            show_ekf: true,
+            show_navigation: true,
         };
         assert!(!reference_off.allows(&trace("Reference mount pitch [deg]")));
         assert!(reference_off.allows(&trace("Align pitch [deg]")));
-        assert!(reference_off.allows(&trace("EKF mount pitch [deg]")));
+        assert!(reference_off.allows(&trace("Navigation mount pitch [deg]")));
 
         let align_off = TraceVisibility {
             show_reference: true,
             show_align: false,
-            show_ekf: true,
+            show_navigation: true,
         };
         assert!(!align_off.allows(&trace("Align yaw [deg]")));
         assert!(align_off.allows(&trace("Reference mount yaw [deg]")));
-        assert!(align_off.allows(&trace("EKF mount yaw [deg]")));
+        assert!(align_off.allows(&trace("Navigation mount yaw [deg]")));
 
-        let ekf_off = TraceVisibility {
+        let navigation_off = TraceVisibility {
             show_reference: true,
             show_align: true,
-            show_ekf: false,
+            show_navigation: false,
         };
-        assert!(!ekf_off.allows(&trace("EKF mount roll [deg]")));
-        assert!(!ekf_off.allows(&trace("EKF accel correction sigma X [m/s^2]")));
-        assert!(!ekf_off.allows(&trace("EKF attitude roll sigma [deg]")));
-        assert!(!ekf_off.allows(&trace("EKF pitch HPF [deg]")));
-        assert!(!ekf_off.allows(&trace("EKF vehicle speed [m/s]")));
-        assert!(ekf_off.allows(&trace("Reference mount roll [deg]")));
-        assert!(ekf_off.allows(&trace("Align roll [deg]")));
+        assert!(!navigation_off.allows(&trace("Navigation mount roll [deg]")));
+        assert!(!navigation_off.allows(&trace(
+            "Navigation accelerometer correction sigma X [m/s^2]"
+        )));
+        assert!(!navigation_off.allows(&trace("Navigation attitude roll sigma [deg]")));
+        assert!(!navigation_off.allows(&trace("Navigation pitch HPF [deg]")));
+        assert!(!navigation_off.allows(&trace("Navigation vehicle speed [m/s]")));
+        assert!(navigation_off.allows(&trace("Reference mount roll [deg]")));
+        assert!(navigation_off.allows(&trace("Align roll [deg]")));
     }
 
     #[test]

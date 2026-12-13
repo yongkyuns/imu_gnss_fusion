@@ -1,0 +1,172 @@
+# Navigation formulation validation
+
+This directory is a host-side mathematical reference for the navigation filter.
+It adds no production dependency. The runtime uses fixed-size `f32` matrices and
+local errors, with `f64` global ECEF position and epochs. The reference evaluates
+independently differentiated equations in double precision.
+
+## Run
+
+```sh
+python -m pip install -r tools/navigation_validation/requirements.txt
+python tools/navigation_validation/verify.py --check --report target/navigation-validation.json
+cargo test -p sensor_fusion --test navigation_theory --locked
+cargo test -p sensor_fusion --test streaming_navigation --locked
+```
+
+`--check` reconstructs the symbolic model, regenerates every expected value in
+memory, compares it with the committed fixture, and runs the theoretical
+comparisons. It tolerates only double-precision last-bit differences between
+platforms. After an intentional formulation change, regenerate the fixture with
+`--write`, review the changed equations and numbers, then rerun the Rust tests.
+Updating a fixture is not a substitute for checking the physical assumptions.
+
+The `Navigation mathematics and synthetic scenarios` CI job runs both layers.
+It retains the numerical report as an artifact. Ordinary Cargo tests require no
+Python installation because they read the committed reference fixture.
+
+An optional release measurement prints persistent and temporary object sizes,
+and host time per physical aperture with and without aiding:
+
+```sh
+cargo test -p sensor_fusion --release --test navigation_theory profile_navigation_runtime -- --ignored --nocapture
+```
+
+Timing has no portable pass/fail threshold and is excluded from ordinary CI.
+Object sizes are not a peak-stack measurement. Neither host timing nor these
+sizes establish execution time, stack sufficiency or linked flash use on an MCU.
+
+## Independent equations and derivatives
+
+`model.py` defines the equations directly using SymPy matrices and scalar-first
+Hamilton quaternion products. SymPy differentiates:
+
+- effective ECEF J2 gravity, including centrifugal acceleration once;
+- stored-coordinate strapdown dynamics with additive accelerometer and gyro
+  correction states;
+- quaternion normalization and the left-error lift;
+- antenna position and velocity, rear-axle transverse velocity, transverse
+  car angular rate, and the once-only gravity initialization likelihood;
+- the full three-dimensional rotation-error reset, from
+  `Exp(a + epsilon) Exp(-a)`.
+
+The reference then applies the chain rule through the normalized Euler stage,
+accepted Heun step, dense trajectory, integrated constraints and delayed GNSS
+observation. Its primitive Jacobians come from symbolic differentiation. The
+Rust implementation evaluates hand-derived directional derivatives and sparse
+observation blocks. The reference does not import or execute those derivatives.
+
+`symbolic_reference.csv` contains six cases with 17,996 scalar input/reference
+entries. They cover distinct ECEF locations, nontrivial sensor and mount
+orientations, nonzero additive corrections, positive/negative/zero installed
+lengths, fixed lateral and vertical lever components, and interior/start/end
+observation epochs. Each case includes:
+
+| Quantity | Dimension |
+| --- | --- |
+| Stored nominal state | 23 |
+| Local error transition | 21 × 21 |
+| Shared physical IMU sample Jacobian | 21 × 6 |
+| Dense state, transition, input Jacobian and time derivative | 23, 21 × 21, 21 × 6, 21 |
+| Four instantaneous observation predictions and derivatives | 10, 10 × 21, 10 × 6 |
+| Once-only gravity initialization observation | 3, 3 × 21, 3 × 6 |
+| Integrated velocity and turn constraints | 4, 4 × 21, 4 × 6 |
+| GNSS at its physical epoch, including delay derivative | 6, 6 × 21, 6 × 6 |
+| Effective gravity and its position derivative | 3, 3 × 3 |
+| Continuous error dynamics and rotation reset | 21 × 21 each |
+| Independent DOP853 solution at one second | 23 |
+
+The first case additionally supplies a complete joint-update reference for both
+coarse alignment and navigation permissions. It includes correlated
+accelerometer/gyro noise, correlated receiver position/velocity error,
+bias/clock drift correlations, and quadrature split at the interior GNSS epoch.
+The Python reference forms the common factor and solves the allowed marginal
+systems in double precision. The Rust test compares the correction and every
+entry of the reset posterior covariance from the production UDU path. The
+delay is considered in this algebra case, retaining its uncertainty while
+preventing a large general residual from changing aperture association.
+
+The Rust test compares the actual production values and matrices to these
+fixtures with bounds appropriate to single precision. ECEF position is checked
+with an absolute distance bound; a relative bound on Earth-sized coordinates
+would hide local position errors. The gravity gradient has a separate,
+dimensioned bound so its small entries are not hidden by a generic tolerance.
+
+`gravity_world_grid.csv` separately checks the fully single-precision gravity
+calculation at 105 geodetic locations, including both poles and heights from
+−400 m to 10 km. Its absolute bounds are 4 × 10⁻⁶ m/s² for gravity and
+2 × 10⁻¹² s⁻² for its gradient. The initial x86_64 run measured maxima of
+2.396 × 10⁻⁶ m/s² and 1.072 × 10⁻¹² s⁻² against the symbolic double-precision
+reference. These are arithmetic checks of the specified J2 model, not bounds
+on geophysical model error.
+
+## Synthetic expectations
+
+The Python comparisons establish the model's limiting cases. Production Rust
+tests exercise the same expectations through `NavigationFilter` where relevant:
+
+| Scenario | Expected behavior |
+| --- | --- |
+| Smooth fixed-input mechanization | RK2 has order two before single-precision roundoff dominates. |
+| Straight, unexcited motion | No direct rear-axle-distance information; its retained prior does not collapse. |
+| Pure yaw with vertical antenna lever | No antenna-height velocity sensitivity; position and height remain ambiguous without another constraint. |
+| Qualified gyro turn | Mount tilt converges; every forbidden mean-correction coordinate is exactly zero. |
+| Different physical sample rates at fixed duration | White turn-constraint information is proportional to elapsed duration. |
+| GNSS outage and reacquisition | Covariance grows during outage and accepted GNSS restores information. |
+| Known trajectory with delayed GNSS | Positive timestamp delay is estimated with the specified sign. |
+| Clock drift before/after an interior GNSS epoch | Only pre-observation drift is observed; the later Brownian increment remains uncertain. |
+| GNSS outlier | Physical blocks are rejected without changing the prediction or unrelated valid inputs. |
+| Invalid/repeated IMU interval | Input is rejected transactionally; state, epoch and covariance remain unchanged. |
+| Duplicate or unsupported GNSS epoch | No second conditioning or silent reassociation; the prior is preserved on error. |
+| Delay correction leaves the retained aperture | Reject that receiver block and recompute from the unchanged prior. |
+| Large and small uncertainty directions in `f32` | Direct UDU factorization retains positive directions without diagonal loading. |
+| Shared IMU source and restricted gains | Common-factor covariance differs from an incorrectly independent copy; residual permutations preserve the semantic result. |
+
+The rate comparison explicitly retains the finite-aperture limitation. For
+white acceleration and held interval means, velocity variance is exactly
+`q T`, while position variance differs from the continuous ideal by
+`q T dt² / 12`. The suite checks that remainder and its convergence; it does not
+claim exact rate invariance for unresolved within-aperture dynamics.
+
+`sensor_fusion/tests/streaming_navigation.rs` checks the acquisition-time facade
+against direct core processing. It covers positive/negative delay, exact epoch
+boundaries, Unix-sized timestamps, late/duplicate/nonfinite packets, retry after
+both queue capacities are reached, conflicting fixes, missing-IMU latching,
+and idempotent end-of-stream handling. Automatic stationary startup has separate
+checks for mount tilt, antenna height, a once-only gravity likelihood and the
+independent pre-epoch gyro uncertainty in antenna lever velocity. Horizontal
+receiver velocity has exactly two observation rows and a two-degree-of-freedom
+gate; absent vertical velocity leaves its prior uncertainty intact, including
+at startup. Position-only fixes ignore absent velocity components. Correlated
+horizontal velocity covariance is exercised away from axis alignment. A known
+raw horizontal speed may still qualify stationary startup when its covariance
+is unavailable; unknown raw speed does not qualify it, and receives no velocity
+likelihood.
+
+## Committed recording regression
+
+The separate recorded-data gate runs explicitly in release mode:
+
+```sh
+cargo test -p fusion_tools --release --test navigation_recorded --locked -- --ignored --nocapture
+```
+
+It reads nine committed gzip CSV recordings without downloading or generating
+data. The experiment declares a known installation from the mature recorded
+reference and applies the same five-degree car-roll perturbation in every case.
+The first supported recorded pose supplies the navigation prior. Subsequent
+observations use raw IMU/GNSS data, with qualified turns as the sole source of
+coarse mounting-tilt correction. Every physical IMU aperture is retained.
+
+The gate checks exact forbidden-correction zeros and the unchanged three-degree
+maximum tilt discrepancy over time-matched final-window reference samples.
+All nine cases passed the first profile run, with maxima from 0.308 to 2.317
+degrees. The retrospective installation prior makes this a controlled local
+convergence check. It does not demonstrate arbitrary-installation capture, and
+the recorded reference estimates are not independent field ground truth.
+
+These checks validate algebra, numerical behavior and the stated synthetic
+assumptions. They do not establish real-world noise parameters, road-constraint
+applicability, general global convergence, or execution cost on an embedded
+target. Those conclusions require characterization, representative replay and
+target measurements.

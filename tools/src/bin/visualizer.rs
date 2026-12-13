@@ -9,7 +9,7 @@ use std::time::Instant;
 #[cfg(not(target_arch = "wasm32"))]
 use anyhow::Result;
 #[cfg(not(target_arch = "wasm32"))]
-use clap::{ArgAction, Parser, ValueEnum};
+use clap::{Parser, ValueEnum};
 #[cfg(not(target_arch = "wasm32"))]
 use fusion_tools::datasets::generic_replay::{
     load_gnss_samples, load_imu_samples, load_reference_attitude_samples,
@@ -60,13 +60,10 @@ struct Args {
     #[arg(long)]
     synthetic_disable_gnss_noise: bool,
     #[arg(long, default_value_t = 5.0)]
-    /// Sensor-to-car FRD mount roll, in degrees.
     synthetic_mount_roll_deg: f64,
     #[arg(long, default_value_t = -5.0)]
-    /// Sensor-to-car FRD mount pitch, in degrees.
     synthetic_mount_pitch_deg: f64,
     #[arg(long, default_value_t = 5.0)]
-    /// Sensor-to-car FRD mount yaw, in degrees.
     synthetic_mount_yaw_deg: f64,
     #[arg(long, default_value_t = 100.0)]
     synthetic_imu_hz: f64,
@@ -90,7 +87,7 @@ struct Args {
     profile_only: bool,
     #[arg(
         long = "misalignment",
-        alias = "ekf-imu-source",
+        alias = "navigation-imu-source",
         default_value = "auto",
         value_parser = parse_misalignment
     )]
@@ -105,36 +102,9 @@ struct Args {
     gnss_outage_duration_s: f64,
     #[arg(long, default_value_t = 1)]
     gnss_outage_seed: u64,
+    /// Serialized physical navigation profile (otherwise use the illustrative default).
     #[arg(long)]
-    r_car_vel: Option<f32>,
-    #[arg(long)]
-    r_car_vel_z: Option<f32>,
-    #[arg(long)]
-    r_car_roll_prior: Option<f32>,
-    #[arg(long)]
-    attitude_roll_init_sigma_deg: Option<f32>,
-    #[arg(long)]
-    attitude_pitch_init_sigma_deg: Option<f32>,
-    #[arg(long)]
-    yaw_init_sigma_deg: Option<f32>,
-    #[arg(long)]
-    gyro_correction_init_sigma_dps: Option<f32>,
-    #[arg(long)]
-    accel_correction_init_sigma_mps2: Option<f32>,
-    #[arg(long)]
-    mount_roll_pitch_init_sigma_deg: Option<f32>,
-    #[arg(long)]
-    mount_init_sigma_deg: Option<f32>,
-    #[arg(long, default_value_t = true, action = ArgAction::Set)]
-    use_align_mount_covariance_on_seed: bool,
-    #[arg(long)]
-    r_vehicle_speed: Option<f32>,
-    #[arg(long)]
-    r_zero_vel: Option<f32>,
-    #[arg(long)]
-    mount_align_rw_var: Option<f32>,
-    #[arg(long)]
-    align_handoff_delay_s: Option<f32>,
+    navigation_profile: Option<PathBuf>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -162,58 +132,12 @@ impl From<SyntheticNoiseArg> for SyntheticNoiseMode {
 fn main() -> Result<()> {
     let args = Args::parse();
     let t0 = Instant::now();
-    let filter_cfg = FusionTuningConfig {
-        r_car_vel: args
-            .r_car_vel
-            .unwrap_or(FusionTuningConfig::default().r_car_vel),
-        r_car_vel_z: args
-            .r_car_vel_z
-            .unwrap_or(FusionTuningConfig::default().r_car_vel_z),
-        r_car_roll_prior: args
-            .r_car_roll_prior
-            .unwrap_or(FusionTuningConfig::default().r_car_roll_prior),
-        attitude_roll_init_sigma_deg: args
-            .attitude_roll_init_sigma_deg
-            .unwrap_or(FusionTuningConfig::default().attitude_roll_init_sigma_deg),
-        attitude_pitch_init_sigma_deg: args
-            .attitude_pitch_init_sigma_deg
-            .unwrap_or(FusionTuningConfig::default().attitude_pitch_init_sigma_deg),
-        yaw_init_sigma_deg: args
-            .yaw_init_sigma_deg
-            .unwrap_or(FusionTuningConfig::default().yaw_init_sigma_deg),
-        gyro_correction_init_sigma_dps: args
-            .gyro_correction_init_sigma_dps
-            .unwrap_or(FusionTuningConfig::default().gyro_correction_init_sigma_dps),
-        accel_correction_init_sigma_mps2: args
-            .accel_correction_init_sigma_mps2
-            .unwrap_or(FusionTuningConfig::default().accel_correction_init_sigma_mps2),
-        mount_roll_pitch_init_sigma_deg: args
-            .mount_roll_pitch_init_sigma_deg
-            .unwrap_or(FusionTuningConfig::default().mount_roll_pitch_init_sigma_deg),
-        mount_roll_init_sigma_deg: args
-            .mount_roll_pitch_init_sigma_deg
-            .unwrap_or(FusionTuningConfig::default().mount_roll_init_sigma_deg),
-        mount_pitch_init_sigma_deg: args
-            .mount_roll_pitch_init_sigma_deg
-            .unwrap_or(FusionTuningConfig::default().mount_pitch_init_sigma_deg),
-        mount_init_sigma_deg: args
-            .mount_init_sigma_deg
-            .unwrap_or(FusionTuningConfig::default().mount_init_sigma_deg),
-        use_align_mount_covariance_on_seed: args.use_align_mount_covariance_on_seed,
-        r_vehicle_speed: args
-            .r_vehicle_speed
-            .unwrap_or(FusionTuningConfig::default().r_vehicle_speed),
-        r_zero_vel: args
-            .r_zero_vel
-            .unwrap_or(FusionTuningConfig::default().r_zero_vel),
-        mount_align_rw_var: args
-            .mount_align_rw_var
-            .unwrap_or(FusionTuningConfig::default().mount_align_rw_var),
-        align_handoff_delay_s: args
-            .align_handoff_delay_s
-            .unwrap_or(FusionTuningConfig::default().align_handoff_delay_s),
-        ..FusionTuningConfig::default()
+    let filter_cfg = if let Some(path) = &args.navigation_profile {
+        serde_json::from_str::<FusionTuningConfig>(&std::fs::read_to_string(path)?)?
+    } else {
+        FusionTuningConfig::default()
     };
+    filter_cfg.create_filter(None)?;
     let gnss_outages = GnssOutageConfig {
         count: args.gnss_outage_count,
         duration_s: args.gnss_outage_duration_s,
@@ -248,7 +172,7 @@ fn main() -> Result<()> {
         let data = run_generic_replay_job(
             &replay,
             GenericReplayJobConfig::complete(args.misalignment, filter_cfg, gnss_outages),
-        );
+        )?;
         (
             data,
             false,
@@ -327,22 +251,9 @@ fn main() -> Result<()> {
         tmax
     );
     eprintln!(
-        "[profile] ekf-only misalignment={:?} r_car_vel_y={:.3} r_car_vel_z={:.3} r_car_roll_prior={:.6} attitude_roll_init_sigma_deg={:.3} attitude_pitch_init_sigma_deg={:.3} yaw_init_sigma_deg={:.3} gyro_correction_init_sigma_dps={:.3} mount_roll_pitch_init_sigma_deg={:.3} mount_yaw_init_sigma_deg={:.3} use_align_mount_covariance_on_seed={} r_vehicle_speed={:.3} r_zero_vel={:.3} mount_align_rw_var={:.6e} align_handoff_delay_s={:.3}",
+        "[profile] navigation misalignment={:?}, profile={}",
         args.misalignment,
-        filter_cfg.r_car_vel,
-        filter_cfg.r_car_vel_z,
-        filter_cfg.r_car_roll_prior,
-        filter_cfg.attitude_roll_init_sigma_deg,
-        filter_cfg.attitude_pitch_init_sigma_deg,
-        filter_cfg.yaw_init_sigma_deg,
-        filter_cfg.gyro_correction_init_sigma_dps,
-        filter_cfg.mount_roll_pitch_init_sigma_deg,
-        filter_cfg.mount_init_sigma_deg,
-        filter_cfg.use_align_mount_covariance_on_seed,
-        filter_cfg.r_vehicle_speed,
-        filter_cfg.r_zero_vel,
-        filter_cfg.mount_align_rw_var,
-        filter_cfg.align_handoff_delay_s,
+        serde_json::to_string(&filter_cfg)?
     );
     for (name, nt, np) in [
         group_stats("speed", &data.speed),
@@ -355,26 +266,32 @@ fn main() -> Result<()> {
         group_stats("imu_cal_accel", &data.imu_cal_accel),
         group_stats("orientation", &data.orientation),
         group_stats("other", &data.other),
-        group_stats("ekf_cmp_pos", &data.ekf_cmp_pos),
-        group_stats("ekf_cmp_vel", &data.ekf_cmp_vel),
-        group_stats("ekf_cmp_att", &data.ekf_cmp_att),
-        group_stats("ekf_meas_gyro", &data.ekf_meas_gyro),
-        group_stats("ekf_meas_accel", &data.ekf_meas_accel),
-        group_stats("ekf_correction_gyro", &data.ekf_correction_gyro),
-        group_stats("ekf_correction_accel", &data.ekf_correction_accel),
-        group_stats("ekf_cov_correction", &data.ekf_cov_correction),
-        group_stats("ekf_cov_navigation", &data.ekf_cov_navigation),
-        group_stats("ekf_mount_sigma", &data.ekf_mount_sigma),
-        group_stats("ekf_mount_dx", &data.ekf_mount_dx),
-        group_stats("ekf_nhc_mount_dx", &data.ekf_nhc_mount_dx),
-        group_stats("ekf_nhc_innovation", &data.ekf_nhc_innovation),
-        group_stats("ekf_nhc_nis", &data.ekf_nhc_nis),
-        group_stats("ekf_nhc_h_mount_norm", &data.ekf_nhc_h_mount_norm),
-        group_stats("ekf_misalignment", &data.ekf_misalignment),
-        group_stats("ekf_bump_pitch_speed", &data.ekf_bump_pitch_speed),
-        group_stats("ekf_bump_diag", &data.ekf_bump_diag),
-        group_stats("ekf_road_roughness", &data.ekf_road_roughness),
-        group_stats("ekf_map", &data.ekf_map),
+        group_stats("navigation_cmp_pos", &data.navigation_cmp_pos),
+        group_stats("navigation_cmp_vel", &data.navigation_cmp_vel),
+        group_stats("navigation_cmp_att", &data.navigation_cmp_att),
+        group_stats("navigation_meas_gyro", &data.navigation_meas_gyro),
+        group_stats("navigation_meas_accel", &data.navigation_meas_accel),
+        group_stats("navigation_bias_gyro", &data.navigation_bias_gyro),
+        group_stats("navigation_bias_accel", &data.navigation_bias_accel),
+        group_stats("navigation_cov_bias", &data.navigation_cov_bias),
+        group_stats("navigation_cov_nonbias", &data.navigation_cov_nonbias),
+        group_stats("navigation_mount_sigma", &data.navigation_mount_sigma),
+        group_stats("navigation_mount_dx", &data.navigation_mount_dx),
+        group_stats("navigation_nhc_mount_dx", &data.navigation_nhc_mount_dx),
+        group_stats("navigation_nhc_innovation", &data.navigation_nhc_innovation),
+        group_stats("navigation_nhc_nis", &data.navigation_nhc_nis),
+        group_stats(
+            "navigation_nhc_h_mount_norm",
+            &data.navigation_nhc_h_mount_norm,
+        ),
+        group_stats("navigation_misalignment", &data.navigation_misalignment),
+        group_stats(
+            "navigation_bump_pitch_speed",
+            &data.navigation_bump_pitch_speed,
+        ),
+        group_stats("navigation_bump_diag", &data.navigation_bump_diag),
+        group_stats("navigation_road_roughness", &data.navigation_road_roughness),
+        group_stats("navigation_map", &data.navigation_map),
         group_stats("align_cmp_att", &data.align_cmp_att),
         group_stats("align_res_vel", &data.align_res_vel),
         group_stats("align_axis_err", &data.align_axis_err),
@@ -450,12 +367,15 @@ fn main() -> Result<()> {
         ("align_res_vel", &data.align_res_vel),
         ("align_axis_err", &data.align_axis_err),
         ("align_motion", &data.align_motion),
-        ("ekf_meas_gyro", &data.ekf_meas_gyro),
-        ("ekf_meas_accel", &data.ekf_meas_accel),
-        ("ekf_misalignment", &data.ekf_misalignment),
-        ("ekf_bump_pitch_speed", &data.ekf_bump_pitch_speed),
-        ("ekf_bump_diag", &data.ekf_bump_diag),
-        ("ekf_road_roughness", &data.ekf_road_roughness),
+        ("navigation_meas_gyro", &data.navigation_meas_gyro),
+        ("navigation_meas_accel", &data.navigation_meas_accel),
+        ("navigation_misalignment", &data.navigation_misalignment),
+        (
+            "navigation_bump_pitch_speed",
+            &data.navigation_bump_pitch_speed,
+        ),
+        ("navigation_bump_diag", &data.navigation_bump_diag),
+        ("navigation_road_roughness", &data.navigation_road_roughness),
         ("align_roll_contrib", &data.align_roll_contrib),
         ("align_pitch_contrib", &data.align_pitch_contrib),
         ("align_yaw_contrib", &data.align_yaw_contrib),
@@ -477,8 +397,8 @@ fn main() -> Result<()> {
             eprintln!("[profile] max_step_abs group={} value={:.6}", group, step);
         }
     }
-    print_map_bounds("ekf_map", &data.ekf_map);
-    print_ekf_nhc_window_summaries(&data, tmin);
+    print_map_bounds("navigation_map", &data.navigation_map);
+    print_navigation_nhc_window_summaries(&data, tmin);
     print_mount_allocation_summaries(&data, tmin, tmax);
     if let Some(t_s) = args.dump_align_axis_time_s {
         dump_traces_near_time(
@@ -494,20 +414,20 @@ fn main() -> Result<()> {
             args.dump_window_s,
         );
         dump_traces_near_time(
-            "ekf_bump_diag",
-            &data.ekf_bump_diag,
+            "navigation_bump_diag",
+            &data.navigation_bump_diag,
             t_s,
             args.dump_window_s,
         );
         dump_traces_near_time(
-            "ekf_bump_pitch_speed",
-            &data.ekf_bump_pitch_speed,
+            "navigation_bump_pitch_speed",
+            &data.navigation_bump_pitch_speed,
             t_s,
             args.dump_window_s,
         );
         dump_traces_near_time(
-            "ekf_road_roughness",
-            &data.ekf_road_roughness,
+            "navigation_road_roughness",
+            &data.navigation_road_roughness,
             t_s,
             args.dump_window_s,
         );
@@ -682,7 +602,7 @@ struct WebReplayJobRequest {
     job_id: u64,
     #[serde(default)]
     misalignment: Option<String>,
-    #[serde(default, alias = "ekfCfg")]
+    #[serde(default, alias = "navigationCfg")]
     filter_cfg: Option<fusion_tools::visualizer::pipeline::FusionTuningConfig>,
     #[serde(default)]
     gnss_outages: Option<fusion_tools::visualizer::pipeline::GnssOutageConfig>,
@@ -828,7 +748,7 @@ fn build_web_replay_job_response(
             let label = input.label;
             let imu_name = input.imu_name;
             let gnss_name = input.gnss_name;
-            let mut data = match progress {
+            let data = match progress {
                 Some(progress) => {
                     fusion_tools::visualizer::pipeline::generic::build_generic_replay_plot_data_with_progress(
                         &input.replay,
@@ -844,6 +764,21 @@ fn build_web_replay_job_response(
                     filter_cfg,
                     gnss_outages,
                 ),
+            };
+            let mut data = match data {
+                Ok(data) => data,
+                Err(error) => {
+                    return WebReplayJobResponse {
+                        ok: false,
+                        job_id,
+                        label,
+                        source,
+                        imu_name: None,
+                        gnss_name: None,
+                        json: None,
+                        error: Some(format!("invalid navigation profile: {error}")),
+                    };
+                }
             };
             fusion_tools::visualizer::replay_job::decimate_for_transport(
                 &mut data,
@@ -921,7 +856,7 @@ fn build_web_replay_plot_data(
                 filter_cfg,
                 gnss_outages,
             ),
-        }
+        }?
     };
     fusion_tools::visualizer::replay_job::decimate_for_transport(
         &mut data,
@@ -1258,110 +1193,110 @@ fn print_reference_error_summaries(data: &PlotData) {
     for (group, system, state, trace_name, reference_name, mode) in [
         (
             "pos",
-            "EKF",
+            "Navigation",
             "N",
-            "EKF posN [m]",
+            "Navigation posN [m]",
             "GNSS posN [m]",
             SummaryMode::Linear,
         ),
         (
             "pos",
-            "EKF",
+            "Navigation",
             "E",
-            "EKF posE [m]",
+            "Navigation posE [m]",
             "GNSS posE [m]",
             SummaryMode::Linear,
         ),
         (
             "pos",
-            "EKF",
+            "Navigation",
             "D",
-            "EKF posD [m]",
+            "Navigation posD [m]",
             "GNSS posD [m]",
             SummaryMode::Linear,
         ),
         (
             "vel",
-            "EKF",
+            "Navigation",
             "N",
-            "EKF velN [m/s]",
+            "Navigation velN [m/s]",
             "GNSS velN [m/s]",
             SummaryMode::Linear,
         ),
         (
             "vel",
-            "EKF",
+            "Navigation",
             "E",
-            "EKF velE [m/s]",
+            "Navigation velE [m/s]",
             "GNSS velE [m/s]",
             SummaryMode::Linear,
         ),
         (
             "vel",
-            "EKF",
+            "Navigation",
             "D",
-            "EKF velD [m/s]",
+            "Navigation velD [m/s]",
             "GNSS velD [m/s]",
             SummaryMode::Linear,
         ),
         (
             "att",
-            "EKF",
+            "Navigation",
             "roll",
-            "EKF roll [deg]",
+            "Navigation roll [deg]",
             "Reference roll [deg]",
             SummaryMode::AngleDeg,
         ),
         (
             "att",
-            "EKF",
+            "Navigation",
             "pitch",
-            "EKF pitch [deg]",
+            "Navigation pitch [deg]",
             "Reference pitch [deg]",
             SummaryMode::AngleDeg,
         ),
         (
             "att",
-            "EKF",
+            "Navigation",
             "yaw",
-            "EKF yaw [deg]",
+            "Navigation yaw [deg]",
             "Reference yaw [deg]",
             SummaryMode::AngleDeg,
         ),
         (
             "mount",
-            "EKF",
+            "Navigation",
             "roll",
-            "EKF mount roll [deg]",
+            "Navigation mount roll [deg]",
             "Reference mount roll [deg]",
             SummaryMode::AngleDeg,
         ),
         (
             "mount",
-            "EKF",
+            "Navigation",
             "pitch",
-            "EKF mount pitch [deg]",
+            "Navigation mount pitch [deg]",
             "Reference mount pitch [deg]",
             SummaryMode::AngleDeg,
         ),
         (
             "mount",
-            "EKF",
+            "Navigation",
             "yaw",
-            "EKF mount yaw [deg]",
+            "Navigation mount yaw [deg]",
             "Reference mount yaw [deg]",
             SummaryMode::AngleDeg,
         ),
     ] {
         let traces = match (group, system) {
-            ("pos", "EKF") | ("vel", "EKF") => data.ekf_cmp_pos_or_vel(group),
-            ("att", "EKF") => data.ekf_cmp_att.as_slice(),
-            ("mount", "EKF") => data.ekf_misalignment.as_slice(),
+            ("pos", "Navigation") | ("vel", "Navigation") => data.navigation_cmp_pos_or_vel(group),
+            ("att", "Navigation") => data.navigation_cmp_att.as_slice(),
+            ("mount", "Navigation") => data.navigation_misalignment.as_slice(),
             _ => &[],
         };
         let reference_traces = match group {
-            "pos" => data.ekf_cmp_pos.as_slice(),
-            "vel" => data.ekf_cmp_vel.as_slice(),
+            "pos" => data.navigation_cmp_pos.as_slice(),
+            "vel" => data.navigation_cmp_vel.as_slice(),
             _ => traces,
         };
         let Some(trace) = find_profile_trace(traces, group, system, state, trace_name) else {
@@ -1394,9 +1329,9 @@ fn print_reference_error_summaries(data: &PlotData) {
     }
     for (system, traces, trace_name) in [
         (
-            "EKF",
-            data.ekf_misalignment.as_slice(),
-            "EKF mount quaternion error [deg]",
+            "Navigation",
+            data.navigation_misalignment.as_slice(),
+            "Navigation mount quaternion error [deg]",
         ),
         (
             "Align",
@@ -1457,9 +1392,9 @@ fn find_profile_reference_trace<'a>(
 #[cfg(not(target_arch = "wasm32"))]
 fn profile_trace_alias(group: &str, system: &str, state: &str) -> Option<&'static str> {
     match (group, system, state) {
-        ("vel", "EKF", "N") => Some("EKF vN [m/s]"),
-        ("vel", "EKF", "E") => Some("EKF vE [m/s]"),
-        ("vel", "EKF", "D") => Some("EKF vD [m/s]"),
+        ("vel", "Navigation", "N") => Some("Navigation vN [m/s]"),
+        ("vel", "Navigation", "E") => Some("Navigation vE [m/s]"),
+        ("vel", "Navigation", "D") => Some("Navigation vD [m/s]"),
         _ => None,
     }
 }
@@ -1478,7 +1413,7 @@ fn profile_reference_alias(group: &str, state: &str) -> Option<&'static str> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn print_ekf_nhc_window_summaries(data: &PlotData, t0: f64) {
+fn print_navigation_nhc_window_summaries(data: &PlotData, t0: f64) {
     if !t0.is_finite() {
         return;
     }
@@ -1487,19 +1422,22 @@ fn print_ekf_nhc_window_summaries(data: &PlotData, t0: f64) {
         let end = t0 + end_rel;
         for channel in ["Y", "Z"] {
             let innovation = find_trace(
-                &data.ekf_nhc_innovation,
-                &format!("EKF NHC {channel} innovation [m/s]"),
+                &data.navigation_nhc_innovation,
+                &format!("Navigation NHC {channel} innovation [m/s]"),
             );
-            let nis = find_trace(&data.ekf_nhc_nis, &format!("EKF NHC {channel} NIS"));
+            let nis = find_trace(
+                &data.navigation_nhc_nis,
+                &format!("Navigation NHC {channel} NIS"),
+            );
             let h_mount = find_trace(
-                &data.ekf_nhc_h_mount_norm,
-                &format!("EKF NHC {channel} mount H norm"),
+                &data.navigation_nhc_h_mount_norm,
+                &format!("Navigation NHC {channel} mount H norm"),
             );
             let innovation_stats = innovation.map(|trace| window_stats(trace, start, end));
             let nis_stats = nis.map(|trace| window_stats(trace, start, end));
             let h_stats = h_mount.map(|trace| window_stats(trace, start, end));
             eprintln!(
-                "[profile] ekf_nhc_window channel={} window=[{:.1},{:.1}]s updates={} innov_mean={:.6} innov_rms={:.6} innov_abs_sum={:.6} nis_mean={:.6} nis_max={:.6} h_mount_mean={:.6}",
+                "[profile] navigation_nhc_window channel={} window=[{:.1},{:.1}]s updates={} innov_mean={:.6} innov_rms={:.6} innov_abs_sum={:.6} nis_mean={:.6} nis_max={:.6} h_mount_mean={:.6}",
                 channel,
                 start_rel,
                 end_rel,
@@ -1511,14 +1449,14 @@ fn print_ekf_nhc_window_summaries(data: &PlotData, t0: f64) {
                 nis_stats.map_or(f64::NAN, |s| s.max),
                 h_stats.map_or(f64::NAN, |s| s.mean),
             );
-            for axis in ["X", "Y", "Z"] {
+            for axis in ["roll", "pitch", "yaw"] {
                 let correction = find_trace(
-                    &data.ekf_nhc_mount_dx,
-                    &format!("EKF NHC {channel} mount psi_c {axis} correction [deg/update]"),
+                    &data.navigation_nhc_mount_dx,
+                    &format!("Navigation NHC {channel} mount {axis} correction [deg/update]"),
                 );
                 let correction_stats = correction.map(|trace| window_stats(trace, start, end));
                 eprintln!(
-                    "[profile] ekf_nhc_mount_window channel={} axis={} window=[{:.1},{:.1}]s updates={} dx_sum_deg={:.9} dx_abs_sum_deg={:.9} dx_mean_deg={:.9}",
+                    "[profile] navigation_nhc_mount_window channel={} axis={} window=[{:.1},{:.1}]s updates={} dx_sum_deg={:.9} dx_abs_sum_deg={:.9} dx_mean_deg={:.9}",
                     channel,
                     axis,
                     start_rel,
@@ -1531,12 +1469,12 @@ fn print_ekf_nhc_window_summaries(data: &PlotData, t0: f64) {
             }
         }
         for axis in ["roll", "pitch", "yaw"] {
-            let name = format!("EKF mount {axis} [deg]");
-            let drift = find_trace(&data.ekf_misalignment, &name)
+            let name = format!("Navigation mount {axis} [deg]");
+            let drift = find_trace(&data.navigation_misalignment, &name)
                 .and_then(|trace| window_first_last_delta(trace, start, end));
             if let Some((first, last, delta)) = drift {
                 eprintln!(
-                    "[profile] ekf_mount_state_window axis={} window=[{:.1},{:.1}]s first_deg={:.9} last_deg={:.9} delta_deg={:.9}",
+                    "[profile] navigation_mount_state_window axis={} window=[{:.1},{:.1}]s first_deg={:.9} last_deg={:.9} delta_deg={:.9}",
                     axis, start_rel, end_rel, first, last, delta
                 );
             }
@@ -1563,10 +1501,18 @@ fn print_mount_allocation_summaries(data: &PlotData, t0: f64, tmax: f64) {
         }
         for axis in ["roll", "pitch", "yaw"] {
             print_align_allocation_window(data, axis, start_rel, end_rel, start, end);
-            print_filter_allocation_window(data, "EKF", axis, start_rel, end_rel, start, end);
+            print_filter_allocation_window(
+                data,
+                "Navigation",
+                axis,
+                start_rel,
+                end_rel,
+                start,
+                end,
+            );
         }
-        print_accel_correction_allocation_window(data, "EKF", start_rel, end_rel, start, end);
-        print_gyro_correction_allocation_window(data, "EKF", start_rel, end_rel, start, end);
+        print_accel_bias_allocation_window(data, "Navigation", start_rel, end_rel, start, end);
+        print_gyro_bias_allocation_window(data, "Navigation", start_rel, end_rel, start, end);
     }
 }
 
@@ -1586,16 +1532,8 @@ fn print_align_allocation_window(
     let Some(err) = window_error_stats(err_trace, None, start, end, SummaryMode::AngleDeg) else {
         return;
     };
-    let rotation_axis = match axis {
-        "roll" => "X",
-        "pitch" => "Y",
-        _ => "Z",
-    };
-    let sigma = find_trace(
-        &data.align_cov,
-        &format!("Align psi_c {rotation_axis} sigma [deg]"),
-    )
-    .map(|trace| window_stats(trace, start, end));
+    let sigma = find_trace(&data.align_cov, &format!("Align {axis} sigma [deg]"))
+        .map(|trace| window_stats(trace, start, end));
     eprintln!(
         "[profile] allocation_window system=Align axis={} window=[{:.1},{:.1}]s samples={} mount_err_mean={:.6} mount_err_rms={:.6} mount_err_final={:.6} mount_err_delta={:.6} mount_sigma_mean={:.6}",
         axis,
@@ -1620,19 +1558,14 @@ fn print_filter_allocation_window(
     start: f64,
     end: f64,
 ) {
-    let rotation_axis = match axis {
-        "roll" => "X",
-        "pitch" => "Y",
-        _ => "Z",
-    };
     let (mount_group, mount_name, att_group, att_name, sigma_group, sigma_name) = match system {
-        "EKF" => (
-            data.ekf_misalignment.as_slice(),
-            format!("EKF mount {axis} [deg]"),
-            data.ekf_cmp_att.as_slice(),
-            format!("EKF {axis} [deg]"),
-            data.ekf_mount_sigma.as_slice(),
-            format!("EKF mount psi_c {rotation_axis} sigma [deg]"),
+        "Navigation" => (
+            data.navigation_misalignment.as_slice(),
+            format!("Navigation mount {axis} [deg]"),
+            data.navigation_cmp_att.as_slice(),
+            format!("Navigation {axis} [deg]"),
+            data.navigation_mount_sigma.as_slice(),
+            format!("Navigation mount {axis} sigma [deg]"),
         ),
         _ => return,
     };
@@ -1686,7 +1619,7 @@ fn print_filter_allocation_window(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn print_accel_correction_allocation_window(
+fn print_accel_bias_allocation_window(
     data: &PlotData,
     system: &str,
     start_rel: f64,
@@ -1695,7 +1628,10 @@ fn print_accel_correction_allocation_window(
     end: f64,
 ) {
     let (traces, prefix) = match system {
-        "EKF" => (data.ekf_correction_accel.as_slice(), "EKF accel correction"),
+        "Navigation" => (
+            data.navigation_bias_accel.as_slice(),
+            "Navigation accelerometer correction",
+        ),
         _ => return,
     };
     let stats = ["X", "Y", "Z"].map(|axis| {
@@ -1703,7 +1639,7 @@ fn print_accel_correction_allocation_window(
             .map(|trace| window_stats(trace, start, end))
     });
     eprintln!(
-        "[profile] allocation_accel_correction_window system={} window=[{:.1},{:.1}]s b_fx_mean={:.6} b_fy_mean={:.6} b_fz_mean={:.6} b_fx_final={:.6} b_fy_final={:.6} b_fz_final={:.6}",
+        "[profile] allocation_bias_window system={} window=[{:.1},{:.1}]s bax_mean={:.6} bay_mean={:.6} baz_mean={:.6} bax_final={:.6} bay_final={:.6} baz_final={:.6}",
         system,
         start_rel,
         end_rel,
@@ -1723,7 +1659,7 @@ fn print_accel_correction_allocation_window(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn print_gyro_correction_allocation_window(
+fn print_gyro_bias_allocation_window(
     data: &PlotData,
     system: &str,
     start_rel: f64,
@@ -1732,7 +1668,10 @@ fn print_gyro_correction_allocation_window(
     end: f64,
 ) {
     let (traces, prefix) = match system {
-        "EKF" => (data.ekf_correction_gyro.as_slice(), "EKF gyro correction"),
+        "Navigation" => (
+            data.navigation_bias_gyro.as_slice(),
+            "Navigation gyro correction",
+        ),
         _ => return,
     };
     let stats = ["X", "Y", "Z"].map(|axis| {
@@ -1745,7 +1684,7 @@ fn print_gyro_correction_allocation_window(
             .unwrap_or(f64::NAN)
     });
     eprintln!(
-        "[profile] allocation_gyro_correction_window system={} window=[{:.1},{:.1}]s b_wx_mean={:.9} b_wy_mean={:.9} b_wz_mean={:.9} b_wx_final={:.9} b_wy_final={:.9} b_wz_final={:.9} b_wx_integral_deg={:.6} b_wy_integral_deg={:.6} b_wz_integral_deg={:.6}",
+        "[profile] allocation_gyro_bias_window system={} window=[{:.1},{:.1}]s bgx_mean={:.9} bgy_mean={:.9} bgz_mean={:.9} bgx_final={:.9} bgy_final={:.9} bgz_final={:.9} bgx_integral_deg={:.6} bgy_integral_deg={:.6} bgz_integral_deg={:.6}",
         system,
         start_rel,
         end_rel,
@@ -1926,15 +1865,15 @@ fn window_first_last_delta(trace: &Trace, start: f64, end: f64) -> Option<(f64, 
 
 #[cfg(not(target_arch = "wasm32"))]
 trait PlotDataProfileExt {
-    fn ekf_cmp_pos_or_vel(&self, group: &str) -> &[Trace];
+    fn navigation_cmp_pos_or_vel(&self, group: &str) -> &[Trace];
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl PlotDataProfileExt for PlotData {
-    fn ekf_cmp_pos_or_vel(&self, group: &str) -> &[Trace] {
+    fn navigation_cmp_pos_or_vel(&self, group: &str) -> &[Trace] {
         match group {
-            "pos" => &self.ekf_cmp_pos,
-            "vel" => &self.ekf_cmp_vel,
+            "pos" => &self.navigation_cmp_pos,
+            "vel" => &self.navigation_cmp_vel,
             _ => &[],
         }
     }

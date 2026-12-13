@@ -15,13 +15,13 @@ pub(super) fn map_trace_color(name: &str, visuals: &egui::Visuals) -> egui::Colo
         } else {
             egui::Color32::from_rgb(0, 118, 152)
         }
-    } else if name == "EKF path (lon,lat)" {
+    } else if name == "Navigation path (lon,lat)" {
         if visuals.dark_mode {
             egui::Color32::from_rgb(120, 170, 255)
         } else {
             egui::Color32::from_rgb(35, 105, 200)
         }
-    } else if name == "EKF path during GNSS outage (lon,lat)" {
+    } else if name == "Navigation path during GNSS outage (lon,lat)" {
         if visuals.dark_mode {
             egui::Color32::from_rgb(255, 140, 220)
         } else {
@@ -128,7 +128,7 @@ pub(super) fn event_marker_color(kind: &str, visuals: &egui::Visuals) -> egui::C
 #[derive(Clone, Copy)]
 pub(super) enum SeriesColor {
     Reference,
-    Ekf,
+    Navigation,
     Align,
 }
 
@@ -138,8 +138,8 @@ impl SeriesColor {
         match self {
             Self::Reference if dark => egui::Color32::from_rgb(235, 238, 244),
             Self::Reference => egui::Color32::from_rgb(34, 43, 55),
-            Self::Ekf if dark => egui::Color32::from_rgb(120, 170, 255),
-            Self::Ekf => egui::Color32::from_rgb(35, 105, 200),
+            Self::Navigation if dark => egui::Color32::from_rgb(120, 170, 255),
+            Self::Navigation => egui::Color32::from_rgb(35, 105, 200),
             Self::Align if dark => egui::Color32::from_rgb(244, 190, 96),
             Self::Align => egui::Color32::from_rgb(168, 93, 22),
         }

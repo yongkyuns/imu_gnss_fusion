@@ -1,0 +1,763 @@
+//! Acquisition-time scheduler tests through the public streaming facade.
+//!
+//! A supplied joint prior avoids mixing bootstrap assumptions with scheduling
+//! invariants. The direct navigation filter is the reference for event ordering;
+//! its equations have independent symbolic/theoretical tests elsewhere.
+
+use sensor_fusion::navigation::covariance::Udu;
+use sensor_fusion::navigation::math::{self, Car, Ecef, Ned, Rotation, Sensor, Vector3};
+use sensor_fusion::navigation::prediction::{self, ImuInput};
+use sensor_fusion::navigation::{
+    ConstraintValidity, GnssObservation, ImuInterval, MeasurementCovariance, NavigationFilter,
+    NominalState, Observations, SpectralDensity,
+};
+use sensor_fusion::{Config, GnssSample, ImuSample, RuntimeError, SensorFusion, VelocityMode};
+
+fn fixture(
+    epoch_s: f64,
+    latency_s: f64,
+    delay_s: f32,
+) -> (Config, NominalState, Udu<21>, ImuInput) {
+    assert!(epoch_s.is_finite());
+    let mut config = Config::default();
+    config.timing.buffer_latency_s = latency_s;
+    config.constraints.rear_axle = false;
+    config.constraints.gyro_turn = false;
+    config.filter.noise.bias_clock = SpectralDensity::diagonal([0.; 7]).unwrap();
+    config.filter.calibration.time_offset = false;
+    let q_en = math::ned_to_ecef(0., 0.).unwrap();
+    let state = NominalState {
+        x_e: math::geodetic_to_ecef(0., 0., 0.).unwrap(),
+        v_e: Vector3::new([0.; 3]),
+        q_es: q_en.compose(&Rotation::<Ned, Sensor>::identity()),
+        b_f: Vector3::new([0.; 3]),
+        b_omega: Vector3::new([0.; 3]),
+        q_cs: Rotation::<Car, Sensor>::identity(),
+        delay_s,
+        height_m: 0.,
+        rear_distance_m: 0.,
+    };
+    let raw = ImuInput {
+        specific_force: state
+            .q_es
+            .inverse()
+            .rotate(Vector3::<Ecef>::new(
+                prediction::gravity(state.x_e.components).0.map(|x| -x),
+            ))
+            .components,
+        angular_rate: state
+            .q_es
+            .inverse()
+            .rotate(Vector3::<Ecef>::new(math::EARTH_RATE))
+            .components,
+    };
+    let mut variance = [1e-6; 21];
+    variance[..3].fill(4.);
+    variance[3..6].fill(0.1);
+    variance[18..].fill(0.);
+    (config, state, Udu::from_diagonal(variance).unwrap(), raw)
+}
+
+fn imu(t_s: f64, raw: ImuInput) -> ImuSample {
+    ImuSample {
+        t_s,
+        gyro_radps: raw.angular_rate,
+        accel_mps2: raw.specific_force,
+    }
+}
+
+fn fix(t_s: f64) -> GnssSample {
+    GnssSample {
+        t_s,
+        lat_deg: 0.,
+        lon_deg: 0.,
+        height_m: 0.1,
+        vel_ned_mps: [0.; 3],
+        velocity_mode: VelocityMode::ThreeDimensional,
+        velocity_covariance_ned: None,
+        pos_std_m: [1., 1.5, 2.],
+        vel_std_mps: [0.1, 0.15, 0.2],
+        heading_rad: None,
+    }
+}
+
+fn receiver(sample: GnssSample) -> GnssObservation {
+    let q_en = math::ned_to_ecef(sample.lat_deg.to_radians(), sample.lon_deg.to_radians()).unwrap();
+    let c = q_en.matrix();
+    let mut covariance = [[0.; 6]; 6];
+    for (base, sigma) in [(0, sample.pos_std_m), (3, sample.vel_std_mps)] {
+        for row in 0..3 {
+            for col in row..3 {
+                let element = (0..3)
+                    .map(|axis| c[row][axis] * sigma[axis] * sigma[axis] * c[col][axis])
+                    .sum();
+                covariance[base + row][base + col] = element;
+                covariance[base + col][base + row] = element;
+            }
+        }
+    }
+    GnssObservation {
+        velocity_projection: sensor_fusion::navigation::VelocityProjection::Ecef,
+        stamp_s: sample.t_s,
+        position_e: math::geodetic_to_ecef(
+            sample.lat_deg.to_radians(),
+            sample.lon_deg.to_radians(),
+            sample.height_m,
+        )
+        .unwrap()
+        .components,
+        velocity_e: q_en.rotate(Vector3::new(sample.vel_ned_mps)).components,
+        covariance: MeasurementCovariance::correlated(covariance).unwrap(),
+    }
+}
+
+fn assert_same_navigation(stream: &SensorFusion, direct: &NavigationFilter) {
+    let actual = stream.navigation().unwrap();
+    assert_eq!(actual.epoch_s(), direct.epoch_s());
+    assert_eq!(actual.state(), direct.state());
+    assert_eq!(
+        actual.covariance().to_covariance(),
+        direct.covariance().to_covariance()
+    );
+}
+
+#[test]
+fn late_arrival_inside_buffer_matches_direct_physical_epoch_processing() {
+    for delay in [0., 0.005, -0.005] {
+        let (config, state, prior, raw) = fixture(0., 0.05, delay);
+        let mut streaming = SensorFusion::from_prior(config, state, prior, 0.).unwrap();
+        let mut direct = NavigationFilter::new(config.filter, state, prior, 0.).unwrap();
+        assert_eq!(streaming.process_imu(imu(0., raw)).error, None);
+        for step in 1..=3 {
+            assert_eq!(
+                streaming
+                    .process_imu(imu(f64::from(step) * 0.01, raw))
+                    .error,
+                None
+            );
+        }
+        let gnss = fix(0.025 + f64::from(delay));
+        assert_eq!(streaming.process_gnss(gnss).error, None);
+        // Rejected duplicate must not produce another receiver likelihood.
+        assert_eq!(
+            streaming.process_gnss(gnss).error,
+            Some(RuntimeError::NonMonotonicInput)
+        );
+        for step in 4..=12 {
+            assert_eq!(
+                streaming
+                    .process_imu(imu(f64::from(step) * 0.01, raw))
+                    .error,
+                None
+            );
+        }
+        assert!(streaming.navigation().unwrap().epoch_s() <= 0.07);
+        assert_eq!(streaming.end_trip().error, None);
+        for step in 1..=12 {
+            direct
+                .step(
+                    ImuInterval {
+                        start_s: f64::from(step - 1) * 0.01,
+                        end_s: f64::from(step) * 0.01,
+                        input: raw,
+                    },
+                    Observations {
+                        gnss: (step == 3).then_some(receiver(gnss)),
+                        constraints: ConstraintValidity::default(),
+                    },
+                )
+                .unwrap();
+        }
+        assert_same_navigation(&streaming, &direct);
+        let covariance = streaming.navigation().unwrap().covariance().to_covariance();
+        let accepted_state = *streaming.navigation().unwrap().state();
+        assert_eq!(streaming.end_trip().error, None);
+        assert_eq!(streaming.navigation().unwrap().state(), &accepted_state);
+        assert_eq!(
+            streaming.navigation().unwrap().covariance().to_covariance(),
+            covariance
+        );
+    }
+}
+
+#[test]
+fn exact_boundary_fix_is_consumed_once() {
+    let (config, state, prior, raw) = fixture(0., 0.05, 0.);
+    let mut streaming = SensorFusion::from_prior(config, state, prior, 0.).unwrap();
+    let mut direct = NavigationFilter::new(config.filter, state, prior, 0.).unwrap();
+    assert_eq!(streaming.process_imu(imu(0., raw)).error, None);
+    assert_eq!(streaming.process_imu(imu(0.01, raw)).error, None);
+    assert_eq!(streaming.process_gnss(fix(0.02)).error, None);
+    for end in [0.02, 0.03] {
+        assert_eq!(streaming.process_imu(imu(end, raw)).error, None);
+    }
+    assert_eq!(streaming.end_trip().error, None);
+    for (start, end) in [(0., 0.01), (0.01, 0.02), (0.02, 0.03)] {
+        direct
+            .step(
+                ImuInterval {
+                    start_s: start,
+                    end_s: end,
+                    input: raw,
+                },
+                Observations {
+                    gnss: (end == 0.02).then_some(receiver(fix(0.02))),
+                    constraints: ConstraintValidity::default(),
+                },
+            )
+            .unwrap();
+    }
+    assert_same_navigation(&streaming, &direct);
+}
+
+#[test]
+fn epoch_precision_preserves_100_hz_intervals_at_large_absolute_times() {
+    let epoch = 1_800_000_000.25;
+    let (config, state, prior, raw) = fixture(epoch, 0.05, 0.);
+    let mut streaming = SensorFusion::from_prior(config, state, prior, epoch).unwrap();
+    let mut direct = NavigationFilter::new(config.filter, state, prior, epoch).unwrap();
+    assert_eq!(streaming.process_imu(imu(epoch, raw)).error, None);
+    for step in 1..=20 {
+        let start = epoch + f64::from(step - 1) * 0.01;
+        let end = epoch + f64::from(step) * 0.01;
+        assert_eq!(streaming.process_imu(imu(end, raw)).error, None);
+        direct
+            .step(
+                ImuInterval {
+                    start_s: start,
+                    end_s: end,
+                    input: raw,
+                },
+                Observations::default(),
+            )
+            .unwrap();
+    }
+    assert_eq!(streaming.end_trip().error, None);
+    assert_same_navigation(&streaming, &direct);
+    assert_eq!(streaming.solution().unwrap().epoch_s, epoch + 0.2);
+}
+
+#[test]
+fn nonfinite_packets_and_late_gnss_do_not_poison_subsequent_input() {
+    let (config, state, prior, raw) = fixture(0., 0., 0.);
+    let mut stream = SensorFusion::from_prior(config, state, prior, 0.).unwrap();
+    assert_eq!(stream.process_imu(imu(0., raw)).error, None);
+    assert_eq!(stream.process_imu(imu(0.01, raw)).error, None);
+    let covariance = stream.navigation().unwrap().covariance().to_covariance();
+    let mut bad_imu = imu(0.02, raw);
+    bad_imu.accel_mps2[1] = f32::NAN;
+    assert_eq!(
+        stream.process_imu(bad_imu).error,
+        Some(RuntimeError::InvalidInput)
+    );
+    assert_eq!(stream.navigation().unwrap().epoch_s(), 0.01);
+    assert_eq!(
+        stream.navigation().unwrap().covariance().to_covariance(),
+        covariance
+    );
+    assert_eq!(stream.process_imu(imu(0.02, raw)).error, None);
+    assert_eq!(
+        stream.process_gnss(fix(0.01)).error,
+        Some(RuntimeError::ObservationTooLate)
+    );
+    let mut bad_gnss = fix(0.03);
+    bad_gnss.pos_std_m[0] = f32::INFINITY;
+    assert_eq!(
+        stream.process_gnss(bad_gnss).error,
+        Some(RuntimeError::InvalidInput)
+    );
+    assert_eq!(stream.process_gnss(fix(0.03)).error, None);
+    assert_eq!(stream.process_imu(imu(0.03, raw)).error, None);
+    assert_eq!(stream.navigation().unwrap().epoch_s(), 0.03);
+    assert_eq!(stream.diagnostics().unwrap().diagnostics.accepted_rows, 6);
+}
+
+#[test]
+fn imu_buffer_full_rejects_without_consuming_the_retriable_sample() {
+    let (config, state, prior, raw) = fixture(0., 100., 0.);
+    let mut stream = SensorFusion::from_prior(config, state, prior, 0.).unwrap();
+    assert_eq!(stream.process_imu(imu(0., raw)).error, None);
+    for step in 1..=64 {
+        assert_eq!(
+            stream.process_imu(imu(f64::from(step) * 0.01, raw)).error,
+            None
+        );
+    }
+    let rejected = imu(0.65, raw);
+    assert_eq!(
+        stream.process_imu(rejected).error,
+        Some(RuntimeError::BufferFull)
+    );
+    assert_eq!(stream.navigation().unwrap().epoch_s(), 0.);
+    assert_eq!(stream.end_trip().error, None);
+    assert_eq!(stream.navigation().unwrap().epoch_s(), 0.64);
+    assert_eq!(stream.process_imu(rejected).error, None);
+    assert_eq!(stream.end_trip().error, None);
+    assert_eq!(stream.navigation().unwrap().epoch_s(), 0.65);
+}
+
+#[test]
+fn gnss_buffer_full_does_not_consume_the_retriable_packet() {
+    let (config, state, prior, raw) = fixture(0., 100., 0.);
+    let mut stream = SensorFusion::from_prior(config, state, prior, 0.).unwrap();
+    assert_eq!(stream.process_imu(imu(0., raw)).error, None);
+    for step in 1..=8 {
+        assert_eq!(stream.process_gnss(fix(f64::from(step) * 0.01)).error, None);
+    }
+    let rejected = fix(0.09);
+    assert_eq!(
+        stream.process_gnss(rejected).error,
+        Some(RuntimeError::BufferFull)
+    );
+    for step in 1..=8 {
+        assert_eq!(
+            stream.process_imu(imu(f64::from(step) * 0.01, raw)).error,
+            None
+        );
+    }
+    assert_eq!(stream.end_trip().error, None);
+    assert_eq!(stream.navigation().unwrap().epoch_s(), 0.08);
+    assert_eq!(stream.process_gnss(rejected).error, None);
+    assert_eq!(stream.process_imu(imu(0.09, raw)).error, None);
+    assert_eq!(stream.end_trip().error, None);
+    assert_eq!(stream.navigation().unwrap().epoch_s(), 0.09);
+}
+
+#[test]
+fn empty_end_trip_preserves_the_supplied_joint_prior() {
+    let (config, state, prior, _) = fixture(12., 0.1, 0.);
+    let mut stream = SensorFusion::from_prior(config, state, prior, 12.).unwrap();
+    for _ in 0..3 {
+        assert_eq!(stream.end_trip().error, None);
+        assert_eq!(stream.navigation().unwrap().state(), &state);
+        assert_eq!(
+            stream.navigation().unwrap().covariance().to_covariance(),
+            prior.to_covariance()
+        );
+        assert_eq!(stream.navigation().unwrap().epoch_s(), 12.);
+    }
+}
+
+#[test]
+fn trimming_the_initial_interval_preserves_the_physical_sample_noise_aperture() {
+    let (mut config, state, _, raw) = fixture(0.005, 1., 0.);
+    let q = 0.004;
+    config.filter.noise.imu = SpectralDensity::diagonal([q, q, q, 0., 0., 0.]).unwrap();
+    let prior = Udu::from_diagonal([0.; 21]).unwrap();
+    let mut stream = SensorFusion::from_prior(config, state, prior, 0.005).unwrap();
+    // The boundary sample establishes a 10 ms physical measurement aperture;
+    // only its final 5 ms lies after the explicitly supplied prior epoch.
+    assert_eq!(stream.process_imu(imu(0., raw)).error, None);
+    assert_eq!(stream.process_imu(imu(0.01, raw)).error, None);
+    assert_eq!(stream.end_trip().error, None);
+    assert_eq!(stream.navigation().unwrap().epoch_s(), 0.01);
+    let variance = stream.navigation().unwrap().covariance().variances();
+    let actual = variance[3..6].iter().sum::<f32>();
+    let expected = 3. * q * 0.005_f32.powi(2) / 0.01;
+    assert!(
+        (actual - expected).abs() < expected * 1e-5,
+        "variance={actual}, expected={expected}"
+    );
+}
+
+#[test]
+fn first_imu_cannot_invent_a_long_aperture_after_the_supplied_prior() {
+    let (config, state, prior, raw) = fixture(0., 0., 0.);
+    let mut stream = SensorFusion::from_prior(config, state, prior, 0.).unwrap();
+    assert_eq!(
+        stream.process_imu(imu(1., raw)).error,
+        Some(RuntimeError::ImuGap)
+    );
+    assert_eq!(stream.navigation().unwrap().epoch_s(), 0.);
+    assert_eq!(stream.navigation().unwrap().state(), &state);
+    assert_eq!(
+        stream.navigation().unwrap().covariance().to_covariance(),
+        prior.to_covariance()
+    );
+    assert!(!stream.health().navigation_usable);
+}
+
+#[test]
+fn invalid_packet_does_not_clear_the_missing_imu_reinitialization_requirement() {
+    let (config, state, prior, raw) = fixture(0., 0., 0.);
+    let mut stream = SensorFusion::from_prior(config, state, prior, 0.).unwrap();
+    assert_eq!(stream.process_imu(imu(0., raw)).error, None);
+    assert_eq!(stream.process_imu(imu(0.01, raw)).error, None);
+    assert_eq!(
+        stream.process_imu(imu(1., raw)).error,
+        Some(RuntimeError::ImuGap)
+    );
+    assert!(!stream.health().navigation_usable);
+    let mut bad = fix(0.03);
+    bad.vel_ned_mps[0] = f32::NAN;
+    assert_eq!(
+        stream.process_gnss(bad).error,
+        Some(RuntimeError::InvalidInput)
+    );
+    assert!(!stream.health().navigation_usable);
+    assert_eq!(
+        stream.process_imu(imu(0.02, raw)).error,
+        Some(RuntimeError::ImuGap)
+    );
+    assert_eq!(stream.navigation().unwrap().epoch_s(), 0.01);
+}
+
+#[test]
+fn conflicting_fix_in_one_aperture_is_reported_without_blocking_later_input() {
+    let (config, state, prior, raw) = fixture(0., 1., 0.);
+    let mut stream = SensorFusion::from_prior(config, state, prior, 0.).unwrap();
+    assert_eq!(stream.process_imu(imu(0., raw)).error, None);
+    assert_eq!(stream.process_gnss(fix(0.015)).error, None);
+    assert_eq!(stream.process_gnss(fix(0.018)).error, None);
+    for time in [0.01, 0.02, 0.03] {
+        assert_eq!(stream.process_imu(imu(time, raw)).error, None);
+    }
+    assert_eq!(
+        stream.end_trip().error,
+        Some(RuntimeError::MultipleFixesInAperture)
+    );
+    assert_eq!(stream.end_trip().error, None);
+    assert_eq!(stream.navigation().unwrap().epoch_s(), 0.03);
+    assert_eq!(stream.process_gnss(fix(0.04)).error, None);
+    assert_eq!(stream.process_imu(imu(0.04, raw)).error, None);
+    assert_eq!(stream.end_trip().error, None);
+    assert_eq!(stream.navigation().unwrap().epoch_s(), 0.04);
+}
+
+fn automatic_bootstrap(tilt: f32, height: f32, gyro_intensity: f32) -> (SensorFusion, ImuInput) {
+    automatic_bootstrap_with_velocity(tilt, height, gyro_intensity, VelocityMode::ThreeDimensional)
+}
+
+fn automatic_bootstrap_with_velocity(
+    tilt: f32,
+    height: f32,
+    gyro_intensity: f32,
+    velocity_mode: VelocityMode,
+) -> (SensorFusion, ImuInput) {
+    let (mut config, mut truth, _, _) = fixture(0., 1., 0.02);
+    config.initialization.gravity_duration_s = 0.025;
+    config.initialization.gravity_residual_std_mps2 = 0.02;
+    config.initialization.heading_prior_rad = None;
+    config.initialization.delay_s = 0.02;
+    config.initialization.antenna_height_m = height;
+    config.initialization.prior_std[6..9].fill(0.01);
+    config.initialization.prior_std[9..12].fill(0.001);
+    config.initialization.prior_std[15..18].fill(0.15);
+    config.initialization.prior_std[18] = 0.;
+    config.filter.noise.imu = SpectralDensity::diagonal([
+        1e-5,
+        1e-5,
+        1e-5,
+        gyro_intensity,
+        gyro_intensity,
+        gyro_intensity,
+    ])
+    .unwrap();
+    truth.q_cs = Rotation::new([(tilt / 2.).cos(), (tilt / 2.).sin(), 0., 0.]).unwrap();
+    truth.q_es = math::ned_to_ecef(0., 0.)
+        .unwrap()
+        .compose(&Rotation::<Ned, Car>::identity())
+        .compose(&truth.q_cs);
+    let input = ImuInput {
+        specific_force: truth
+            .q_es
+            .inverse()
+            .rotate(Vector3::new(
+                prediction::gravity(truth.x_e.components).0.map(|x| -x),
+            ))
+            .components,
+        angular_rate: truth
+            .q_es
+            .inverse()
+            .rotate(Vector3::new(math::EARTH_RATE))
+            .components,
+    };
+    let mut stream = SensorFusion::with_config(config).unwrap();
+    let mut initial_fix = fix(f64::from(config.initialization.delay_s));
+    initial_fix.height_m = f64::from(height);
+    initial_fix.heading_rad = Some(0.);
+    initial_fix.velocity_mode = velocity_mode;
+    if velocity_mode == VelocityMode::Horizontal {
+        initial_fix.vel_ned_mps[2] = f32::NAN;
+        initial_fix.vel_std_mps[2] = f32::NAN;
+    }
+    assert_eq!(stream.process_gnss(initial_fix).error, None);
+    for time in [0., 0.01, 0.02, 0.03, 0.04, 0.05, 0.06] {
+        assert_eq!(stream.process_imu(imu(time, input)).error, None);
+    }
+    assert!(stream.navigation().is_none());
+    let update = stream.process_gnss(GnssSample {
+        t_s: 0.05 + f64::from(config.initialization.delay_s),
+        ..initial_fix
+    });
+    assert_eq!(update.error, None);
+    assert!(update.navigation_started);
+    assert!((stream.navigation().unwrap().epoch_s() - 0.05).abs() < 1e-15);
+    (stream, input)
+}
+
+#[test]
+fn gravity_is_a_once_only_mount_prior_with_exact_delayed_start_epoch() {
+    let (mut stream, _) = automatic_bootstrap(0.08, 1.5, 1e-5);
+    let mount = stream.mount_q_cs().unwrap();
+    let tilt = 2. * mount[1].atan2(mount[0]);
+    assert!((tilt - 0.08).abs() < 0.003, "gravity-derived tilt {tilt}");
+    let position = stream.navigation().unwrap().state().x_e.components;
+    assert!(
+        (position[0] - 6_378_137.).abs() < 0.01,
+        "IMU origin {position:?}"
+    );
+    // This accelerometer history is deliberately no longer stationary. Without
+    // a qualified turn, gravity must not be reused to refine mounting tilt.
+    let dynamic = ImuInput {
+        specific_force: [2., -1., -9.4],
+        angular_rate: [0.01, 0.02, 0.2],
+    };
+    for step in 7..=20 {
+        assert_eq!(
+            stream
+                .process_imu_with_constraints(
+                    imu(f64::from(step) * 0.01, dynamic),
+                    ConstraintValidity::default()
+                )
+                .error,
+            None
+        );
+    }
+    assert_eq!(stream.end_trip().error, None);
+    for (before, after) in mount.iter().zip(stream.mount_q_cs().unwrap()) {
+        assert!((before - after).abs() < 3e-7);
+    }
+    assert_eq!(stream.navigation().unwrap().epoch_s(), 0.2);
+}
+
+#[test]
+fn bootstrap_lever_velocity_retains_independent_pre_epoch_gyro_uncertainty() {
+    let height = 1.5;
+    let q_gyro = 1e-4;
+    let (quiet, _) = automatic_bootstrap(0., height, 0.);
+    let (noisy, _) = automatic_bootstrap(0., height, q_gyro);
+    let quiet_variance = quiet.navigation().unwrap().covariance().variances();
+    let noisy_variance = noisy.navigation().unwrap().covariance().variances();
+    // At lat/lon zero, the antenna lever is radial (ECEF +X), so the two
+    // transverse velocity variances receive h² Q_gyro / physical aperture.
+    let expected = height * height * q_gyro / 0.01;
+    for axis in [4, 5] {
+        let increase = noisy_variance[axis] - quiet_variance[axis];
+        assert!(
+            (increase - expected).abs() < expected * 2e-4,
+            "velocity axis {axis}: increase={increase}, expected={expected}"
+        );
+    }
+    assert!((noisy_variance[3] - quiet_variance[3]).abs() < 1e-6);
+}
+
+#[test]
+fn horizontal_bootstrap_retains_the_unobserved_vertical_velocity_prior() {
+    let (complete, _) = automatic_bootstrap(0., 0., 0.);
+    let (horizontal, _) = automatic_bootstrap_with_velocity(0., 0., 0., VelocityMode::Horizontal);
+    let complete_variance = complete.navigation().unwrap().covariance().variances();
+    let horizontal_variance = horizontal.navigation().unwrap().covariance().variances();
+    // The configured initial NED velocity prior is 1 m²/s² per axis. At the
+    // equator/prime meridian, ECEF X is vertical and must retain that prior.
+    assert!((horizontal_variance[3] - 1.).abs() < 1e-6);
+    assert!((complete_variance[3] - 0.04).abs() < 1e-6);
+    for axis in [4, 5] {
+        assert!((horizontal_variance[axis] - complete_variance[axis]).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn unavailable_velocity_uses_only_known_raw_speed_for_stationary_qualification() {
+    let (mut config, _, _, raw) = fixture(0., 1., 0.);
+    config.initialization.gravity_duration_s = 0.015;
+    config.initialization.heading_prior_rad = Some(0.);
+    // Unavailable means no velocity likelihood. A finite raw speed may still
+    // be supplied as a stationarity hint without a characterized covariance;
+    // an unknown raw speed is NaN, never a synthetic stopped measurement.
+    for (raw_speed, can_start) in [
+        ([0.; 3], true),
+        ([2., 0., f32::NAN], false),
+        ([f32::NAN; 3], false),
+    ] {
+        let mut stream = SensorFusion::with_config(config).unwrap();
+        let mut sample = fix(0.);
+        sample.velocity_mode = VelocityMode::Unavailable;
+        sample.vel_ned_mps = raw_speed;
+        sample.vel_std_mps = [f32::NAN; 3];
+        assert_eq!(stream.process_gnss(sample).error, None);
+        for time in [0., 0.01, 0.02, 0.03, 0.04, 0.05] {
+            assert_eq!(stream.process_imu(imu(time, raw)).error, None);
+        }
+        sample.t_s = 0.04;
+        let update = stream.process_gnss(sample);
+        assert_eq!(update.error, None);
+        assert_eq!(update.navigation_started, can_start);
+        assert_eq!(stream.navigation().is_some(), can_start);
+    }
+}
+
+fn one_fix(sample: GnssSample) -> SensorFusion {
+    let (config, state, prior, raw) = fixture(0., 0., 0.);
+    let mut stream = SensorFusion::from_prior(config, state, prior, 0.).unwrap();
+    assert_eq!(stream.process_imu(imu(0., raw)).error, None);
+    assert_eq!(stream.process_gnss(sample).error, None);
+    assert_eq!(stream.process_imu(imu(0.01, raw)).error, None);
+    stream
+}
+
+#[test]
+fn horizontal_velocity_has_two_rows_and_never_observes_missing_down_velocity() {
+    let mut horizontal = fix(0.01);
+    horizontal.velocity_mode = VelocityMode::Horizontal;
+    let ordinary = one_fix(horizontal);
+    horizontal.vel_ned_mps[2] = f32::NAN;
+    horizontal.vel_std_mps[2] = f32::NAN;
+    let missing = one_fix(horizontal);
+    assert_eq!(
+        ordinary.navigation().unwrap().state(),
+        missing.navigation().unwrap().state()
+    );
+    assert_eq!(
+        ordinary.navigation().unwrap().covariance().to_covariance(),
+        missing.navigation().unwrap().covariance().to_covariance()
+    );
+    let diagnostic = missing.diagnostics().unwrap().diagnostics;
+    assert_eq!(diagnostic.accepted_rows, 5);
+    assert_eq!(diagnostic.blocks[1].dimension, 2);
+    assert!(diagnostic.blocks[1].accepted);
+    let covariance = missing.navigation().unwrap().covariance().variances();
+    // At the equator/prime meridian, ECEF X is vertical; Y/Z span horizontal.
+    assert!(covariance[3] > 0.099);
+    assert!(covariance[4] < 0.03 && covariance[5] < 0.03);
+}
+
+#[test]
+fn unavailable_velocity_is_position_only_even_with_nonfinite_unused_components() {
+    let mut sample = fix(0.01);
+    sample.velocity_mode = VelocityMode::Unavailable;
+    let ordinary = one_fix(sample);
+    sample.vel_ned_mps = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY];
+    sample.vel_std_mps = [f32::NAN; 3];
+    let missing = one_fix(sample);
+    assert_eq!(
+        ordinary.navigation().unwrap().state(),
+        missing.navigation().unwrap().state()
+    );
+    assert_eq!(
+        ordinary.navigation().unwrap().covariance().to_covariance(),
+        missing.navigation().unwrap().covariance().to_covariance()
+    );
+    let diagnostic = missing.diagnostics().unwrap().diagnostics;
+    assert_eq!(diagnostic.accepted_rows, 3);
+    assert!(!diagnostic.blocks[1].present);
+    assert!(
+        missing.navigation().unwrap().covariance().variances()[3..6]
+            .iter()
+            .all(|v| *v > 0.099)
+    );
+}
+
+#[test]
+fn horizontal_rank_two_correlated_covariance_is_supported_away_from_axis_alignment() {
+    let (config, mut state, prior, _) = fixture(0., 0., 0.);
+    let latitude = 43.64_f64;
+    let longitude = -79.3_f64;
+    state.x_e = math::geodetic_to_ecef(latitude.to_radians(), longitude.to_radians(), 0.).unwrap();
+    state.q_es = math::ned_to_ecef(latitude.to_radians(), longitude.to_radians())
+        .unwrap()
+        .compose(&Rotation::<Ned, Sensor>::identity());
+    let raw = ImuInput {
+        specific_force: state
+            .q_es
+            .inverse()
+            .rotate(Vector3::new(
+                prediction::gravity(state.x_e.components).0.map(|x| -x),
+            ))
+            .components,
+        angular_rate: state
+            .q_es
+            .inverse()
+            .rotate(Vector3::new(math::EARTH_RATE))
+            .components,
+    };
+    let mut sample = fix(0.01);
+    sample.lat_deg = latitude;
+    sample.lon_deg = longitude;
+    sample.velocity_mode = VelocityMode::Horizontal;
+    sample.velocity_covariance_ned = Some([[0.04, 0.015, 0.], [0.015, 0.09, 0.], [0., 0., 0.]]);
+    let mut stream = SensorFusion::from_prior(config, state, prior, 0.).unwrap();
+    assert_eq!(stream.process_imu(imu(0., raw)).error, None);
+    assert_eq!(stream.process_gnss(sample).error, None);
+    assert_eq!(stream.process_imu(imu(0.01, raw)).error, None);
+    assert_eq!(stream.diagnostics().unwrap().diagnostics.accepted_rows, 5);
+    assert!(
+        stream
+            .navigation()
+            .unwrap()
+            .covariance()
+            .variances()
+            .iter()
+            .all(|x| x.is_finite() && *x >= 0.)
+    );
+    // Down is absent, including its variance and cross-covariances. Only the
+    // selected horizontal covariance block is part of this likelihood.
+    sample.velocity_covariance_ned = Some([
+        [0.04, 0.015, f32::NAN],
+        [0.015, 0.09, f32::NAN],
+        [f32::NAN; 3],
+    ]);
+    let mut missing_down = SensorFusion::from_prior(config, state, prior, 0.).unwrap();
+    assert_eq!(missing_down.process_imu(imu(0., raw)).error, None);
+    assert_eq!(missing_down.process_gnss(sample).error, None);
+    assert_eq!(missing_down.process_imu(imu(0.01, raw)).error, None);
+    assert_eq!(
+        missing_down.navigation().unwrap().state(),
+        stream.navigation().unwrap().state()
+    );
+    assert_eq!(
+        missing_down
+            .navigation()
+            .unwrap()
+            .covariance()
+            .to_covariance(),
+        stream.navigation().unwrap().covariance().to_covariance()
+    );
+}
+
+#[test]
+fn horizontal_velocity_gate_uses_two_degrees_of_freedom() {
+    let (config, state, prior, raw) = fixture(0., 0., 0.);
+    let mut predicted = NavigationFilter::new(config.filter, state, prior, 0.).unwrap();
+    predicted
+        .step(
+            ImuInterval {
+                start_s: 0.,
+                end_s: 0.01,
+                input: raw,
+            },
+            Observations::default(),
+        )
+        .unwrap();
+    let q_ne = math::ned_to_ecef(0., 0.).unwrap().inverse();
+    let north = q_ne.matrix()[0];
+    let covariance = predicted.covariance().to_covariance();
+    let north_variance: f32 = (0..3)
+        .map(|r| {
+            (0..3)
+                .map(|c| north[r] * covariance[3 + r][3 + c] * north[c])
+                .sum::<f32>()
+        })
+        .sum();
+    let mut sample = fix(0.01);
+    sample.velocity_mode = VelocityMode::Horizontal;
+    // NIS=15 exceeds chi-square(2, .999)=13.8155, while the 3D threshold
+    // 16.2662 would incorrectly admit it under the stated false-alarm level.
+    sample.vel_ned_mps[0] = (15. * (north_variance + sample.vel_std_mps[0].powi(2))).sqrt();
+    let stream = one_fix(sample);
+    let velocity = stream.diagnostics().unwrap().diagnostics.blocks[1];
+    assert_eq!(velocity.dimension, 2);
+    assert!((velocity.normalized_innovation_squared - 15.).abs() < 0.01);
+    assert!(!velocity.accepted);
+    assert!(stream.diagnostics().unwrap().diagnostics.blocks[0].accepted);
+}

@@ -882,14 +882,18 @@ where
                                 max_points_per_trace,
                             );
                         }
-                        let ekf = visible_decimated(&t.points, xmin, xmax, max_points_per_trace);
-                        let ekf = transform_points_for_axis(ekf, y_axis);
-                        if ekf.is_empty() {
+                        let navigation =
+                            visible_decimated(&t.points, xmin, xmax, max_points_per_trace);
+                        let navigation = transform_points_for_axis(navigation, y_axis);
+                        if navigation.is_empty() {
                             continue;
                         }
                         if let Some(pointer_pos) = pointer_pos {
                             let name = display_filter_trace_name(&t.name);
-                            for p in ekf.iter().filter(|p| p[0].is_finite() && p[1].is_finite()) {
+                            for p in navigation
+                                .iter()
+                                .filter(|p| p[0].is_finite() && p[1].is_finite())
+                            {
                                 let plot_point = PlotPoint::new(p[0], p[1]);
                                 let screen_pos = plot_ui.screen_from_plot(plot_point);
                                 let dist_sq = screen_pos.distance_sq(pointer_pos);
@@ -903,14 +907,14 @@ where
                             }
                         }
                         if t.name == "yaw initialized" {
-                            let points: PlotPoints<'_> = ekf.into();
+                            let points: PlotPoints<'_> = navigation.into();
                             plot_ui.points(
                                 Points::new(display_filter_trace_name(&t.name), points)
                                     .radius(4.0_f32)
                                     .color(line_color),
                             );
                         } else {
-                            for segment in finite_line_segments(ekf) {
+                            for segment in finite_line_segments(navigation) {
                                 let points: PlotPoints<'_> = segment.into();
                                 plot_ui.line(
                                     Line::new(display_filter_trace_name(&t.name), points)

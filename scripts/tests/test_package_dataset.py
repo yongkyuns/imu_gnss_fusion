@@ -13,6 +13,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "package_dataset.py"
+sys.path.insert(0, str(ROOT / "scripts"))
+import package_dataset
 
 IMU_CSV = """t_s,gx_radps,gy_radps,gz_radps,ax_mps2,ay_mps2,az_mps2
 0.0,0.1,0.2,0.3,1.0,2.0,3.0
@@ -36,6 +38,36 @@ REFERENCE_MOTION_CSV = """t_s,wx_radps,wy_radps,wz_radps,ax_mps2,ay_mps2,az_mps2
 
 
 class PackageDatasetTests(unittest.TestCase):
+    def test_packages_partial_velocity_and_declares_actual_covariance_columns(self) -> None:
+        header = package_dataset.GNSS_HEADER + package_dataset.GNSS_COVARIANCE_COLUMNS
+        gnss = ",".join(header) + "\n" + (
+            "0,43,-79,120,2,3,NaN,3,3,5,0.5,0.6,NaN,NaN,0.1,0,0\n"
+            "1,43,-79,120,NaN,NaN,NaN,3,3,5,NaN,NaN,NaN,NaN,0,0,0\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "generic"
+            source.mkdir()
+            (source / "imu.csv").write_text(IMU_CSV, encoding="utf-8")
+            (source / "gnss.csv").write_text(gnss, encoding="utf-8")
+            output = Path(tmp) / "hosted"
+            subprocess.run(
+                [sys.executable, str(SCRIPT), str(source), str(output)],
+                cwd=ROOT, check=True, text=True, capture_output=True,
+            )
+            manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["files"]["gnss"]["columns"], header)
+            self.assertEqual(read_gzip_text(output / "gnss.csv.gz"), gnss)
+
+    def test_partial_velocity_does_not_allow_nonfinite_position_or_covariance(self) -> None:
+        header = package_dataset.GNSS_HEADER + package_dataset.GNSS_COVARIANCE_COLUMNS
+        for index, value in [(0, "NaN"), (1, "NaN"), (7, "NaN"), (14, "NaN"), (4, "inf")]:
+            row = ["0", "43", "-79", "120", "2", "3", "NaN", "3", "3", "5", "0.5", "0.6", "NaN", "NaN", "0.1", "0", "0"]
+            row[index] = value
+            data = ",".join(header) + "\n" + ",".join(row) + "\n"
+            with self.subTest(index=index):
+                with self.assertRaisesRegex(ValueError, "not finite"):
+                    package_dataset.validate_csv(data, package_dataset.GNSS_HEADER, "gnss.csv")
+
     def test_packages_generic_replay_as_hosted_layout(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)

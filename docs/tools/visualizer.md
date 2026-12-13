@@ -39,7 +39,7 @@ Synthetic runs are for filter reasoning. They are useful when checking:
 
 - whether a motion pattern should make mount, attitude, velocity, or bias
   observable;
-- how align and EKF behave when the ground-truth trajectory is known;
+- how coarse alignment and navigation behave when the ground-truth trajectory is known;
 - how noise level, mount angle, acceleration, turns, stops, and GNSS outages
   affect convergence;
 - whether a proposed model change fixes the intended theoretical case without
@@ -83,7 +83,7 @@ For experimental analysis:
    detector behavior.
 
 Browser replay accepts hosted datasets listed in `web/datasets/manifest.json`.
-The current hosted set contains 32 datasets. Drag/drop replay accepts plain-text
+Drag/drop replay accepts plain-text
 generic CSV files; at minimum provide `imu.csv` and `gnss.csv`. Optional
 reference files add attitude, mount, position, or vehicle-motion traces.
 
@@ -112,10 +112,10 @@ high-rate detail.
 | Control | Use |
 | --- | --- |
 | `Theme` | Switch light/dark rendering. |
-| `Traces` | Show or hide Reference, Align, and EKF traces across plots. |
+| `Traces` | Show or hide navigation and available reference traces across plots. |
 | `Map` | Show or hide GNSS/reference paths, heading arrows, and event overlays. |
 | `Filter` | Choose which road-event kinds are visible. |
-| `Tune` | Adjust EKF, align, or road-event parameters for the next run. |
+| `Tune` | Select navigation-profile or road-event parameters for the next run. |
 | `Inspector` | Show update-level residual allocation near the hovered plot time. |
 
 Changing tabs, trace visibility, map overlays, event filters, map color, hover,
@@ -133,7 +133,7 @@ pressing `Run` to create a new replay result.
 | `Calibration` | Inspect gyro correction, specific-force correction, mount states, and covariance-like traces. |
 | `Sensors` | Check raw/calibrated IMU, GNSS measurements, timing, and source quality. |
 | `Events` | Inspect road-event detector signals, trip summary, event markers, and trigger traces. |
-| `Diagnostics` | Inspect align internals, EKF correction traces, and update-inspector context. |
+| `Diagnostics` | Inspect navigation health, accepted/rejected blocks and update context. |
 
 ## Map And Hover
 
@@ -141,8 +141,8 @@ Real-data runs use a geographic map when latitude/longitude are available.
 Synthetic runs without geographic coordinates use a plot-style trajectory view.
 CARTO tiles are used by default; Mapbox is optional when a token is supplied.
 
-The map can show EKF, GNSS, synthetic truth, and reference paths depending on
-the dataset. The map color selector can color the EKF path by speed,
+The map can show navigation, GNSS, synthetic truth, and reference paths depending on
+the dataset. The map color selector can color the navigation path by speed,
 longitudinal acceleration, lateral acceleration, road roughness, or vehicle
 pitch. Hovering plots and map traces synchronizes the cursor time across visible
 panels.

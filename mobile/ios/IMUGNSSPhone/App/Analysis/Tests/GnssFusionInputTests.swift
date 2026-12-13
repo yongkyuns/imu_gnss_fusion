@@ -2,112 +2,54 @@ import XCTest
 @testable import IMUGNSSPhone
 
 final class GnssFusionInputTests: XCTestCase {
-    func testMissingHorizontalVelocitySuppressesGnssFusionInput() {
-        XCTAssertNil(GnssFusionInput.make(
-            latitudeDeg: 37.0,
-            longitudeDeg: -122.0,
-            altitudeM: 8.0,
-            velN: nil,
-            velE: 3.0,
-            velD: nil,
-            hAcc: 4.0,
-            vAcc: 8.0,
-            courseDeg: 90.0,
-            speedAccuracyMps: 0.5,
-            courseAccuracyDeg: 5.0
-        ))
-
-        XCTAssertNil(GnssFusionInput.make(
-            latitudeDeg: 37.0,
-            longitudeDeg: -122.0,
-            altitudeM: 8.0,
-            velN: 2.0,
-            velE: nil,
-            velD: nil,
-            hAcc: 4.0,
-            vAcc: 8.0,
-            courseDeg: 90.0,
-            speedAccuracyMps: 0.5,
-            courseAccuracyDeg: 5.0
-        ))
-    }
-
-    func testBuildsInputWithoutSubstitutingMissingHorizontalVelocity() {
-        let input = GnssFusionInput.make(
-            latitudeDeg: 37.0,
-            longitudeDeg: -122.0,
-            altitudeM: 8.0,
-            velN: 0.0,
-            velE: 12.0,
-            velD: nil,
-            hAcc: 4.0,
-            vAcc: 8.0,
-            courseDeg: 90.0,
-            speedAccuracyMps: 0.5,
-            courseAccuracyDeg: 0.0
+    private func input(
+        north: Double? = 3.0, east: Double? = 4.0,
+        horizontalAccuracy: Double = 4.0, verticalAccuracy: Double = 8.0,
+        speedAccuracy: Double? = 0.5, courseAccuracy: Double? = 10.0
+    ) -> GnssFusionInput? {
+        GnssFusionInput.make(
+            latitudeDeg: 37.0, longitudeDeg: -122.0, altitudeM: 8.0,
+            velN: north, velE: east,
+            hAcc: horizontalAccuracy, vAcc: verticalAccuracy,
+            speedAccuracyMps: speedAccuracy,
+            courseAccuracyDeg: courseAccuracy
         )
-
-        XCTAssertEqual(input?.positionStdM.north, 4.0)
-        XCTAssertEqual(input?.positionStdM.east, 4.0)
-        XCTAssertEqual(input?.positionStdM.down, 8.0)
-        XCTAssertEqual(input?.velocityNedMps.north, 0.0)
-        XCTAssertEqual(input?.velocityNedMps.east, 12.0)
-        XCTAssertEqual(input?.velocityNedMps.down, 0.0)
-        XCTAssertEqual(input?.velocityStdMps.north, 0.5)
-        XCTAssertEqual(input?.velocityStdMps.east, 0.5)
-        XCTAssertEqual(input?.velocityStdMps.down, 2.5)
-        XCTAssertEqual(input?.headingRad ?? .nan, .pi / 2.0, accuracy: 1e-12)
     }
 
-    func testInvalidCoordinateSuppressesGnssFusionInput() {
-        XCTAssertNil(GnssFusionInput.make(
-            latitudeDeg: 120.0,
-            longitudeDeg: -122.0,
-            altitudeM: 8.0,
-            velN: 0.0,
-            velE: 12.0,
-            velD: nil,
-            hAcc: 4.0,
-            vAcc: 8.0,
-            courseDeg: 90.0,
-            speedAccuracyMps: 0.5,
-            courseAccuracyDeg: 5.0
-        ))
+    func testMissingHorizontalVelocityDoesNotInventStationaryData() {
+        XCTAssertNotNil(input(north: nil))
+        XCTAssertNil(input(north: nil)?.velocityNedMps)
+        XCTAssertNil(input(east: nil)?.velocityNedMps)
+        XCTAssertNil(input(north: nil)?.horizontalVelocityCovariance)
     }
 
-    func testPoorCourseAccuracySuppressesMovingFusionInput() {
-        XCTAssertNil(GnssFusionInput.make(
-            latitudeDeg: 37.0,
-            longitudeDeg: -122.0,
-            altitudeM: 8.0,
-            velN: 1.0,
-            velE: -1.0,
-            velD: nil,
-            hAcc: 4.0,
-            vAcc: 8.0,
-            courseDeg: 303.0,
-            speedAccuracyMps: 0.31,
-            courseAccuracyDeg: 180.0
-        ))
+    func testReceiverPositionAccuracyMustBeAvailable() {
+        XCTAssertNil(input(horizontalAccuracy: -1.0))
+        XCTAssertNil(input(verticalAccuracy: .nan))
+        let observation = input()
+        XCTAssertEqual(observation?.positionStdM.north, 4.0)
+        XCTAssertEqual(observation?.positionStdM.east, 4.0)
+        XCTAssertEqual(observation?.positionStdM.down, 8.0)
     }
 
-    func testCourseAccuracyDoesNotInflateHorizontalVelocityStdWhenUsable() {
-        let input = GnssFusionInput.make(
-            latitudeDeg: 37.0,
-            longitudeDeg: -122.0,
-            altitudeM: 8.0,
-            velN: 1.0,
-            velE: -1.0,
-            velD: nil,
-            hAcc: 4.0,
-            vAcc: 8.0,
-            courseDeg: 303.0,
-            speedAccuracyMps: 0.31,
-            courseAccuracyDeg: 30.0
-        )
-
-        XCTAssertEqual(input?.velocityStdMps.north ?? .nan, 0.31, accuracy: 1e-12)
-        XCTAssertEqual(input?.velocityStdMps.east ?? .nan, 0.31, accuracy: 1e-12)
-        XCTAssertNotNil(input?.headingRad)
+    func testSpeedAndCourseUncertaintyProduceTheFullHorizontalCovariance() {
+        let covariance = input(north: 5.0, east: 0.0)?.horizontalVelocityCovariance
+        XCTAssertEqual(covariance?.northNorth ?? .nan, 0.25, accuracy: 1e-12)
+        XCTAssertEqual(covariance?.northEast ?? .nan, 0.0, accuracy: 1e-12)
+        XCTAssertEqual(covariance?.eastEast ?? .nan, pow(5.0 * 10.0 * .pi / 180.0, 2), accuracy: 1e-12)
+        let rotated = input(north: 3.0, east: 4.0)?.horizontalVelocityCovariance
+        XCTAssertNotEqual(rotated?.northEast, 0.0)
+        let determinant = (rotated?.northNorth ?? .nan) * (rotated?.eastEast ?? .nan)
+            - pow(rotated?.northEast ?? .nan, 2)
+        XCTAssertGreaterThan(determinant, 0.0)
     }
+
+    func testUnavailableVelocityUncertaintySuppressesOnlyVelocityRows() {
+        XCTAssertNotNil(input(speedAccuracy: nil))
+        XCTAssertNil(input(speedAccuracy: nil)?.horizontalVelocityCovariance)
+        XCTAssertNil(input(courseAccuracy: nil)?.horizontalVelocityCovariance)
+        XCTAssertNil(input(courseAccuracy: 90.0)?.horizontalVelocityCovariance)
+        XCTAssertNil(input(north: 0.0, east: 0.0)?.horizontalVelocityCovariance)
+    }
+
 }

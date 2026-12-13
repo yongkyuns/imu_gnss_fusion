@@ -55,7 +55,7 @@ pub struct App {
     show_align: bool,
     show_heading: bool,
     show_gnss_map: bool,
-    show_ekf: bool,
+    show_navigation: bool,
     show_events: bool,
     map_color_source: maps::MapColorSource,
     event_visibility: state::EventVisibility,

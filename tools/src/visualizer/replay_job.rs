@@ -1,10 +1,6 @@
 #![allow(clippy::items_after_test_module)]
 
 use anyhow::Result;
-#[cfg(not(target_arch = "wasm32"))]
-use std::sync::mpsc;
-#[cfg(not(target_arch = "wasm32"))]
-use std::thread;
 
 use super::model::{PlotData, Trace, VisualizerMountMode};
 use super::pipeline::generic::{
@@ -190,7 +186,7 @@ pub fn run_generic_replay_request(
         request.filter_cfg,
         request.gnss_outages,
         request.output_policy,
-    );
+    )?;
     Ok(GenericReplayJobResult {
         labels: request.labels,
         replay,
@@ -201,7 +197,7 @@ pub fn run_generic_replay_request(
 pub fn run_generic_replay_job(
     replay: &GenericReplayInput,
     config: GenericReplayJobConfig,
-) -> PlotData {
+) -> Result<PlotData> {
     build_generic_replay_plot_data_from_input(
         replay,
         config.misalignment,
@@ -220,7 +216,7 @@ pub fn run_generic_csv_replay_job(job: GenericReplayCsvJob<'_>) -> Result<PlotDa
         job.reference_position_csv,
         job.reference_motion_csv,
     )?;
-    Ok(run_generic_replay_job(&replay, job.config))
+    run_generic_replay_job(&replay, job.config)
 }
 
 pub fn run_generic_csv_replay_job_with_progress(
@@ -241,56 +237,9 @@ pub fn run_generic_csv_replay_job_with_progress(
         job.config.filter_cfg,
         job.config.gnss_outages,
         progress,
-    );
+    )?;
     job.config.output_policy.apply(&mut plot_data);
     Ok(plot_data)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub struct GenericReplayThread {
-    job_id: u64,
-    receiver: mpsc::Receiver<PlotData>,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub enum GenericReplayThreadStatus {
-    Pending,
-    Complete {
-        job_id: u64,
-        plot_data: Box<PlotData>,
-    },
-    Disconnected {
-        job_id: u64,
-    },
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl GenericReplayThread {
-    pub fn spawn(job_id: u64, replay: GenericReplayInput, config: GenericReplayJobConfig) -> Self {
-        let (sender, receiver) = mpsc::channel();
-        thread::spawn(move || {
-            let plot_data = run_generic_replay_job(&replay, config);
-            let _ = sender.send(plot_data);
-        });
-        Self { job_id, receiver }
-    }
-
-    pub fn job_id(&self) -> u64 {
-        self.job_id
-    }
-
-    pub fn poll(&self) -> GenericReplayThreadStatus {
-        match self.receiver.try_recv() {
-            Ok(plot_data) => GenericReplayThreadStatus::Complete {
-                job_id: self.job_id,
-                plot_data: Box::new(plot_data),
-            },
-            Err(mpsc::TryRecvError::Empty) => GenericReplayThreadStatus::Pending,
-            Err(mpsc::TryRecvError::Disconnected) => GenericReplayThreadStatus::Disconnected {
-                job_id: self.job_id,
-            },
-        }
-    }
 }
 
 pub fn parse_and_build_generic_replay_plot_data(
@@ -308,13 +257,13 @@ pub fn parse_and_build_generic_replay_plot_data(
         inputs.reference_position_csv.as_deref(),
         inputs.reference_motion_csv.as_deref(),
     )?;
-    Ok(build_generic_replay_plot_data_from_input(
+    build_generic_replay_plot_data_from_input(
         &replay,
         mount_mode,
         filter_cfg,
         gnss_outages,
         output_policy,
-    ))
+    )
 }
 
 pub fn build_generic_replay_plot_data_from_input(
@@ -323,11 +272,11 @@ pub fn build_generic_replay_plot_data_from_input(
     filter_cfg: FusionTuningConfig,
     gnss_outages: GnssOutageConfig,
     output_policy: ReplayOutputPolicy,
-) -> PlotData {
+) -> Result<PlotData> {
     let mut plot_data =
-        build_generic_replay_plot_data(replay, mount_mode, filter_cfg, gnss_outages);
+        build_generic_replay_plot_data(replay, mount_mode, filter_cfg, gnss_outages)?;
     output_policy.apply(&mut plot_data);
-    plot_data
+    Ok(plot_data)
 }
 
 pub fn decimate_for_transport(data: &mut PlotData, max_points_per_trace: usize) {
@@ -347,26 +296,26 @@ pub fn decimate_for_transport(data: &mut PlotData, max_points_per_trace: usize) 
     decimate_group(&mut data.other, max_points_per_trace);
     let detail_max_points = max_points_per_trace.max(WEB_TRANSPORT_DETAIL_POINTS_PER_TRACE);
 
-    decimate_group(&mut data.ekf_cmp_pos, detail_max_points);
-    decimate_group(&mut data.ekf_cmp_vel, detail_max_points);
-    decimate_group(&mut data.ekf_cmp_att, detail_max_points);
-    decimate_group(&mut data.ekf_meas_gyro, max_points_per_trace);
-    decimate_group(&mut data.ekf_meas_accel, max_points_per_trace);
-    decimate_group(&mut data.ekf_correction_gyro, max_points_per_trace);
-    decimate_group(&mut data.ekf_correction_accel, max_points_per_trace);
-    decimate_group(&mut data.ekf_cov_correction, max_points_per_trace);
-    decimate_group(&mut data.ekf_cov_navigation, max_points_per_trace);
-    decimate_group(&mut data.ekf_mount_sigma, max_points_per_trace);
-    decimate_group(&mut data.ekf_mount_dx, max_points_per_trace);
-    decimate_group(&mut data.ekf_nhc_mount_dx, max_points_per_trace);
-    decimate_group(&mut data.ekf_nhc_innovation, max_points_per_trace);
-    decimate_group(&mut data.ekf_nhc_nis, max_points_per_trace);
-    decimate_group(&mut data.ekf_nhc_h_mount_norm, max_points_per_trace);
-    decimate_group(&mut data.ekf_misalignment, detail_max_points);
-    decimate_group(&mut data.ekf_bump_pitch_speed, max_points_per_trace);
-    decimate_group(&mut data.ekf_bump_diag, max_points_per_trace);
-    decimate_group(&mut data.ekf_road_roughness, max_points_per_trace);
-    decimate_group(&mut data.ekf_road_event_motion, max_points_per_trace);
+    decimate_group(&mut data.navigation_cmp_pos, detail_max_points);
+    decimate_group(&mut data.navigation_cmp_vel, detail_max_points);
+    decimate_group(&mut data.navigation_cmp_att, detail_max_points);
+    decimate_group(&mut data.navigation_meas_gyro, max_points_per_trace);
+    decimate_group(&mut data.navigation_meas_accel, max_points_per_trace);
+    decimate_group(&mut data.navigation_bias_gyro, max_points_per_trace);
+    decimate_group(&mut data.navigation_bias_accel, max_points_per_trace);
+    decimate_group(&mut data.navigation_cov_bias, max_points_per_trace);
+    decimate_group(&mut data.navigation_cov_nonbias, max_points_per_trace);
+    decimate_group(&mut data.navigation_mount_sigma, max_points_per_trace);
+    decimate_group(&mut data.navigation_mount_dx, max_points_per_trace);
+    decimate_group(&mut data.navigation_nhc_mount_dx, max_points_per_trace);
+    decimate_group(&mut data.navigation_nhc_innovation, max_points_per_trace);
+    decimate_group(&mut data.navigation_nhc_nis, max_points_per_trace);
+    decimate_group(&mut data.navigation_nhc_h_mount_norm, max_points_per_trace);
+    decimate_group(&mut data.navigation_misalignment, detail_max_points);
+    decimate_group(&mut data.navigation_bump_pitch_speed, max_points_per_trace);
+    decimate_group(&mut data.navigation_bump_diag, max_points_per_trace);
+    decimate_group(&mut data.navigation_road_roughness, max_points_per_trace);
+    decimate_group(&mut data.navigation_road_event_motion, max_points_per_trace);
     decimate_group(&mut data.align_cmp_att, max_points_per_trace);
     decimate_group(&mut data.align_res_vel, max_points_per_trace);
     decimate_group(&mut data.align_axis_err, max_points_per_trace);
@@ -668,18 +617,20 @@ mod tests {
                 .collect(),
         };
         let mut data = PlotData {
-            ekf_cmp_att: vec![dense_trace()],
-            ekf_meas_gyro: vec![dense_trace()],
-            ekf_road_event_motion: vec![dense_trace()],
+            navigation_cmp_att: vec![dense_trace()],
+            navigation_meas_gyro: vec![dense_trace()],
+            navigation_road_event_motion: vec![dense_trace()],
             ..PlotData::default()
         };
 
         decimate_for_transport(&mut data, WEB_TRANSPORT_MAX_POINTS_PER_TRACE);
 
-        assert!(data.ekf_cmp_att[0].points.len() > WEB_TRANSPORT_MAX_POINTS_PER_TRACE);
-        assert!(data.ekf_cmp_att[0].points.len() <= WEB_TRANSPORT_DETAIL_POINTS_PER_TRACE);
-        assert!(data.ekf_meas_gyro[0].points.len() <= WEB_TRANSPORT_MAX_POINTS_PER_TRACE);
-        assert!(data.ekf_road_event_motion[0].points.len() <= WEB_TRANSPORT_MAX_POINTS_PER_TRACE);
+        assert!(data.navigation_cmp_att[0].points.len() > WEB_TRANSPORT_MAX_POINTS_PER_TRACE);
+        assert!(data.navigation_cmp_att[0].points.len() <= WEB_TRANSPORT_DETAIL_POINTS_PER_TRACE);
+        assert!(data.navigation_meas_gyro[0].points.len() <= WEB_TRANSPORT_MAX_POINTS_PER_TRACE);
+        assert!(
+            data.navigation_road_event_motion[0].points.len() <= WEB_TRANSPORT_MAX_POINTS_PER_TRACE
+        );
     }
 }
 

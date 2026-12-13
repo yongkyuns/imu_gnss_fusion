@@ -8,7 +8,7 @@ use crate::visualizer::pipeline::{FusionTuningConfig, GnssOutageConfig};
 use super::App;
 use super::inspector::{render_update_inspector_contents, update_inspector_view_model};
 use super::state::TuningPanel;
-use super::tuning::{draw_align_tuning, draw_ekf_tuning, draw_road_event_tuning};
+use super::tuning::{draw_initialization_tuning, draw_navigation_tuning, draw_road_event_tuning};
 #[cfg(target_arch = "wasm32")]
 use super::web::web_remember_mapbox_token;
 
@@ -20,8 +20,8 @@ impl App {
         let mut open = true;
         let mut apply_replay = false;
         let title = match panel {
-            TuningPanel::Ekf => "EKF Tuning",
-            TuningPanel::Align => "Align Tuning",
+            TuningPanel::Navigation => "Navigation Tuning",
+            TuningPanel::Initialization => "Initialization",
             TuningPanel::RoadEvents => "Road Event Tuning",
         };
         egui::Window::new(title)
@@ -30,10 +30,14 @@ impl App {
             .default_width(620.0)
             .show(ctx, |ui| {
                 match panel {
-                    TuningPanel::Ekf => {
-                        draw_ekf_tuning(ui, &mut self.tuning_misalignment, &mut self.tuning_cfg)
+                    TuningPanel::Navigation => draw_navigation_tuning(
+                        ui,
+                        &mut self.tuning_misalignment,
+                        &mut self.tuning_cfg,
+                    ),
+                    TuningPanel::Initialization => {
+                        draw_initialization_tuning(ui, &mut self.tuning_cfg)
                     }
-                    TuningPanel::Align => draw_align_tuning(ui, &mut self.tuning_cfg),
                     TuningPanel::RoadEvents => draw_road_event_tuning(ui, &mut self.tuning_cfg),
                 }
                 ui.separator();
@@ -41,44 +45,17 @@ impl App {
                     if ui.button("Reset section defaults").clicked() {
                         let defaults = FusionTuningConfig::default();
                         match panel {
-                            TuningPanel::Ekf => {
+                            TuningPanel::Navigation => {
                                 self.tuning_misalignment = VisualizerMountMode::Auto;
                                 self.tuning_gnss_outages = GnssOutageConfig::default();
-                                self.tuning_cfg.r_car_vel = defaults.r_car_vel;
-                                self.tuning_cfg.r_car_vel_z = defaults.r_car_vel_z;
-                                self.tuning_cfg.attitude_roll_init_sigma_deg =
-                                    defaults.attitude_roll_init_sigma_deg;
-                                self.tuning_cfg.attitude_pitch_init_sigma_deg =
-                                    defaults.attitude_pitch_init_sigma_deg;
-                                self.tuning_cfg.yaw_init_sigma_deg = defaults.yaw_init_sigma_deg;
-                                self.tuning_cfg.gyro_correction_init_sigma_dps =
-                                    defaults.gyro_correction_init_sigma_dps;
-                                self.tuning_cfg.accel_correction_init_sigma_mps2 =
-                                    defaults.accel_correction_init_sigma_mps2;
-                                self.tuning_cfg.mount_roll_pitch_init_sigma_deg =
-                                    defaults.mount_roll_pitch_init_sigma_deg;
-                                self.tuning_cfg.mount_roll_init_sigma_deg =
-                                    defaults.mount_roll_init_sigma_deg;
-                                self.tuning_cfg.mount_pitch_init_sigma_deg =
-                                    defaults.mount_pitch_init_sigma_deg;
-                                self.tuning_cfg.mount_init_sigma_deg =
-                                    defaults.mount_init_sigma_deg;
-                                self.tuning_cfg.use_align_mount_covariance_on_seed =
-                                    defaults.use_align_mount_covariance_on_seed;
-                                self.tuning_cfg.r_vehicle_speed = defaults.r_vehicle_speed;
-                                self.tuning_cfg.mount_align_rw_var = defaults.mount_align_rw_var;
-                                self.tuning_cfg.r_zero_vel = defaults.r_zero_vel;
-                                self.tuning_cfg.yaw_init_speed_mps = defaults.yaw_init_speed_mps;
-                                self.tuning_cfg.noise.ekf = defaults.noise.ekf;
+                                self.tuning_cfg = defaults;
                             }
-                            TuningPanel::Align => {
-                                self.tuning_cfg.align = defaults.align;
-                                self.tuning_cfg.align_handoff_delay_s =
-                                    defaults.align_handoff_delay_s;
+                            TuningPanel::Initialization => {
+                                self.tuning_cfg.initialization = defaults.initialization
                             }
                             TuningPanel::RoadEvents => {
                                 self.tuning_cfg.harsh_behavior_preset =
-                                    defaults.harsh_behavior_preset;
+                                    defaults.harsh_behavior_preset
                             }
                         }
                     }
