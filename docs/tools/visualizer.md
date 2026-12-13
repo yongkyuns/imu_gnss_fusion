@@ -68,6 +68,49 @@ files provide attitude, mounting, position, or vehicle-motion comparisons.
 Reference availability is summarized in the Recording panel; a supplied reference
 solution is not necessarily independent ground truth.
 
+Fresh sessions use dark theme and 90% application scale. Application scale is
+initialized once in the shared Rust runtime, independently of browser zoom or
+display density. A saved or explicitly configured theme remains in effect.
+
+### Map Provider And Demo Configuration
+
+The shared Rust map widget selects Mapbox when a token is configured. Dark theme
+uses `mapbox/dark-v11`; an explicit light-theme selection uses `mapbox/light-v11`.
+Unconfigured builds retain OpenStreetMap. The map displays provider attribution
+and the OpenStreetMap copyright link in either configuration.
+
+For the published demo, set the repository Actions secret
+`MAPBOX_PUBLIC_TOKEN` to a dedicated public `pk` token. The Pages workflow
+generates `config.js` only in its staged artifact; the checked-in config contains
+no token. The generator rejects secret or malformed tokens without logging their
+values. Secret storage masks the token in Actions logs; the delivered browser
+config and tile requests still expose the public token. The generated config
+does not set a theme, preserving the user's stored theme preference.
+Local development may use ignored `web/local-config.js`; native builds read
+`MAPBOX_ACCESS_TOKEN`.
+
+The current raster endpoint requires the public `styles:tiles` scope. Set the
+demo token's allowed URL to `https://yongkyuns.github.io`, without the repository
+path, because cross-origin browser requests send the origin as their referrer.
+Do not configure `no-referrer` or `same-origin` referrer policies for this page.
+URL restrictions do not accept wildcards or IP addresses; localhost and native
+development require separately appropriate tokens. Mapbox documents these
+requirements in [Token management](https://docs.mapbox.com/accounts/guides/tokens/)
+and [Referrer policies](https://docs.mapbox.com/mapbox-gl-js/guides/security-and-testing/#referrer-policies).
+
+The public token is visible in browser requests and the delivered config, so
+the allowed origin and read scope define its intended use. A secret `sk` token
+must not be deployed. If the basemap is blank, inspect tile requests for `401`
+(invalid token) or `403` (scope, account, or URL-restriction failure); see the
+[Static Tiles API errors](https://docs.mapbox.com/api/maps/static-tiles/#static-tiles-api-errors).
+Trajectory overlays and analysis remain available without fetched tiles. The
+masked field under **Theme → Map provider…** allows a local token override.
+Browser startup uses a URL override first, then a saved provider preference,
+then the deployed or local configuration. Clearing the field explicitly selects
+OpenStreetMap and preserves that choice after reload. Secret or malformed tokens
+are rejected at startup and in the field; an invalid edit leaves the applied
+provider unchanged, including when the theme changes.
+
 ## Native Workflow
 
 Run a generic replay directory:
@@ -92,11 +135,18 @@ selected and rerun through Recording.
 
 ## Workspace Controls
 
+The desktop default places a full-height map on the left and the analysis dock
+on the right. The map starts at 63% of the available width; the dock retains a
+minimum usable width and scrolls independently as plots are added. Narrow
+windows use the stacked layout. **Default plots** restores the heading and
+mount-pitch panels beside the map, and adding a plot from **Map focus** returns
+to the same desktop layout.
+
 | Control | Behavior |
 | --- | --- |
 | **Recording** | Opens the input picker, recording duration, reference availability, and applied-run configuration. |
 | **Plots** | Searches and toggles individual analysis panels. Missing signals have an explicit empty state. |
-| **Layout** | Switches between map above plots, plots beside map, and map focus. Plot selection and order are retained. Plot columns, height, and map share are adjustable. |
+| **Layout** | Switches between plots beside map (default), map above plots, and map focus. Plot selection and order are retained. Plot columns, height, and map share are adjustable. |
 | **Arrange** | Moves, expands, or hides a panel. Dragging its title also reorders panels. |
 | **±3σ** | Toggles uncertainty bands for estimated states with matching modeled covariance. |
 | **Layers** | Controls navigation, coarse alignment, reference/truth, input GNSS, heading arrows, and road-event overlays. |
@@ -178,7 +228,7 @@ Light theme with the same workspace, plot catalog, and analysis controls.
 
 Real-data runs use a geographic map when latitude/longitude are available.
 Synthetic runs use a plot-style local trajectory view.
-OpenStreetMap raster tiles are used by default and require no token. Dark mode
+Without a configured token, OpenStreetMap raster tiles are used. Dark mode
 applies a restrained shade to these tiles while retaining their street labels.
 Mapbox uses its light or dark style when an optional access token is supplied.
 Provider attribution remains visible at the bottom of the geographic map.
@@ -219,7 +269,7 @@ the better tool when every high-rate sample matters.
 - `?theme=light` or `?theme=dark` selects the initial visual theme.
 - `?dataset=<id>` auto-loads a hosted dataset after the manifest is fetched.
 - `?scenario=<name>` and `?noise=<level>` initialize synthetic controls.
-- `?mapbox_token=...` supplies and remembers a Mapbox token.
+- `?mapbox_token=...` overrides the map provider for the current page load.
 - `?bench=1` enables browser-frame timing diagnostics.
 
 ## Verification

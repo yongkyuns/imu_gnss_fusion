@@ -13,10 +13,10 @@ use crate::visualizer::model::{
 use crate::visualizer::theme::UiTheme;
 
 use super::colors::{
-    SeriesColor, cursor_marker_color, event_marker_color, map_heading_color, map_marker_color,
-    map_trace_color, marker_outline_color, tooltip_fill, tooltip_text_color,
+    MapPalette, SeriesColor, cursor_marker_color, event_marker_color, map_marker_color,
+    map_trace_color, marker_outline_color, series_source, tooltip_fill, tooltip_text_color,
 };
-use super::state::EKF_FILTER_LABEL;
+use super::state::{EKF_FILTER_LABEL, is_reference_trace_name};
 use super::trace_query::sample_trace_at;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -246,17 +246,25 @@ pub(super) fn map_tiles_from_token(
 /// It is painted before trajectories; provider-styled Mapbox tiles stay unchanged.
 pub(super) struct BasemapTheme {
     shade: egui::Color32,
+    palette: MapPalette,
 }
 
 impl BasemapTheme {
     pub(super) fn new(theme: UiTheme, attribution: &Attribution) -> Self {
-        let shade = if theme == UiTheme::Dark && attribution.url == OpenStreetMap.attribution().url
-        {
+        let light_raster = attribution.url == OpenStreetMap.attribution().url;
+        let shade = if theme == UiTheme::Dark && light_raster {
             egui::Color32::from_rgba_unmultiplied(19, 23, 29, 44)
         } else {
             egui::Color32::TRANSPARENT
         };
-        Self { shade }
+        Self {
+            shade,
+            palette: MapPalette::new(theme == UiTheme::Dark && !light_raster),
+        }
+    }
+
+    pub(super) fn palette(&self) -> MapPalette {
+        self.palette
     }
 }
 
@@ -281,35 +289,94 @@ pub(super) fn draw_map_attribution(
     map_rect: egui::Rect,
     attribution: &Attribution,
 ) {
+    let mapbox = attribution.url == Mapbox::default().attribution().url;
+    let two_rows = mapbox && map_rect.width() < 400.0;
+    let height = if two_rows {
+        46.0
+    } else if mapbox {
+        26.0
+    } else {
+        24.0
+    };
     let rect = egui::Rect::from_min_max(
-        map_rect.left_bottom() + egui::vec2(8.0, -28.0),
+        map_rect.left_bottom() + egui::vec2(8.0, -height - 6.0),
         map_rect.right_bottom() + egui::vec2(-8.0, -6.0),
     );
     ui.scope_builder(
         egui::UiBuilder::new()
             .max_rect(rect)
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            .layout(egui::Layout::top_down(egui::Align::Min)),
         |ui| {
             egui::Frame::new()
                 .fill(tooltip_fill(ui.visuals()))
                 .corner_radius(4.0)
                 .inner_margin(egui::Margin::symmetric(6, 3))
                 .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 2.0);
+                    ui.spacing_mut().interact_size.y = 18.0;
                     let osm = OpenStreetMap.attribution();
-                    if attribution.url != osm.url {
+                    let brand = |ui: &mut egui::Ui| {
+                        let logo = if ui.visuals().dark_mode {
+                            attribution.logo_light.clone()
+                        } else {
+                            attribution.logo_dark.clone()
+                        };
+                        if let Some(logo) = logo {
+                            let response = ui.add(
+                                egui::Image::new(logo)
+                                    .fit_to_exact_size(egui::vec2(80.0, 18.0))
+                                    .alt_text("Mapbox")
+                                    .sense(egui::Sense::click()),
+                            );
+                            if response
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                ui.ctx()
+                                    .open_url(egui::OpenUrl::new_tab("https://www.mapbox.com/"));
+                            }
+                        }
                         ui.add(egui::Hyperlink::from_label_and_url(
                             egui::RichText::new("© Mapbox").size(10.5),
                             attribution.url,
                         ));
+                    };
+                    let credits = |ui: &mut egui::Ui| {
+                        ui.add(egui::Hyperlink::from_label_and_url(
+                            egui::RichText::new(if mapbox {
+                                "© OpenStreetMap"
+                            } else {
+                                "© OpenStreetMap contributors"
+                            })
+                            .size(10.5),
+                            osm.url,
+                        ));
+                        if mapbox {
+                            ui.add(egui::Hyperlink::from_label_and_url(
+                                egui::RichText::new("Improve this map").size(10.5),
+                                "https://apps.mapbox.com/feedback/",
+                            ));
+                        }
+                    };
+                    if two_rows {
+                        ui.horizontal(brand);
+                        ui.horizontal(credits);
+                    } else {
+                        ui.horizontal(|ui| {
+                            if mapbox {
+                                brand(ui);
+                            }
+                            credits(ui);
+                        });
                     }
-                    ui.add(egui::Hyperlink::from_label_and_url(
-                        egui::RichText::new("© OpenStreetMap contributors").size(10.5),
-                        osm.url,
-                    ));
                 });
         },
     );
+}
+
+fn map_footer_clearance(map_width: f32) -> f32 {
+    // The provider credit can wrap once in the narrowest supported map column.
+    if map_width < 400.0 { 60.0 } else { 36.0 }
 }
 
 /// Fit the visible route in Web Mercator coordinates, with room for map controls.
@@ -361,6 +428,7 @@ pub(super) fn fitted_route_view(
 }
 
 pub(super) struct TrackOverlay<'a> {
+    pub(super) palette: MapPalette,
     pub(super) traces: Vec<&'a Trace>,
     pub(super) headings: Vec<&'a HeadingSample>,
     pub(super) cursor_samples: Vec<&'a MapCursorSample>,
@@ -388,6 +456,7 @@ impl Plugin for TrackOverlay<'_> {
         let point_stride = map_trace_point_stride(map_memory.zoom());
         let min_step = map_trace_min_pixel_step(map_memory.zoom());
         let min_step_sq = min_step * min_step;
+        let mut metric_sources = Vec::with_capacity(2);
         for tr in &self.traces {
             if tr.points.len() < 2 {
                 continue;
@@ -399,13 +468,22 @@ impl Plugin for TrackOverlay<'_> {
                     tr,
                     &self.cursor_samples,
                     color_scale,
-                    point_stride,
-                    min_step_sq,
+                    (point_stride, min_step_sq),
+                    self.palette,
                 )
             {
+                if let Some(source) = series_source(&tr.name)
+                    && !metric_sources.contains(&source)
+                {
+                    metric_sources.push(source);
+                }
                 continue;
             }
-            let color = map_trace_color(tr.name.as_str(), &visuals);
+            let width = match series_source(&tr.name) {
+                Some(SeriesColor::Ekf | SeriesColor::Outage) => 2.6,
+                Some(SeriesColor::Reference) => 1.9,
+                _ => 2.1,
+            };
             let mut segment = Vec::<egui::Pos2>::with_capacity(tr.points.len().min(8192));
             let mut last_drawn: Option<egui::Pos2> = None;
             let mut pending: Option<egui::Pos2> = None;
@@ -414,10 +492,7 @@ impl Plugin for TrackOverlay<'_> {
                 let lat = p[1];
                 if !lon.is_finite() || !lat.is_finite() || !projection.contains(lon, lat) {
                     if segment.len() >= 2 {
-                        painter.add(egui::epaint::PathShape::line(
-                            segment,
-                            egui::Stroke::new(2.2_f32, color),
-                        ));
+                        draw_map_trace_segment(&painter, segment, &tr.name, self.palette, width);
                     }
                     segment = Vec::new();
                     last_drawn = None;
@@ -451,21 +526,16 @@ impl Plugin for TrackOverlay<'_> {
                 segment.push(pending);
             }
             if segment.len() >= 2 {
-                painter.add(egui::epaint::PathShape::line(
-                    segment,
-                    egui::Stroke::new(2.2_f32, color),
-                ));
+                draw_map_trace_segment(&painter, segment, &tr.name, self.palette, width);
             }
         }
         if let Some(range) = self.selected_range {
             draw_selected_interval(
                 &painter,
                 projection,
-                &self.traces,
-                &self.cursor_samples,
+                &self,
                 range,
-                point_stride,
-                &visuals,
+                (point_stride, min_step_sq),
             );
         }
         if let Some(color_scale) = self.map_color.as_ref() {
@@ -504,9 +574,10 @@ impl Plugin for TrackOverlay<'_> {
                 let from = projection.project(h.lon_deg, h.lat_deg);
                 let (tip_lat, tip_lon) = heading_endpoint(h.lat_deg, h.lon_deg, h.yaw_deg, 6.0);
                 let to = projection.project(tip_lon, tip_lat);
+                painter.line_segment([from, to], egui::Stroke::new(3.2_f32, self.palette.halo()));
                 painter.line_segment(
                     [from, to],
-                    egui::Stroke::new(1.8_f32, map_heading_color(&visuals)),
+                    egui::Stroke::new(1.6_f32, self.palette.foreground()),
                 );
             }
         }
@@ -529,6 +600,7 @@ impl Plugin for TrackOverlay<'_> {
                 &self.cursor_samples,
                 t_s,
                 &visuals,
+                self.palette,
             );
         }
 
@@ -563,6 +635,38 @@ impl Plugin for TrackOverlay<'_> {
                 );
             }
         }
+        draw_map_source_legend(
+            &painter,
+            map_rect,
+            &self.traces,
+            self.map_color.as_ref().map(|series| series.scale),
+            &metric_sources,
+            &visuals,
+            self.palette,
+        );
+    }
+}
+
+/// The casing follows the same dash geometry, so reference gaps remain visible.
+fn draw_map_trace_segment(
+    painter: &egui::Painter,
+    mut points: Vec<egui::Pos2>,
+    name: &str,
+    palette: MapPalette,
+    width: f32,
+) {
+    points.dedup();
+    if points.len() < 2 {
+        return;
+    }
+    let stroke = egui::Stroke::new(width, palette.trace_color(name));
+    let casing = egui::Stroke::new(width + 1.6, palette.halo());
+    if is_reference_trace_name(name) {
+        painter.extend(egui::Shape::dashed_line(&points, casing, 7.0, 5.0));
+        painter.extend(egui::Shape::dashed_line(&points, stroke, 7.0, 5.0));
+    } else {
+        painter.add(egui::epaint::PathShape::line(points.clone(), casing));
+        painter.add(egui::epaint::PathShape::line(points, stroke));
     }
 }
 
@@ -570,29 +674,31 @@ impl Plugin for TrackOverlay<'_> {
 fn draw_selected_interval(
     painter: &egui::Painter,
     projection: MapOverlayProjection<'_>,
-    traces: &[&Trace],
-    samples: &[&MapCursorSample],
+    overlay: &TrackOverlay<'_>,
     [start, end]: [f64; 2],
-    stride: usize,
-    visuals: &egui::Visuals,
+    (stride, min_step_sq): (usize, f32),
 ) {
-    for trace in traces {
-        let color = map_trace_color(&trace.name, visuals);
+    for trace in &overlay.traces {
+        let metric = overlay
+            .map_color
+            .as_ref()
+            .filter(|_| is_ekf_map_trace(&trace.name));
+        let mut previous = None;
         let mut segment = Vec::new();
         let flush = |segment: &mut Vec<egui::Pos2>| {
             if segment.len() >= 2 {
-                painter.add(egui::epaint::PathShape::line(
-                    segment.clone(),
-                    egui::Stroke::new(7.0_f32, visuals.panel_fill),
-                ));
-                painter.add(egui::epaint::PathShape::line(
+                draw_map_trace_segment(
+                    painter,
                     std::mem::take(segment),
-                    egui::Stroke::new(4.0_f32, color),
-                ));
+                    &trace.name,
+                    overlay.palette,
+                    3.8,
+                );
             }
             segment.clear();
         };
-        for sample in samples
+        for sample in overlay
+            .cursor_samples
             .iter()
             .copied()
             .filter(|sample| sample.trace_name == trace.name)
@@ -604,8 +710,29 @@ fn draw_selected_interval(
                 && sample.lat_deg.is_finite()
                 && projection.contains(sample.lon_deg, sample.lat_deg)
             {
-                segment.push(projection.project(sample.lon_deg, sample.lat_deg));
+                let pos = projection.project(sample.lon_deg, sample.lat_deg);
+                if let Some(metric) = metric {
+                    // Keep the same screen-space density as the ordinary metric
+                    // route instead of emitting two shapes per raw IMU sample.
+                    if previous.is_some_and(|(last, _): (egui::Pos2, f64)| {
+                        last.distance_sq(pos) < min_step_sq
+                    }) {
+                        continue;
+                    }
+                    draw_colorized_segment(
+                        painter,
+                        &mut previous,
+                        pos,
+                        sample.t_s,
+                        metric,
+                        overlay.palette,
+                        3.8,
+                    );
+                } else {
+                    segment.push(pos);
+                }
             } else {
+                previous = None;
                 flush(&mut segment);
             }
         }
@@ -619,8 +746,8 @@ fn draw_colorized_map_trace(
     trace: &Trace,
     cursor_samples: &[&MapCursorSample],
     color_series: &MapColorSeries,
-    point_stride: usize,
-    min_step_sq: f32,
+    (point_stride, min_step_sq): (usize, f32),
+    palette: MapPalette,
 ) -> bool {
     if !is_ekf_map_trace(trace.name.as_str()) {
         return false;
@@ -669,9 +796,19 @@ fn draw_colorized_map_trace(
                 pending_pos,
                 pending_t_s,
                 color_series,
+                palette,
+                2.6,
             );
         }
-        draw_colorized_segment(painter, &mut previous, pos, sample.t_s, color_series);
+        draw_colorized_segment(
+            painter,
+            &mut previous,
+            pos,
+            sample.t_s,
+            color_series,
+            palette,
+            2.6,
+        );
         last_drawn = Some(pos);
         drew_any = true;
     }
@@ -687,6 +824,8 @@ fn draw_colorized_map_trace(
             pending_pos,
             pending_t_s,
             color_series,
+            palette,
+            2.6,
         );
         drew_any = true;
     }
@@ -703,14 +842,19 @@ fn draw_colorized_segment(
     current_pos: egui::Pos2,
     current_t_s: f64,
     color_series: &MapColorSeries,
+    palette: MapPalette,
+    width: f32,
 ) {
-    if let Some((previous_pos, previous_t_s)) = *previous {
+    if let Some((previous_pos, previous_t_s)) = *previous
+        && previous_pos != current_pos
+    {
         let color_t_s = 0.5 * (previous_t_s + current_t_s);
         let color = map_color_at(color_series, color_t_s);
         painter.line_segment(
             [previous_pos, current_pos],
-            egui::Stroke::new(2.6_f32, color),
+            egui::Stroke::new(width + 1.6, palette.halo()),
         );
+        painter.line_segment([previous_pos, current_pos], egui::Stroke::new(width, color));
     }
     *previous = Some((current_pos, current_t_s));
 }
@@ -752,26 +896,25 @@ fn map_scalar_color(t: f32, diverging: bool) -> egui::Color32 {
     if diverging {
         if t < 0.5 {
             lerp_color(
-                egui::Color32::from_rgb(0, 42, 190),
-                egui::Color32::from_rgb(242, 244, 238),
+                egui::Color32::from_rgb(48, 103, 178),
+                egui::Color32::from_rgb(236, 237, 232),
                 t * 2.0,
             )
         } else {
             lerp_color(
-                egui::Color32::from_rgb(242, 244, 238),
-                egui::Color32::from_rgb(205, 0, 0),
+                egui::Color32::from_rgb(236, 237, 232),
+                egui::Color32::from_rgb(186, 82, 32),
                 (t - 0.5) * 2.0,
             )
         }
     } else {
+        // A sequential luminance ramp avoids the artificial bands of a rainbow.
         let stops = [
-            egui::Color32::from_rgb(48, 18, 59),
-            egui::Color32::from_rgb(50, 101, 189),
-            egui::Color32::from_rgb(37, 190, 232),
-            egui::Color32::from_rgb(123, 220, 84),
-            egui::Color32::from_rgb(254, 211, 45),
-            egui::Color32::from_rgb(245, 97, 24),
-            egui::Color32::from_rgb(122, 4, 3),
+            egui::Color32::from_rgb(68, 1, 84),
+            egui::Color32::from_rgb(59, 82, 139),
+            egui::Color32::from_rgb(33, 145, 140),
+            egui::Color32::from_rgb(94, 201, 98),
+            egui::Color32::from_rgb(253, 231, 37),
         ];
         let scaled = t.clamp(0.0, 1.0) * (stops.len() - 1) as f32;
         let i = scaled.floor() as usize;
@@ -791,22 +934,130 @@ fn lerp_color(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
     )
 }
 
+fn draw_map_source_legend(
+    painter: &egui::Painter,
+    map_rect: egui::Rect,
+    traces: &[&Trace],
+    color_scale: Option<MapColorScale>,
+    metric_sources: &[SeriesColor],
+    visuals: &egui::Visuals,
+    palette: MapPalette,
+) {
+    let reference_label = if traces
+        .iter()
+        .any(|trace| trace.name.starts_with("Synthetic truth"))
+    {
+        "Synthetic truth"
+    } else {
+        "Reference"
+    };
+    let sources = [
+        (SeriesColor::Ekf, "Navigation"),
+        (SeriesColor::Gnss, "Input GNSS"),
+        (SeriesColor::Reference, reference_label),
+        (SeriesColor::Align, "Alignment"),
+        (SeriesColor::Outage, "GNSS outage"),
+    ];
+    let visible: Vec<_> = sources
+        .into_iter()
+        .filter(|(source, _)| {
+            traces
+                .iter()
+                .any(|trace| trace.points.len() >= 2 && series_source(&trace.name) == Some(*source))
+        })
+        .collect();
+    if visible.is_empty() {
+        return;
+    }
+    let row_height = 18.0;
+    let height = 12.0 + row_height * visible.len() as f32;
+    // On a narrow map, sit below the color-source control on the opposite side.
+    let top = if map_rect.width() < 300.0 { 42.0 } else { 8.0 };
+    let bottom_space =
+        map_footer_clearance(map_rect.width()) + if color_scale.is_some() { 54.0 } else { 0.0 };
+    if map_rect.width() < 152.0 || map_rect.height() < height + top + bottom_space {
+        return;
+    }
+    let rect = egui::Rect::from_min_size(
+        map_rect.left_top() + egui::vec2(8.0, top),
+        egui::vec2(136.0, height),
+    );
+    painter.rect_filled(rect, 5.0, tooltip_fill(visuals).gamma_multiply(0.96));
+    for (row, (source, label)) in visible.into_iter().enumerate() {
+        let y = rect.top() + 6.0 + (row as f32 + 0.5) * row_height;
+        let a = egui::pos2(rect.left() + 9.0, y);
+        let b = a + egui::vec2(23.0, 0.0);
+        let color = palette.source_color(source);
+        if source == SeriesColor::Reference {
+            painter.extend(egui::Shape::dashed_line(
+                &[a, b],
+                egui::Stroke::new(3.6_f32, palette.halo()),
+                7.0,
+                5.0,
+            ));
+            painter.extend(egui::Shape::dashed_line(
+                &[a, b],
+                egui::Stroke::new(2.0_f32, color),
+                7.0,
+                5.0,
+            ));
+        } else if metric_sources.contains(&source)
+            && let Some(scale) = color_scale
+        {
+            painter.line_segment([a, b], egui::Stroke::new(4.2_f32, palette.halo()));
+            for i in 0..12 {
+                let t = (i as f32 + 0.5) / 12.0;
+                let left = a + (b - a) * (i as f32 / 12.0);
+                let right = a + (b - a) * ((i + 1) as f32 / 12.0);
+                painter.line_segment(
+                    [left, right],
+                    egui::Stroke::new(2.6_f32, map_scalar_color(t, scale.source.diverging())),
+                );
+            }
+        } else {
+            painter.line_segment([a, b], egui::Stroke::new(4.0_f32, palette.halo()));
+            painter.line_segment([a, b], egui::Stroke::new(2.4_f32, color));
+        }
+        painter.text(
+            egui::pos2(rect.left() + 40.0, y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            egui::FontId::proportional(11.5),
+            tooltip_text_color(visuals),
+        );
+    }
+}
+
 fn draw_map_color_legend(
     painter: &egui::Painter,
     map_rect: egui::Rect,
     color_scale: MapColorScale,
     visuals: &egui::Visuals,
 ) {
-    let width = 172.0;
-    let height = 40.0;
+    let width = (map_rect.width() - 20.0).min(184.0);
+    let height = 54.0;
+    if width < 140.0 || map_rect.height() < height + 44.0 {
+        return;
+    }
     let rect = egui::Rect::from_min_size(
-        map_rect.left_bottom() + egui::vec2(10.0, -height - 10.0),
+        map_rect.left_bottom() + egui::vec2(10.0, -height - map_footer_clearance(map_rect.width())),
         egui::vec2(width, height),
     );
     painter.rect_filled(rect, 5.0, tooltip_fill(visuals));
+    painter.text(
+        rect.left_top() + egui::vec2(8.0, 6.0),
+        egui::Align2::LEFT_TOP,
+        format!(
+            "{} · {}",
+            color_scale.source.label(),
+            color_scale.source.unit()
+        ),
+        egui::FontId::proportional(11.5),
+        tooltip_text_color(visuals),
+    );
     let gradient_rect = egui::Rect::from_min_size(
-        rect.left_top() + egui::vec2(8.0, 8.0),
-        egui::vec2(width - 16.0, 8.0),
+        rect.left_top() + egui::vec2(8.0, 23.0),
+        egui::vec2(width - 16.0, 7.0),
     );
     let steps = 40;
     for i in 0..steps {
@@ -824,17 +1075,17 @@ fn draw_map_color_legend(
             map_scalar_color((t0 + t1) * 0.5, color_scale.source.diverging()),
         );
     }
-    let label = format!(
-        "{} [{:.2}, {:.2}] {}",
-        color_scale.source.label(),
-        color_scale.min,
-        color_scale.max,
-        color_scale.source.unit()
+    painter.text(
+        rect.left_top() + egui::vec2(8.0, 34.0),
+        egui::Align2::LEFT_TOP,
+        format!("{:.2}", color_scale.min),
+        egui::FontId::monospace(11.0),
+        tooltip_text_color(visuals),
     );
     painter.text(
-        rect.left_top() + egui::vec2(8.0, 20.0),
-        egui::Align2::LEFT_TOP,
-        label,
+        rect.right_top() + egui::vec2(-8.0, 34.0),
+        egui::Align2::RIGHT_TOP,
+        format!("{:.2}", color_scale.max),
         egui::FontId::monospace(11.0),
         tooltip_text_color(visuals),
     );
@@ -1786,6 +2037,7 @@ fn draw_map_cursor_markers(
     samples: &[&MapCursorSample],
     t_s: f64,
     visuals: &egui::Visuals,
+    palette: MapPalette,
 ) {
     let mut label_origin = None;
     for trace in traces {
@@ -1796,8 +2048,8 @@ fn draw_map_cursor_markers(
             continue;
         }
         let origin = projection.project(sample.lon_deg, sample.lat_deg);
-        let color = map_marker_color(trace.name.as_str(), visuals);
-        let stroke = egui::Stroke::new(1.2_f32, marker_outline_color(visuals));
+        let color = palette.trace_color(trace.name.as_str());
+        let stroke = egui::Stroke::new(1.6_f32, palette.halo());
         painter.circle_filled(origin, 5.0, color);
         painter.circle_stroke(origin, 5.0, stroke);
         if let Some(yaw_deg) = sample.yaw_deg {
@@ -1805,6 +2057,7 @@ fn draw_map_cursor_markers(
             let dir = egui::vec2(yaw.sin(), -yaw.cos());
             let tip = origin + dir * 25.0;
             let side = egui::vec2(-dir.y, dir.x);
+            painter.line_segment([origin, tip], egui::Stroke::new(4.0_f32, palette.halo()));
             painter.line_segment([origin, tip], egui::Stroke::new(2.4_f32, color));
             painter.add(egui::Shape::convex_polygon(
                 vec![
@@ -2072,6 +2325,13 @@ mod tests {
             assert_eq!(tiles.attribution().url, source.attribution().url);
             assert_eq!(tiles.attribution().text, "OpenStreetMap contributors");
             assert_eq!(tiles.tile_size(), 256);
+            assert_eq!(
+                BasemapTheme::new(theme, &tiles.attribution())
+                    .palette()
+                    .source_color(SeriesColor::Ekf),
+                MapPalette::new(false).source_color(SeriesColor::Ekf),
+                "OSM routes need the light-tile palette in either UI theme"
+            );
 
             let configured =
                 map_tiles_from_token("test-only-mapbox-token", theme, egui::Context::default());
@@ -2080,6 +2340,13 @@ mod tests {
                 Mapbox::default().attribution().url
             );
             assert_eq!(configured.tile_size(), 512);
+            assert_eq!(
+                BasemapTheme::new(theme, &configured.attribution())
+                    .palette()
+                    .source_color(SeriesColor::Ekf),
+                MapPalette::new(theme == UiTheme::Dark).source_color(SeriesColor::Ekf),
+                "configured Mapbox tiles follow their selected provider style"
+            );
             assert_eq!(
                 BasemapTheme::new(theme, &configured.attribution()).shade,
                 egui::Color32::TRANSPARENT,
@@ -2117,44 +2384,71 @@ mod tests {
     fn geographic_map_paints_provider_attribution_in_both_themes() {
         for theme in [UiTheme::Light, UiTheme::Dark] {
             for source in [OpenStreetMap.attribution(), Mapbox::default().attribution()] {
-                let context = egui::Context::default();
-                crate::visualizer::theme::apply(
-                    &context,
-                    crate::visualizer::theme::UiDensity::Comfortable,
-                    theme,
-                );
-                let map_rect =
-                    egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(420.0, 300.0));
-                let output = context.run(
-                    egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(640.0, 480.0),
-                        )),
-                        ..Default::default()
-                    },
-                    |ctx| {
-                        egui::CentralPanel::default().show(ctx, |ui| {
-                            draw_map_attribution(ui, map_rect, &source);
-                        });
-                    },
-                );
-                let labels: Vec<_> = output
-                    .shapes
-                    .iter()
-                    .filter_map(|clipped| match &clipped.shape {
-                        egui::Shape::Text(text) => {
-                            assert!(map_rect.contains_rect(text.visual_bounding_rect()));
-                            Some(text.galley.text())
+                for map_width in [330.0, 960.0] {
+                    let context = egui::Context::default();
+                    egui_extras::install_image_loaders(&context);
+                    crate::visualizer::theme::apply(
+                        &context,
+                        crate::visualizer::theme::UiDensity::Comfortable,
+                        theme,
+                    );
+                    let map_rect = egui::Rect::from_min_size(
+                        egui::pos2(10.0, 10.0),
+                        egui::vec2(map_width, 300.0),
+                    );
+                    let output = context.run(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(1280.0, 480.0),
+                            )),
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            egui::CentralPanel::default().show(ctx, |ui| {
+                                draw_map_attribution(ui, map_rect, &source);
+                            });
+                        },
+                    );
+                    let labels: Vec<_> = output
+                        .shapes
+                        .iter()
+                        .filter_map(|clipped| match &clipped.shape {
+                            egui::Shape::Text(text) => {
+                                assert!(
+                                    map_rect.contains_rect(text.visual_bounding_rect()),
+                                    "{theme:?} width={map_width} source={} text={:?} bounds={:?} map={map_rect:?}",
+                                    source.url,
+                                    text.galley.text(),
+                                    text.visual_bounding_rect(),
+                                );
+                                Some(text.galley.text())
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    let mapbox = source.url == Mapbox::default().attribution().url;
+                    assert!(labels.contains(&if mapbox {
+                        "© OpenStreetMap"
+                    } else {
+                        "© OpenStreetMap contributors"
+                    }));
+                    assert_eq!(labels.contains(&"© Mapbox"), mapbox);
+                    assert_eq!(labels.contains(&"Improve this map"), mapbox);
+                    let painted_logo = output.shapes.iter().any(|shape| match &shape.shape {
+                        egui::Shape::Rect(rect)
+                            if rect.fill_texture_id() != egui::TextureId::default() =>
+                        {
+                            assert!(map_rect.contains_rect(rect.rect));
+                            true
                         }
-                        _ => None,
-                    })
-                    .collect();
-                assert!(labels.contains(&"© OpenStreetMap contributors"));
-                assert_eq!(
-                    labels.contains(&"© Mapbox"),
-                    source.url == Mapbox::default().attribution().url
-                );
+                        _ => false,
+                    });
+                    assert_eq!(
+                        painted_logo, mapbox,
+                        "the embedded official logo must paint without fetching tiles"
+                    );
+                }
             }
         }
     }
@@ -2191,6 +2485,61 @@ mod tests {
         let (min, max) = map_color_range(&tr.points, MapColorSource::LongitudinalAccel).unwrap();
         assert_eq!(min, -3.0);
         assert_eq!(max, 3.0);
+    }
+
+    #[test]
+    fn metric_interval_emphasis_keeps_color_and_skips_stationary_edges() {
+        let series = MapColorSeries {
+            scale: MapColorScale {
+                source: MapColorSource::Speed,
+                min: 0.0,
+                max: 10.0,
+            },
+            points: vec![[0.0, 2.0], [1.0, 8.0]],
+        };
+        let palette = MapPalette::new(false);
+        let context = egui::Context::default();
+        let output = context.run(egui::RawInput::default(), |context| {
+            let painter = context.layer_painter(egui::LayerId::background());
+            for width in [2.6_f32, 3.8_f32] {
+                let mut previous = Some((egui::pos2(10.0, 10.0), 0.0));
+                draw_colorized_segment(
+                    &painter,
+                    &mut previous,
+                    egui::pos2(30.0, 20.0),
+                    1.0,
+                    &series,
+                    palette,
+                    width,
+                );
+                draw_colorized_segment(
+                    &painter,
+                    &mut previous,
+                    egui::pos2(30.0, 20.0),
+                    2.0,
+                    &series,
+                    palette,
+                    width,
+                );
+            }
+        });
+        let strokes: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::LineSegment { stroke, .. } => Some(*stroke),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            strokes.len(),
+            4,
+            "stationary samples must not paint zero-length edges"
+        );
+        assert_eq!(strokes[1].width, 2.6);
+        assert_eq!(strokes[3].width, 3.8);
+        assert_eq!(strokes[1].color, map_color_at(&series, 0.5));
+        assert_eq!(strokes[3].color, strokes[1].color);
     }
 
     #[test]

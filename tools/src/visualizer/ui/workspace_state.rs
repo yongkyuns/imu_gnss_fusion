@@ -6,14 +6,14 @@ use super::trace_query::{concat_trace_refs_matching, trace_refs, trace_time_rang
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum WorkspaceLayout {
-    #[default]
     MapAndPlots,
+    #[default]
     SideBySide,
     MapOnly,
 }
 
 impl WorkspaceLayout {
-    pub const ALL: [Self; 3] = [Self::MapAndPlots, Self::SideBySide, Self::MapOnly];
+    pub const ALL: [Self; 3] = [Self::SideBySide, Self::MapAndPlots, Self::MapOnly];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -228,11 +228,11 @@ pub(super) struct WorkspaceState {
 impl Default for WorkspaceState {
     fn default() -> Self {
         Self {
-            layout: WorkspaceLayout::MapAndPlots,
+            layout: WorkspaceLayout::default(),
             plots: vec![AnalysisPlot::Heading, AnalysisPlot::MountPitch],
             columns: 2,
             plot_height: 210.0,
-            map_fraction: 0.58,
+            map_fraction: 0.63,
             show_experiment: false,
             show_baseline: false,
             plot_search: String::new(),
@@ -254,9 +254,18 @@ impl Default for WorkspaceState {
 }
 
 impl WorkspaceState {
+    pub fn reset_default_plots(&mut self) {
+        self.plots = vec![AnalysisPlot::Heading, AnalysisPlot::MountPitch];
+        self.focused_plot = None;
+        self.layout = WorkspaceLayout::default();
+    }
+
     pub fn set_plot_visible(&mut self, plot: AnalysisPlot, visible: bool) {
         if visible && !self.plots.contains(&plot) {
             self.plots.push(plot);
+        }
+        if visible && self.layout == WorkspaceLayout::MapOnly {
+            self.layout = WorkspaceLayout::default();
         }
         if !visible {
             self.plots.retain(|item| *item != plot);
@@ -322,6 +331,33 @@ pub(super) fn recording_range(data: &PlotData) -> Option<[f64; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_default_and_plot_recovery_keep_the_tall_map_layout() {
+        let mut state = WorkspaceState::default();
+        assert_eq!(WorkspaceLayout::default(), WorkspaceLayout::SideBySide);
+        assert_eq!(state.layout, WorkspaceLayout::SideBySide);
+        assert!((0.60..=0.65).contains(&state.map_fraction));
+
+        state.layout = WorkspaceLayout::MapOnly;
+        state.set_plot_visible(AnalysisPlot::Speed, true);
+        assert_eq!(state.layout, WorkspaceLayout::SideBySide);
+        assert!(state.plots.contains(&AnalysisPlot::Speed));
+
+        state.layout = WorkspaceLayout::MapAndPlots;
+        state.set_plot_visible(AnalysisPlot::Roll, true);
+        assert_eq!(state.layout, WorkspaceLayout::MapAndPlots);
+
+        state.layout = WorkspaceLayout::MapOnly;
+        state.focused_plot = Some(AnalysisPlot::Speed);
+        state.reset_default_plots();
+        assert_eq!(state.layout, WorkspaceLayout::SideBySide);
+        assert_eq!(
+            state.plots,
+            [AnalysisPlot::Heading, AnalysisPlot::MountPitch]
+        );
+        assert_eq!(state.focused_plot, None);
+    }
 
     #[test]
     fn layouts_preserve_panel_order_and_selection() {

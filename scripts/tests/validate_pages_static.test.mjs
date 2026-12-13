@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -14,6 +14,13 @@ test("validate_pages_static accepts rendered docs math assets", async () => {
   const fixture = await createFixture();
 
   await runValidator(fixture);
+});
+
+test("validate_pages_static rejects a missing public deployment config", async () => {
+  const fixture = await createFixture();
+  await rm(path.join(fixture.siteDir, "config.js"));
+  const result = await runValidator(fixture, { expectFailure: true });
+  assert.match(result.stderr, /config\.js/);
 });
 
 test("validate_pages_static rejects LaTeX inline delimiters in docs source", async () => {
@@ -47,8 +54,9 @@ async function createFixture(options = {}) {
 
   await writeFile(
     path.join(siteDir, "index.html"),
-    '<canvas id="visualizer_canvas"></canvas><script type="module" src="./pkg/visualizer.js"></script>',
+    '<canvas id="visualizer_canvas"></canvas><script src="./config.js"></script><script type="module" src="./pkg/visualizer.js"></script>',
   );
+  await writeFile(path.join(siteDir, "config.js"), "window.IMU_GNSS_FUSION_CONFIG = {};\n");
   await writeFile(
     path.join(siteDir, "docs", "index.html"),
     [

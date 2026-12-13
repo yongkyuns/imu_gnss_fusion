@@ -8,7 +8,7 @@ use super::state::is_reference_trace_name;
 
 /// Color belongs to the trace identity, never its position in a filtered list.
 /// Mean and uncertainty traces share the source/component color. References use
-/// quieter tones; their renderer also uses a different line style.
+/// muted axis-tinted neutrals and a dashed line to distinguish them from estimates.
 pub(super) fn trace_color(name: &str, visuals: &egui::Visuals) -> Color32 {
     let component = trace_component(name);
     if let Some(source) = series_source(name) {
@@ -49,7 +49,7 @@ pub(super) fn uncertainty_fill(color: Color32, visuals: &egui::Visuals) -> Color
         color.r(),
         color.g(),
         color.b(),
-        if visuals.dark_mode { 36 } else { 28 },
+        if visuals.dark_mode { 26 } else { 20 },
     )
 }
 
@@ -57,7 +57,7 @@ pub(super) fn map_trace_color(name: &str, visuals: &egui::Visuals) -> Color32 {
     series_source(name).map_or_else(|| visuals.text_color(), |source| source.resolve(visuals))
 }
 
-fn series_source(name: &str) -> Option<SeriesColor> {
+pub(super) fn series_source(name: &str) -> Option<SeriesColor> {
     if is_reference_trace_name(name) {
         Some(SeriesColor::Reference)
     } else if name.contains("GNSS outage") || name.contains("gnss outage") {
@@ -109,10 +109,6 @@ fn trace_component(name: &str) -> Option<usize> {
         })
 }
 
-pub(super) fn map_heading_color(visuals: &egui::Visuals) -> Color32 {
-    UiPalette::from_visuals(visuals).text
-}
-
 pub(super) fn cursor_marker_color(visuals: &egui::Visuals) -> Color32 {
     UiPalette::from_visuals(visuals).accent
 }
@@ -155,7 +151,56 @@ pub(super) fn event_marker_color(kind: &str, visuals: &egui::Visuals) -> Color32
     Color32::from_rgb(r, g, b)
 }
 
+/// Geographic overlays follow the tile background, not the surrounding UI theme.
+/// OSM remains a light raster even when the application uses dark chrome.
 #[derive(Clone, Copy)]
+pub(super) struct MapPalette {
+    dark_tiles: bool,
+}
+
+impl MapPalette {
+    pub(super) fn new(dark_tiles: bool) -> Self {
+        Self { dark_tiles }
+    }
+
+    pub(super) fn trace_color(self, name: &str) -> Color32 {
+        series_source(name).map_or_else(|| self.foreground(), |source| self.source_color(source))
+    }
+
+    pub(super) fn source_color(self, source: SeriesColor) -> Color32 {
+        let [r, g, b] = match (source, self.dark_tiles) {
+            (SeriesColor::Reference, false) => [67, 78, 96],
+            (SeriesColor::Reference, true) => [218, 226, 238],
+            (SeriesColor::Ekf, false) => [29, 91, 181],
+            (SeriesColor::Ekf, true) => [111, 174, 250],
+            (SeriesColor::Align, false) => [163, 73, 32],
+            (SeriesColor::Align, true) => [240, 163, 110],
+            (SeriesColor::Gnss, false) => [0, 112, 86],
+            (SeriesColor::Gnss, true) => [80, 208, 166],
+            (SeriesColor::Outage, false) => [174, 95, 0],
+            (SeriesColor::Outage, true) => [240, 190, 85],
+        };
+        Color32::from_rgb(r, g, b)
+    }
+
+    pub(super) fn halo(self) -> Color32 {
+        if self.dark_tiles {
+            Color32::from_rgba_unmultiplied(13, 18, 25, 235)
+        } else {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 235)
+        }
+    }
+
+    pub(super) fn foreground(self) -> Color32 {
+        if self.dark_tiles {
+            Color32::from_rgb(224, 231, 241)
+        } else {
+            Color32::from_rgb(44, 54, 69)
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SeriesColor {
     Reference,
     Ekf,
@@ -172,8 +217,8 @@ impl SeriesColor {
     fn component_color(self, component: Option<usize>, visuals: &egui::Visuals) -> Color32 {
         let index = component.unwrap_or(0);
         let colors = match (self, visuals.dark_mode) {
-            (Self::Reference, true) => [[205, 214, 228], [164, 186, 183], [189, 177, 202]],
-            (Self::Reference, false) => [[75, 88, 105], [74, 103, 98], [100, 83, 112]],
+            (Self::Reference, true) => [[201, 219, 239], [210, 231, 215], [235, 213, 232]],
+            (Self::Reference, false) => [[69, 88, 114], [67, 99, 79], [111, 79, 106]],
             (Self::Ekf, true) => [[114, 172, 248], [84, 204, 181], [183, 157, 244]],
             (Self::Ekf, false) => [[35, 94, 174], [11, 119, 103], [115, 75, 174]],
             (Self::Align, true) => [[239, 161, 110], [220, 189, 99], [233, 137, 176]],
@@ -191,6 +236,42 @@ impl SeriesColor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn luminance(color: Color32) -> f64 {
+        let linear = |v: u8| {
+            let v = f64::from(v) / 255.0;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(color.r()) + 0.7152 * linear(color.g()) + 0.0722 * linear(color.b())
+    }
+
+    #[test]
+    fn geographic_routes_contrast_with_their_casing_on_both_tile_backgrounds() {
+        for dark_tiles in [false, true] {
+            let palette = MapPalette::new(dark_tiles);
+            let casing = if dark_tiles {
+                Color32::from_rgb(13, 18, 25)
+            } else {
+                Color32::WHITE
+            };
+            for source in [
+                SeriesColor::Reference,
+                SeriesColor::Ekf,
+                SeriesColor::Align,
+                SeriesColor::Gnss,
+                SeriesColor::Outage,
+            ] {
+                let a = luminance(palette.source_color(source));
+                let b = luminance(casing);
+                let contrast = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                assert!(contrast >= 3.0, "{source:?}: {contrast:.2}");
+            }
+        }
+    }
 
     #[test]
     fn outage_route_is_distinct_from_gnss_input_and_navigation_route() {
@@ -232,6 +313,15 @@ mod tests {
                 trace_color("EKF mount pitch [deg]", &visuals),
                 trace_color("EKF mount yaw [deg]", &visuals)
             );
+            let reference_axes = [
+                "Reference velN [m/s]",
+                "Reference velE [m/s]",
+                "Reference velD [m/s]",
+            ]
+            .map(|name| trace_color(name, &visuals));
+            assert_ne!(reference_axes[0], reference_axes[1]);
+            assert_ne!(reference_axes[1], reference_axes[2]);
+            assert_ne!(reference_axes[0], reference_axes[2]);
         }
     }
 }

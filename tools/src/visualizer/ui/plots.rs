@@ -16,14 +16,16 @@ use super::uncertainty::UncertaintyBand;
 
 const TIME_SERIES_PLOT_HEIGHT: f32 = 200.0;
 const PLOT_GRID_MIN_SPACING_PX: f32 = 14.0;
-const PLOT_GRID_MAX_SPACING_PX: f32 = 800.0;
+// Grid opacity is independent of tick-label spacing. Keep ordinary 50–100 px
+// guides quiet while preserving readable axis values at the same true scale.
+const PLOT_GRID_MAX_SPACING_PX: f32 = 3200.0;
 const PLOT_X_LABEL_SPACING: egui::emath::Rangef = egui::emath::Rangef {
     min: 64.0,
-    max: 84.0,
+    max: 80.0,
 };
 const PLOT_Y_LABEL_SPACING: egui::emath::Rangef = egui::emath::Rangef {
     min: 24.0,
-    max: 36.0,
+    max: 32.0,
 };
 #[cfg(target_arch = "wasm32")]
 const TIME_SERIES_PLOT_FRAME_PADDING: f32 = 26.0;
@@ -130,14 +132,15 @@ pub(super) fn subdued_plot_grid_marks(input: GridInput) -> Vec<GridMark> {
     }
     let decade = 10.0_f64.powf(input.base_step_size.log10().floor());
     let scaled_step = input.base_step_size / decade;
-    let steps = if scaled_step <= 1.0 {
-        [1.0, 2.0, 5.0]
-    } else if scaled_step <= 2.0 {
-        [2.0, 5.0, 10.0]
-    } else if scaled_step <= 5.0 {
-        [5.0, 10.0, 20.0]
+    // Nested 1–2–5 tiers keep all visible labels on a uniform lattice.
+    // The coarsest tier is always at least 5 × the requested base spacing,
+    // so even a narrow dock has marks beyond the X-label visibility threshold.
+    let steps = if scaled_step < 2.0 {
+        [1.0, 5.0, 10.0]
+    } else if scaled_step < 5.0 {
+        [2.0, 10.0, 50.0]
     } else {
-        [10.0, 20.0, 50.0]
+        [5.0, 10.0, 50.0]
     }
     .map(|step| step * decade);
     if steps.iter().any(|step| !step.is_finite() || *step <= 0.0) {
@@ -946,6 +949,7 @@ where
 
                 let mut plot = Plot::new(title)
                     .height(plot_height)
+                    .show_background(show_title_label)
                     .grid_spacing(subtle_plot_grid_spacing())
                     .x_grid_spacer(subdued_plot_grid_marks)
                     .y_grid_spacer(subdued_plot_grid_marks)
@@ -982,6 +986,7 @@ where
                 if show_legend {
                     let mut legend = Legend::default()
                         .grouping(LegendGrouping::ById)
+                        .background_alpha(0.92)
                         .color_conflict_handling(ColorConflictHandling::PickLast);
                     if !show_title_label {
                         legend = legend.text_style(egui::TextStyle::Small);
@@ -1096,9 +1101,12 @@ where
                                 let mut line =
                                     Line::new(display_filter_trace_name(&t.name), points)
                                         .name(label)
-                                        .color(line_color);
+                                        .color(line_color)
+                                        .width(1.8_f32);
                                 if is_reference_trace_name(&t.name) {
-                                    line = line.style(LineStyle::Dashed { length: 8.0 });
+                                    line = line
+                                        .width(1.6_f32)
+                                        .style(LineStyle::Dashed { length: 8.0 });
                                 }
                                 plot_ui.line(line);
                             }
@@ -1222,6 +1230,10 @@ mod tests {
         assert_eq!(
             visible((45.0, 105.0), 670.0, PLOT_X_LABEL_SPACING.min),
             [50.0, 60.0, 70.0, 80.0, 90.0, 100.0]
+        );
+        assert_eq!(
+            visible((0.0, 200.0), 560.0, PLOT_X_LABEL_SPACING.min),
+            [0.0, 50.0, 100.0, 150.0]
         );
         assert_eq!(
             format_linear_axis_tick(GridMark {

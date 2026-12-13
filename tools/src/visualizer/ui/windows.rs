@@ -7,6 +7,8 @@ use crate::visualizer::pipeline::{FusionTuningConfig, GnssOutageConfig};
 
 use super::App;
 use super::inspector::{render_update_inspector_contents, update_inspector_view_model};
+#[cfg(target_arch = "wasm32")]
+use super::runtime::is_public_mapbox_token;
 use super::state::TuningPanel;
 use super::tuning::{draw_align_tuning, draw_ekf_tuning, draw_road_event_tuning};
 #[cfg(target_arch = "wasm32")]
@@ -156,19 +158,35 @@ impl App {
             .collapsible(false)
             .default_width(360.0)
             .show(ctx, |ui| {
-                ui.label("Optional Mapbox access token");
+                ui.label("Mapbox public access token");
                 ui.label(
-                    egui::RichText::new("OpenStreetMap is the default and requires no token.")
-                        .weak(),
+                    egui::RichText::new(
+                        "A configured token uses Mapbox in the selected theme. Leave blank for OpenStreetMap.",
+                    )
+                    .weak(),
                 );
                 ui.add_space(6.0);
                 let response = ui.add(
                     egui::TextEdit::singleline(&mut self.web_mapbox_token)
                         .desired_width(f32::INFINITY)
                         .password(true)
-                        .hint_text("pk..."),
+                        .hint_text("Public token beginning with pk."),
                 );
                 changed |= response.changed();
+                if !self.web_mapbox_token.trim().is_empty()
+                    && !is_public_mapbox_token(&self.web_mapbox_token)
+                {
+                    ui.colored_label(
+                        self.ui_theme.palette().error,
+                        "Use a public pk. token. The current provider is unchanged.",
+                    );
+                }
+                ui.label(
+                    egui::RichText::new(
+                        "If tiles do not load, check the token's styles:tiles scope and allowed website origin.",
+                    )
+                    .weak(),
+                );
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if ui.button("Clear").clicked() {
@@ -184,10 +202,14 @@ impl App {
             self.web_mapbox_token.clear();
             changed = true;
         }
-        if changed || self.web_mapbox_token != self.web_mapbox_token_applied {
+        if (changed || self.web_mapbox_token != self.web_mapbox_token_applied)
+            && (self.web_mapbox_token.trim().is_empty()
+                || is_public_mapbox_token(&self.web_mapbox_token))
+        {
+            self.web_mapbox_token = self.web_mapbox_token.trim().to_owned();
             web_remember_mapbox_token(&self.web_mapbox_token);
-            self.refresh_map_tiles(ctx);
             self.web_mapbox_token_applied = self.web_mapbox_token.clone();
+            self.refresh_map_tiles(ctx);
         }
         if !open {
             self.show_mapbox_token_window = false;

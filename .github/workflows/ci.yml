@@ -228,6 +228,11 @@ jobs:
           rsync -a target/docs-html/ target/pages-site/docs/
           touch target/pages-site/.nojekyll
 
+      - name: Configure public demo map provider
+        env:
+          MAPBOX_PUBLIC_TOKEN: ${{ secrets.MAPBOX_PUBLIC_TOKEN }}
+        run: node scripts/write_pages_config.mjs --site-dir target/pages-site
+
       - name: Validate Pages static artifact
         run: node scripts/validate_pages_static.mjs --site-dir target/pages-site --require-wasm --require-docs
 

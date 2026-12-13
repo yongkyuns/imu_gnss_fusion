@@ -860,7 +860,10 @@ impl App {
             .show_ekf
             .then(|| map_color_series(&self.data, self.map_color_source))
             .flatten();
+        let attribution = self.map_tiles.attribution();
+        let basemap = BasemapTheme::new(self.ui_theme, &attribution);
         let track = TrackOverlay {
+            palette: basemap.palette(),
             traces: map_traces,
             headings,
             cursor_samples,
@@ -871,7 +874,6 @@ impl App {
             cursor_t_s,
             selected_range: self.workspace.time_range,
         };
-        let attribution = self.map_tiles.attribution();
         let _map_response = ui.add_sized(
             size,
             Map::new(
@@ -879,7 +881,7 @@ impl App {
                 &mut self.map_memory,
                 self.map_center,
             )
-            .with_plugin(BasemapTheme::new(self.ui_theme, &attribution))
+            .with_plugin(basemap)
             .with_plugin(track)
             .double_click_to_zoom(true),
         );

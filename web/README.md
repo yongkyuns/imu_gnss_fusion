@@ -15,7 +15,7 @@ Open `http://localhost:8080`. The browser visualizer can generate built-in synth
 
 The wasm build enables WebGPU with a WebGL2 fallback through `wgpu`, so browsers that do not expose `navigator.gpu` can still run the visualizer when WebGL2 is available.
 
-The Workspace displays the route map together with selected analysis plots. Browser and native maps are rendered by the Rust `walkers` egui widget, so map interaction stays inside the same canvas as the rest of the visualizer. Without a Mapbox token, maps use the standard OpenStreetMap raster tiles and show a visible copyright link. Light theme retains the original tiles; dark theme adds a restrained shade while preserving street-label contrast. With a Mapbox token, maps use Mapbox Light or Mapbox Dark and show both provider and OpenStreetMap attribution.
+The Workspace displays the route map together with selected analysis plots. Browser and native maps are rendered by the Rust `walkers` egui widget, so map interaction stays inside the same canvas as the rest of the visualizer. Fresh sessions use dark theme and 90% application scale. With a configured public Mapbox token, maps use Mapbox Dark (`dark-v11`); explicitly selecting light theme uses Mapbox Light. Both provider and OpenStreetMap attribution remain visible. Without a token, maps use standard OpenStreetMap raster tiles; dark theme adds a restrained shade while preserving street-label contrast.
 
 ```text
 http://localhost:8080/?theme=light&mapbox_token=<token>
@@ -31,6 +31,43 @@ window.IMU_GNSS_FUSION_LOCAL_CONFIG = {
 ```
 
 Native visualizer builds use the same default: set `MAPBOX_ACCESS_TOKEN` for Mapbox tiles, or leave it unset for OpenStreetMap. Native requests use an application-specific user agent and a persistent HTTP cache under the platform cache directory; browser requests use the browser's cache and user agent. Tiles are requested for interactive viewing without region prefetch or offline downloads. Set `IMU_GNSS_FUSION_THEME=light` or `IMU_GNSS_FUSION_THEME=dark` to choose the startup theme.
+
+Browser token precedence is URL override, saved provider choice, then deployment
+or local configuration. Clearing the field stores an explicit OpenStreetMap
+choice that survives reload. Startup and field entry reject secret or malformed
+tokens; an invalid edit leaves the current provider in use. URL overrides apply
+only to the current page load.
+
+### Published demo configuration
+
+Set the repository Actions secret `MAPBOX_PUBLIC_TOKEN` to a dedicated public
+`pk` token. The Pages job runs `scripts/write_pages_config.mjs` after staging the
+site, writing `config.js` only into `target/pages-site/`. The checked-in
+`web/config.js` contains no token. The generator rejects secret or malformed
+tokens before writing and does not print token values. An unset secret keeps
+the OpenStreetMap fallback. Secret storage masks the token in Actions logs; the
+published browser config and tile requests still contain the public token.
+No theme is injected, so the saved theme preference
+is retained and a fresh session starts dark.
+
+Use the public `styles:tiles` scope for the raster endpoint used by `walkers`.
+Restrict the demo token to `https://yongkyuns.github.io` in the
+[Mapbox access-token console](https://console.mapbox.com/account/access-tokens/).
+Use the origin without `/imu_gnss_fusion/`: the browser's cross-origin referrer
+contains the origin, not the path. Keep a referrer policy that sends that origin;
+`no-referrer` and `same-origin` prevent restricted Mapbox requests from working.
+Do not use wildcards or IP addresses in the allowed URLs. Use a separate token
+for localhost or native development; native requests do not provide the demo's
+browser referrer. See Mapbox's [token scopes and URL restrictions](https://docs.mapbox.com/accounts/guides/tokens/)
+and [referrer-policy requirements](https://docs.mapbox.com/mapbox-gl-js/guides/security-and-testing/#referrer-policies).
+
+A browser token is visible in the delivered config and tile requests. Restrict
+its scope and allowed origin; never publish a secret `sk` token. If tiles fail,
+check the browser network panel: `401` indicates an invalid token; `403` may
+indicate a missing scope or disallowed referrer. See the
+[Static Tiles API errors](https://docs.mapbox.com/api/maps/static-tiles/#static-tiles-api-errors).
+The route and analysis remain available while tile requests fail. **Theme → Map
+provider…** exposes the existing masked token field for a local override.
 
 ## Experimental dataset manifest
 
@@ -123,4 +160,4 @@ node scripts/validate_pages_static.mjs \
   --require-docs
 ```
 
-The validator checks that `index.html` uses relative wasm paths, required wasm files exist, `visualizer_bg.wasm` has a wasm header, the Sphinx docs entry point exists, dataset URLs are safe, required static files are fetchable, and the local static server returns Pages-compatible MIME types for HTML, JavaScript, wasm, CSS, and common Sphinx assets. `local-config.js` is intentionally excluded from the Pages artifact; the browser treats it as an optional local-development override.
+The validator checks that `index.html` uses relative wasm paths, required wasm files exist, `visualizer_bg.wasm` has a wasm header, the Sphinx docs entry point exists, dataset URLs are safe, required static files are fetchable, and the local static server returns Pages-compatible MIME types for HTML, JavaScript, wasm, CSS, and common Sphinx assets. `config.js` carries the generated public deployment defaults. `local-config.js` is intentionally excluded from the Pages artifact; the browser treats it as an optional local-development override.

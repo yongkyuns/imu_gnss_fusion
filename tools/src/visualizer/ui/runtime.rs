@@ -26,6 +26,25 @@ use super::web::{
 };
 use super::{App, ReplayState};
 
+pub(super) const DEFAULT_UI_SCALE: f32 = 0.9;
+
+#[cfg(any(target_arch = "wasm32", test))]
+pub(super) fn is_public_mapbox_token(value: &str) -> bool {
+    let mut parts = value.trim().split('.');
+    let is_part = |part: Option<&str>| {
+        part.is_some_and(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        })
+    };
+    parts.next() == Some("pk")
+        && is_part(parts.next())
+        && is_part(parts.next())
+        && parts.next().is_none()
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn initial_ui_theme() -> UiTheme {
     std::env::var("IMU_GNSS_FUSION_THEME")
@@ -56,13 +75,19 @@ pub(super) fn create_app(
     has_itow: bool,
     replay: Option<ReplayState>,
 ) -> App {
-    super::super::theme::apply(&cc.egui_ctx, current_ui_density(), initial_ui_theme());
+    egui_extras::install_image_loaders(&cc.egui_ctx);
+    let ui_theme = initial_ui_theme();
+    // Initialize before the first pass: set_zoom_factor would rescale the still
+    // empty previous viewport and make the initial route fit use the wrong size.
+    // Later zoom changes and theme switches retain the user's chosen scale.
+    cc.egui_ctx
+        .options_mut(|options| options.zoom_factor = DEFAULT_UI_SCALE);
+    super::super::theme::apply(&cc.egui_ctx, current_ui_density(), ui_theme);
     let map_center = map_center_from_traces(&data.ekf_map);
     #[cfg(not(target_arch = "wasm32"))]
     let mapbox_access_token = std::env::var(MAPBOX_ACCESS_TOKEN_ENV).unwrap_or_default();
     #[cfg(target_arch = "wasm32")]
     let mapbox_access_token = web_initial_mapbox_token();
-    let ui_theme = initial_ui_theme();
     let data_origin = if replay
         .as_ref()
         .and_then(|replay| replay.synthetic.as_ref())
@@ -279,7 +304,7 @@ impl App {
 
     pub(super) fn refresh_map_tiles(&mut self, ctx: &egui::Context) {
         #[cfg(target_arch = "wasm32")]
-        let token = self.web_mapbox_token.clone();
+        let token = self.web_mapbox_token_applied.clone();
         #[cfg(not(target_arch = "wasm32"))]
         let token = std::env::var(MAPBOX_ACCESS_TOKEN_ENV).unwrap_or_default();
         self.map_tiles = map_tiles_from_token(&token, self.ui_theme, ctx.clone());
@@ -375,5 +400,26 @@ impl eframe::App for App {
         }
 
         self.draw_current_page(ctx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_public_mapbox_token;
+
+    #[test]
+    fn browser_mapbox_tokens_reject_secret_and_malformed_values() {
+        assert!(is_public_mapbox_token(" pk.test_payload.test_signature "));
+        for invalid in [
+            "",
+            "sk.test_payload.test_signature",
+            "tk.test_payload.test_signature",
+            "pk.incomplete",
+            "pk..signature",
+            "pk.payload.signature.extra",
+            "pk.payload.signature\nextra",
+        ] {
+            assert!(!is_public_mapbox_token(invalid));
+        }
     }
 }

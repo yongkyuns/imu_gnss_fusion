@@ -86,6 +86,12 @@ async function validateFiles(siteDir, requireWasm, requireDocs, docsSourceDir) {
   if (!index.includes("./pkg/visualizer.js")) {
     throw new Error("web/index.html does not load ./pkg/visualizer.js relatively");
   }
+  if (!index.includes('./config.js')) {
+    throw new Error("web/index.html does not load ./config.js relatively");
+  }
+  if (!(await readFile(path.join(siteDir, "config.js"), "utf8")).trim()) {
+    throw new Error("config.js is empty");
+  }
   if (/file:\/\/|\/Users\/|C:\\\\/.test(index)) {
     throw new Error("web/index.html contains a local filesystem reference");
   }
@@ -388,6 +394,7 @@ async function validateHttp(siteDir, requireWasm, requireDocs) {
   const server = await startStaticServer(siteDir);
   try {
     await expectOk(`http://127.0.0.1:${server.port}/index.html`, "text/html");
+    await expectOk(`http://127.0.0.1:${server.port}/config.js`, "text/javascript");
     if (requireWasm) {
       await expectOk(`http://127.0.0.1:${server.port}/pkg/visualizer.js`, "text/javascript");
       await expectOk(`http://127.0.0.1:${server.port}/pkg/visualizer_bg.wasm`, "application/wasm");
