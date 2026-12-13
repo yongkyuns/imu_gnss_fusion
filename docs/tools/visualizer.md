@@ -178,7 +178,15 @@ Light theme with the same workspace, plot catalog, and analysis controls.
 
 Real-data runs use a geographic map when latitude/longitude are available.
 Synthetic runs use a plot-style local trajectory view.
-CARTO tiles are used by default; Mapbox is optional when a token is supplied.
+OpenStreetMap raster tiles are used by default and require no token. Dark mode
+applies a restrained shade to these tiles while retaining their street labels.
+Mapbox uses its light or dark style when an optional access token is supplied.
+Provider attribution remains visible at the bottom of the geographic map.
+
+Native tile requests identify the visualizer and use a persistent HTTP cache in
+the platform cache directory. Browser requests use the browser's HTTP cache and
+user agent. The OpenStreetMap service is used for interactive viewing; the
+visualizer does not prefetch regions or offer offline tile downloads.
 
 The map can show navigation, GNSS, synthetic truth, and reference paths depending on
 the dataset. The map color selector can color the navigation path by speed,

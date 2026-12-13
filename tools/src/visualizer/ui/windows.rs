@@ -150,7 +150,7 @@ impl App {
         let mut open = true;
         let mut changed = false;
         let mut clear = false;
-        egui::Window::new("Mapbox Token")
+        egui::Window::new("Map provider")
             .open(&mut open)
             .resizable(false)
             .collapsible(false)
@@ -158,7 +158,7 @@ impl App {
             .show(ctx, |ui| {
                 ui.label("Optional Mapbox access token");
                 ui.label(
-                    egui::RichText::new("Leave blank to use the OpenStreetMap/CARTO fallback.")
+                    egui::RichText::new("OpenStreetMap is the default and requires no token.")
                         .weak(),
                 );
                 ui.add_space(6.0);

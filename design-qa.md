@@ -141,3 +141,15 @@ Independent review identified three additional behavior regressions:
 The release revision addresses these with shared pinned-cursor precedence,
 original-cadence gap preservation before output thinning, and a cached CSV content
 identity in the applied-input snapshot. Each has focused regression coverage.
+
+A subsequent browser check of the previously deployed application also exposed
+an external provider failure: CARTO raster tiles displayed **API key required**.
+[CARTO's current documentation](https://carto.com/basemaps/apikey/) confirms that
+keyless requests no longer provide a usable basemap. The release revision uses
+the built-in OpenStreetMap source by default, with visible provider attribution,
+identifiable native requests, persistent HTTP caching, and a restrained dark-mode
+shade before route overlays. Optional Mapbox styling remains available. The
+[OpenStreetMap tile policy](https://operations.osmfoundation.org/policies/tiles/)
+was checked for the default provider configuration. This provider correction is
+covered by configuration and painted-attribution checks; the published build
+still requires the live map verification listed above.

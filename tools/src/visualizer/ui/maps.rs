@@ -2,8 +2,8 @@
 
 use eframe::egui;
 use egui_plot::{GridInput, GridMark, Line, Plot, PlotPoints, VLine, uniform_grid_spacer};
-use walkers::sources::{Attribution, Mapbox, MapboxStyle, TileSource};
-use walkers::{HttpTiles, MapMemory, Plugin, TileId, lon_lat};
+use walkers::sources::{Attribution, Mapbox, MapboxStyle, OpenStreetMap, TileSource};
+use walkers::{HttpOptions, HttpTiles, MapMemory, Plugin, lon_lat};
 
 use crate::visualizer::math::{ecef_to_ned, heading_endpoint, lla_to_ecef};
 use crate::visualizer::model::{
@@ -175,47 +175,44 @@ fn map_color_range(points: &[[f64; 2]], source: MapColorSource) -> Option<(f64, 
     }
 }
 
-#[derive(Clone, Copy)]
-enum CartoRasterStyle {
-    Positron,
-    DarkMatter,
-}
-
-struct CartoRasterTiles {
-    style: CartoRasterStyle,
-}
-
-impl CartoRasterTiles {
-    fn for_theme(theme: UiTheme) -> Self {
-        let style = match theme {
-            UiTheme::Light => CartoRasterStyle::Positron,
-            UiTheme::Dark => CartoRasterStyle::DarkMatter,
-        };
-        Self { style }
-    }
-}
-
-impl TileSource for CartoRasterTiles {
-    fn tile_url(&self, tile_id: TileId) -> String {
-        let style = match self.style {
-            CartoRasterStyle::Positron => "light_all",
-            CartoRasterStyle::DarkMatter => "dark_all",
-        };
-        let subdomain =
-            ["a", "b", "c", "d"][((tile_id.x + tile_id.y + tile_id.zoom as u32) % 4) as usize];
-        format!(
-            "https://{subdomain}.basemaps.cartocdn.com/{style}/{}/{}/{}.png",
-            tile_id.zoom, tile_id.x, tile_id.y
-        )
+#[cfg(not(target_arch = "wasm32"))]
+fn native_tile_cache_dir() -> std::path::PathBuf {
+    fn absolute_env(name: &str) -> Option<std::path::PathBuf> {
+        std::env::var_os(name)
+            .map(std::path::PathBuf::from)
+            .filter(|path| path.is_absolute())
     }
 
-    fn attribution(&self) -> Attribution {
-        Attribution {
-            text: "(C) OpenStreetMap contributors, (C) CARTO",
-            url: "https://carto.com/attributions",
-            logo_light: None,
-            logo_dark: None,
+    let root = if cfg!(target_os = "windows") {
+        absolute_env("LOCALAPPDATA")
+    } else if cfg!(target_os = "macos") {
+        absolute_env("HOME").map(|home| home.join("Library/Caches"))
+    } else {
+        absolute_env("XDG_CACHE_HOME")
+            .or_else(|| absolute_env("HOME").map(|home| home.join(".cache")))
+    };
+    root.unwrap_or_else(std::env::temp_dir)
+        .join("imu-gnss-fusion")
+        .join("map-tiles")
+}
+
+fn map_http_options() -> HttpOptions {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        HttpOptions {
+            cache: Some(native_tile_cache_dir()),
+            user_agent: Some(walkers::HeaderValue::from_static(concat!(
+                "imu-gnss-fusion/",
+                env!("CARGO_PKG_VERSION"),
+                " (+https://github.com/yongkyuns/imu_gnss_fusion)"
+            ))),
+            ..HttpOptions::default()
         }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        // Browser HTTP caching and its own User-Agent remain in control.
+        HttpOptions::default()
     }
 }
 
@@ -224,22 +221,95 @@ pub(super) fn map_tiles_from_token(
     theme: UiTheme,
     egui_ctx: egui::Context,
 ) -> HttpTiles {
+    let token = token.trim();
+    let options = map_http_options();
     if token.is_empty() {
-        HttpTiles::new(CartoRasterTiles::for_theme(theme), egui_ctx)
+        HttpTiles::with_options(OpenStreetMap, options, egui_ctx)
     } else {
         let style = match theme {
             UiTheme::Light => MapboxStyle::Light,
             UiTheme::Dark => MapboxStyle::Dark,
         };
-        HttpTiles::new(
+        HttpTiles::with_options(
             Mapbox {
                 style,
                 high_resolution: true,
                 access_token: token.to_string(),
             },
+            options,
             egui_ctx,
         )
     }
+}
+
+/// A restrained shade reduces bright raster glare without obscuring street labels.
+/// It is painted before trajectories; provider-styled Mapbox tiles stay unchanged.
+pub(super) struct BasemapTheme {
+    shade: egui::Color32,
+}
+
+impl BasemapTheme {
+    pub(super) fn new(theme: UiTheme, attribution: &Attribution) -> Self {
+        let shade = if theme == UiTheme::Dark && attribution.url == OpenStreetMap.attribution().url
+        {
+            egui::Color32::from_rgba_unmultiplied(19, 23, 29, 44)
+        } else {
+            egui::Color32::TRANSPARENT
+        };
+        Self { shade }
+    }
+}
+
+impl Plugin for BasemapTheme {
+    fn run(
+        self: Box<Self>,
+        ui: &mut egui::Ui,
+        response: &egui::Response,
+        _projector: &walkers::Projector,
+        _map_memory: &MapMemory,
+    ) {
+        if self.shade != egui::Color32::TRANSPARENT {
+            ui.painter()
+                .with_clip_rect(response.rect)
+                .rect_filled(response.rect, 0.0, self.shade);
+        }
+    }
+}
+
+pub(super) fn draw_map_attribution(
+    ui: &mut egui::Ui,
+    map_rect: egui::Rect,
+    attribution: &Attribution,
+) {
+    let rect = egui::Rect::from_min_max(
+        map_rect.left_bottom() + egui::vec2(8.0, -28.0),
+        map_rect.right_bottom() + egui::vec2(-8.0, -6.0),
+    );
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        |ui| {
+            egui::Frame::new()
+                .fill(tooltip_fill(ui.visuals()))
+                .corner_radius(4.0)
+                .inner_margin(egui::Margin::symmetric(6, 3))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let osm = OpenStreetMap.attribution();
+                    if attribution.url != osm.url {
+                        ui.add(egui::Hyperlink::from_label_and_url(
+                            egui::RichText::new("© Mapbox").size(10.5),
+                            attribution.url,
+                        ));
+                    }
+                    ui.add(egui::Hyperlink::from_label_and_url(
+                        egui::RichText::new("© OpenStreetMap contributors").size(10.5),
+                        osm.url,
+                    ));
+                });
+        },
+    );
 }
 
 /// Fit the visible route in Web Mercator coordinates, with room for map controls.
@@ -1983,6 +2053,111 @@ fn lonlat_trace_to_local_en(trace: &Trace, reference_lonlat: [f64; 2]) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_tiles_use_official_openstreetmap_without_a_token() {
+        use walkers::Tiles;
+
+        let source = OpenStreetMap;
+        assert_eq!(
+            source.tile_url(walkers::TileId {
+                x: 2,
+                y: 1,
+                zoom: 3
+            }),
+            "https://tile.openstreetmap.org/3/2/1.png"
+        );
+        for theme in [UiTheme::Light, UiTheme::Dark] {
+            let tiles = map_tiles_from_token(" \t", theme, egui::Context::default());
+            assert_eq!(tiles.attribution().url, source.attribution().url);
+            assert_eq!(tiles.attribution().text, "OpenStreetMap contributors");
+            assert_eq!(tiles.tile_size(), 256);
+
+            let configured =
+                map_tiles_from_token("test-only-mapbox-token", theme, egui::Context::default());
+            assert_eq!(
+                configured.attribution().url,
+                Mapbox::default().attribution().url
+            );
+            assert_eq!(configured.tile_size(), 512);
+            assert_eq!(
+                BasemapTheme::new(theme, &configured.attribution()).shade,
+                egui::Color32::TRANSPARENT,
+                "provider-styled tiles must not receive another dark overlay"
+            );
+        }
+        assert_eq!(
+            BasemapTheme::new(UiTheme::Light, &source.attribution()).shade,
+            egui::Color32::TRANSPARENT
+        );
+        assert_ne!(
+            BasemapTheme::new(UiTheme::Dark, &source.attribution()).shade,
+            egui::Color32::TRANSPARENT
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn native_tile_requests_identify_the_app_and_keep_an_http_cache() {
+        let options = map_http_options();
+        let cache = options
+            .cache
+            .expect("native tiles need persistent HTTP caching");
+        assert!(cache.is_absolute());
+        assert!(cache.ends_with(std::path::Path::new("imu-gnss-fusion/map-tiles")));
+        let user_agent = options
+            .user_agent
+            .expect("native requests identify the app");
+        let user_agent = user_agent.to_str().unwrap();
+        assert!(user_agent.starts_with(concat!("imu-gnss-fusion/", env!("CARGO_PKG_VERSION"))));
+        assert!(user_agent.contains("https://github.com/yongkyuns/imu_gnss_fusion"));
+    }
+
+    #[test]
+    fn geographic_map_paints_provider_attribution_in_both_themes() {
+        for theme in [UiTheme::Light, UiTheme::Dark] {
+            for source in [OpenStreetMap.attribution(), Mapbox::default().attribution()] {
+                let context = egui::Context::default();
+                crate::visualizer::theme::apply(
+                    &context,
+                    crate::visualizer::theme::UiDensity::Comfortable,
+                    theme,
+                );
+                let map_rect =
+                    egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(420.0, 300.0));
+                let output = context.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(640.0, 480.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            draw_map_attribution(ui, map_rect, &source);
+                        });
+                    },
+                );
+                let labels: Vec<_> = output
+                    .shapes
+                    .iter()
+                    .filter_map(|clipped| match &clipped.shape {
+                        egui::Shape::Text(text) => {
+                            assert!(map_rect.contains_rect(text.visual_bounding_rect()));
+                            Some(text.galley.text())
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert!(labels.contains(&"© OpenStreetMap contributors"));
+                assert_eq!(
+                    labels.contains(&"© Mapbox"),
+                    source.url == Mapbox::default().attribution().url
+                );
+            }
+        }
+    }
 
     #[test]
     fn route_fit_handles_small_routes_and_antimeridian() {

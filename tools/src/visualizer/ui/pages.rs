@@ -2,13 +2,13 @@
 
 use eframe::egui;
 use egui_plot::{Legend, Line, Plot, PlotPoint, PlotPoints, Points};
-use walkers::Map;
+use walkers::{Map, Tiles};
 
 use crate::visualizer::model::{HeadingSample, MapCursorSample, Page, Trace};
 
 use super::maps::{
-    MapColorSource, TrackOverlay, decimate_trajectory_points, map_color_series,
-    synthetic_cursor_markers, synthetic_trajectory_traces,
+    BasemapTheme, MapColorSource, TrackOverlay, decimate_trajectory_points, draw_map_attribution,
+    map_color_series, synthetic_cursor_markers, synthetic_trajectory_traces,
 };
 use super::orthogonal::OrthogonalViewKind;
 use super::plots::{
@@ -871,6 +871,7 @@ impl App {
             cursor_t_s,
             selected_range: self.workspace.time_range,
         };
+        let attribution = self.map_tiles.attribution();
         let _map_response = ui.add_sized(
             size,
             Map::new(
@@ -878,10 +879,12 @@ impl App {
                 &mut self.map_memory,
                 self.map_center,
             )
+            .with_plugin(BasemapTheme::new(self.ui_theme, &attribution))
             .with_plugin(track)
             .double_click_to_zoom(true),
         );
         self.draw_map_color_source_control(ui, _map_response.rect);
+        draw_map_attribution(ui, _map_response.rect, &attribution);
     }
 
     fn draw_map_color_source_control(&mut self, ui: &mut egui::Ui, map_rect: egui::Rect) {
