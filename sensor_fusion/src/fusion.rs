@@ -221,8 +221,17 @@ impl SensorFusion {
     }
 
     pub fn process_imu(&mut self, sample: ImuSample) -> Update {
+        let previous_epoch = self.latest_imu.map(|previous| previous.t_s);
+        let previous_qualification = self.turn_qualification;
         let validity = self.profile_constraints(sample);
-        self.process_imu_with_constraints(sample, validity)
+        let update = self.process_imu_with_constraints(sample, validity);
+        // Admission can reject a retryable packet before consuming its epoch.
+        // A consumed input still contributes to qualification if a later core
+        // operation fails; only unconsumed inputs restore the previous window.
+        if self.latest_imu.map(|latest| latest.t_s) == previous_epoch {
+            self.turn_qualification = previous_qualification;
+        }
+        update
     }
 
     /// Per-aperture applicability may come from vehicle/suspension/slip status.
@@ -1340,6 +1349,69 @@ fn to_ecef(g: GnssSample) -> Result<GnssObservation, RuntimeError> {
         velocity_projection,
         covariance: MeasurementCovariance::from_factor(factor).map_err(numeric)?,
     })
+}
+
+#[cfg(test)]
+mod turn_qualification_tests {
+    use super::*;
+
+    #[test]
+    fn full_buffer_retry_counts_turn_aperture_once() {
+        let mut config = Config::default();
+        config.timing.buffer_latency_s = 1.;
+        config.constraints.rear_axle = false;
+        let state = NominalState {
+            x_e: Position::new([6_378_137., 0., 0.]),
+            v_e: Vector3::new([0.; 3]),
+            q_es: Rotation::identity(),
+            b_f: Vector3::new([0.; 3]),
+            b_omega: Vector3::new([0.; 3]),
+            q_cs: Rotation::identity(),
+            delay_s: 0.,
+            height_m: 0.,
+            rear_distance_m: 0.,
+        };
+        let mut fusion =
+            SensorFusion::from_prior(config, state, Udu::from_diagonal([0.01; 21]).unwrap(), 0.)
+                .unwrap();
+        let sample = |step: usize| ImuSample {
+            t_s: step as f64 * 0.01,
+            gyro_radps: [0., 0., 0.1],
+            accel_mps2: [9.80665, 0., 0.],
+        };
+        for step in 0..=IMU_CAPACITY {
+            assert_eq!(fusion.process_imu(sample(step)).error, None);
+        }
+        assert_eq!(fusion.imu_len, IMU_CAPACITY);
+        let before = fusion.turn_qualification;
+        let epoch = fusion.latest_imu.unwrap().t_s;
+        let next = sample(IMU_CAPACITY + 1);
+        for _ in 0..2 {
+            assert_eq!(
+                fusion.process_imu(next).error,
+                Some(RuntimeError::BufferFull)
+            );
+            assert_eq!(fusion.latest_imu.unwrap().t_s, epoch);
+            assert_eq!(fusion.turn_qualification.integral, before.integral);
+            assert_eq!(fusion.turn_qualification.duration_s, before.duration_s);
+            assert_eq!(fusion.turn_qualification.qualified, before.qualified);
+        }
+
+        // Release one queued aperture, then retry the same physical sample.
+        fusion.drain(0.01).unwrap();
+        assert_eq!(fusion.imu_len, IMU_CAPACITY - 1);
+        assert_eq!(fusion.process_imu(next).error, None);
+        assert_eq!(fusion.latest_imu.unwrap().t_s, next.t_s);
+        let duration = (next.t_s - epoch) as f32;
+        assert_eq!(
+            fusion.turn_qualification.duration_s,
+            before.duration_s + duration
+        );
+        assert_eq!(
+            fusion.turn_qualification.integral,
+            core::array::from_fn(|axis| before.integral[axis] + next.gyro_radps[axis] * duration)
+        );
+    }
 }
 
 #[cfg(test)]
