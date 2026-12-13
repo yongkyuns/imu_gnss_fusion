@@ -44,17 +44,17 @@ impl App {
                             TuningPanel::Ekf => {
                                 self.tuning_misalignment = VisualizerMountMode::Auto;
                                 self.tuning_gnss_outages = GnssOutageConfig::default();
-                                self.tuning_cfg.r_body_vel = defaults.r_body_vel;
-                                self.tuning_cfg.r_body_vel_z = defaults.r_body_vel_z;
+                                self.tuning_cfg.r_car_vel = defaults.r_car_vel;
+                                self.tuning_cfg.r_car_vel_z = defaults.r_car_vel_z;
                                 self.tuning_cfg.attitude_roll_init_sigma_deg =
                                     defaults.attitude_roll_init_sigma_deg;
                                 self.tuning_cfg.attitude_pitch_init_sigma_deg =
                                     defaults.attitude_pitch_init_sigma_deg;
                                 self.tuning_cfg.yaw_init_sigma_deg = defaults.yaw_init_sigma_deg;
-                                self.tuning_cfg.gyro_bias_init_sigma_dps =
-                                    defaults.gyro_bias_init_sigma_dps;
-                                self.tuning_cfg.accel_bias_init_sigma_mps2 =
-                                    defaults.accel_bias_init_sigma_mps2;
+                                self.tuning_cfg.gyro_correction_init_sigma_dps =
+                                    defaults.gyro_correction_init_sigma_dps;
+                                self.tuning_cfg.accel_correction_init_sigma_mps2 =
+                                    defaults.accel_correction_init_sigma_mps2;
                                 self.tuning_cfg.mount_roll_pitch_init_sigma_deg =
                                     defaults.mount_roll_pitch_init_sigma_deg;
                                 self.tuning_cfg.mount_roll_init_sigma_deg =
@@ -67,20 +67,14 @@ impl App {
                                     defaults.use_align_mount_covariance_on_seed;
                                 self.tuning_cfg.r_vehicle_speed = defaults.r_vehicle_speed;
                                 self.tuning_cfg.mount_align_rw_var = defaults.mount_align_rw_var;
-                                self.tuning_cfg.align_handoff_delay_s =
-                                    defaults.align_handoff_delay_s;
                                 self.tuning_cfg.r_zero_vel = defaults.r_zero_vel;
-                                self.tuning_cfg.vehicle_meas_lpf_cutoff_hz =
-                                    defaults.vehicle_meas_lpf_cutoff_hz;
-                                self.tuning_cfg.predict_imu_lpf_cutoff_hz =
-                                    defaults.predict_imu_lpf_cutoff_hz;
-                                self.tuning_cfg.predict_imu_decimation =
-                                    defaults.predict_imu_decimation;
                                 self.tuning_cfg.yaw_init_speed_mps = defaults.yaw_init_speed_mps;
                                 self.tuning_cfg.noise.ekf = defaults.noise.ekf;
                             }
                             TuningPanel::Align => {
                                 self.tuning_cfg.align = defaults.align;
+                                self.tuning_cfg.align_handoff_delay_s =
+                                    defaults.align_handoff_delay_s;
                             }
                             TuningPanel::RoadEvents => {
                                 self.tuning_cfg.harsh_behavior_preset =

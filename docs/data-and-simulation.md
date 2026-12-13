@@ -27,7 +27,7 @@ t_s,gx_radps,gy_radps,gz_radps,ax_mps2,ay_mps2,az_mps2
 t_s,lat_deg,lon_deg,height_m,vn_mps,ve_mps,vd_mps,pos_std_n_m,pos_std_e_m,pos_std_d_m,vel_std_n_mps,vel_std_e_mps,vel_std_d_mps,heading_rad
 ```
 
-IMU gyro and acceleration columns are raw body-frame samples. GNSS velocity and standard-deviation columns are local NED. `heading_rad` may be `NaN` when heading is unavailable.
+IMU gyro and acceleration columns are raw sensor-frame samples. GNSS velocity and standard-deviation columns are local NED. `heading_rad` may be `NaN` when heading is unavailable.
 
 Optional reference files can provide attitude, position, motion, and mount streams for plots and evaluation. Reference data is not a normal runtime input unless a tool explicitly runs manual mount mode from reference mount.
 

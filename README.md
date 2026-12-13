@@ -23,6 +23,21 @@ events. The example above loads a hosted iOS drive, runs the replay, shows speed
 attitude, bias, position, and map traces, then opens the Events tab and zooms and
 pans the timeline around detected road-event activity.
 
+## Navigation Conventions
+
+The current runtime uses Open Aided Navigation's sensor frame `s`,
+forward-right-down car frame `c`, scalar-first Hamilton quaternions, and
+left rotation errors. It stores local-NED sensor attitude `q_ns` and
+sensor-to-car mounting `q_cs`; car attitude is derived as
+`q_nc = q_ns * inverse(q_cs)`. Sensor correction offsets are added to IMU
+measurements. The error ordering is position, velocity, sensor attitude,
+specific-force correction, gyro correction, and mounting.
+
+See [frames and conventions](docs/algorithms/frames.md) for the exact contract.
+The implemented filter has 18 error coordinates. The separately documented
+[target design](docs/architecture.md#target-navigation-filter-formulation)
+specifies a future 21-coordinate ECEF filter with timing and installation states.
+
 ## Quick Start
 
 ```bash

@@ -161,7 +161,7 @@ fn draw_angle_axis_view(
     painter.rect_stroke(
         rect,
         egui::CornerRadius::same(5),
-        egui::Stroke::new(1.0, orthogonal_panel_stroke(&visuals)),
+        egui::Stroke::new(1.0_f32, orthogonal_panel_stroke(&visuals)),
         egui::StrokeKind::Inside,
     );
     painter.text(
@@ -237,7 +237,7 @@ fn draw_zero_angle_axis(
                 let x1 = (x + dash).min(center.x + half);
                 painter.line_segment(
                     [egui::pos2(x, center.y), egui::pos2(x1, center.y)],
-                    egui::Stroke::new(1.0, color),
+                    egui::Stroke::new(1.0_f32, color),
                 );
                 x += dash + gap;
             }
@@ -248,7 +248,7 @@ fn draw_zero_angle_axis(
                 let y1 = (y + dash).min(center.y + half);
                 painter.line_segment(
                     [egui::pos2(center.x, y), egui::pos2(center.x, y1)],
-                    egui::Stroke::new(1.0, color),
+                    egui::Stroke::new(1.0_f32, color),
                 );
                 y += dash + gap;
             }
@@ -290,7 +290,7 @@ fn draw_rotated_outline(
         .map(|p| rotate_point(center, p, angle))
         .collect();
     points.push(points[0]);
-    painter.add(egui::Shape::line(points, egui::Stroke::new(1.8, color)));
+    painter.add(egui::Shape::line(points, egui::Stroke::new(1.8_f32, color)));
 
     let nose = match axis {
         AttitudeAxis::Roll => [egui::vec2(0.0, -0.5 * h), egui::vec2(0.0, -0.82 * h)],
@@ -301,7 +301,7 @@ fn draw_rotated_outline(
             rotate_point(center, nose[0], angle),
             rotate_point(center, nose[1], angle),
         ],
-        egui::Stroke::new(1.8, color),
+        egui::Stroke::new(1.8_f32, color),
     );
     if show_wheels {
         draw_vehicle_wheels(painter, center, w, h, angle, color, axis);
@@ -354,7 +354,7 @@ fn draw_vehicle_wheels(
     for wheel in wheel_points {
         let pos = rotate_point(center, *wheel, angle);
         painter.circle_filled(pos, wheel_radius, egui::Color32::from_black_alpha(180));
-        painter.circle_stroke(pos, wheel_radius, egui::Stroke::new(1.0, color));
+        painter.circle_stroke(pos, wheel_radius, egui::Stroke::new(1.0_f32, color));
     }
 }
 
@@ -400,7 +400,7 @@ fn draw_rect_vehicle_wheels(
         painter.add(egui::Shape::convex_polygon(
             points,
             egui::Color32::from_black_alpha(185),
-            egui::Stroke::new(1.0, color),
+            egui::Stroke::new(1.0_f32, color),
         ));
     }
 }

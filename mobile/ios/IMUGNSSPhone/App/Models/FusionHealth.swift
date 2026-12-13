@@ -80,10 +80,10 @@ struct FusionHealth: Equatable, Sendable {
     var tailSamples: UInt32
     var mountTailDriftDeg: Double
     var mountTailStdDeg: Double
-    var gyroBiasTailDriftRadps: Double
-    var gyroBiasTailStdRadps: Double
-    var accelBiasTailDriftMps2: Double
-    var accelBiasTailStdMps2: Double
+    var gyroCorrectionTailDriftRadps: Double
+    var gyroCorrectionTailStdRadps: Double
+    var accelCorrectionTailDriftMps2: Double
+    var accelCorrectionTailStdMps2: Double
     var mountSigmaMaxDeg: Double
     var attitudeSigmaMaxDeg: Double
 
@@ -104,10 +104,10 @@ struct FusionHealth: Equatable, Sendable {
         tailSamples: UInt32 = 0,
         mountTailDriftDeg: Double = 0.0,
         mountTailStdDeg: Double = 0.0,
-        gyroBiasTailDriftRadps: Double = 0.0,
-        gyroBiasTailStdRadps: Double = 0.0,
-        accelBiasTailDriftMps2: Double = 0.0,
-        accelBiasTailStdMps2: Double = 0.0,
+        gyroCorrectionTailDriftRadps: Double = 0.0,
+        gyroCorrectionTailStdRadps: Double = 0.0,
+        accelCorrectionTailDriftMps2: Double = 0.0,
+        accelCorrectionTailStdMps2: Double = 0.0,
         mountSigmaMaxDeg: Double = 0.0,
         attitudeSigmaMaxDeg: Double = 0.0
     ) {
@@ -127,10 +127,10 @@ struct FusionHealth: Equatable, Sendable {
         self.tailSamples = tailSamples
         self.mountTailDriftDeg = mountTailDriftDeg
         self.mountTailStdDeg = mountTailStdDeg
-        self.gyroBiasTailDriftRadps = gyroBiasTailDriftRadps
-        self.gyroBiasTailStdRadps = gyroBiasTailStdRadps
-        self.accelBiasTailDriftMps2 = accelBiasTailDriftMps2
-        self.accelBiasTailStdMps2 = accelBiasTailStdMps2
+        self.gyroCorrectionTailDriftRadps = gyroCorrectionTailDriftRadps
+        self.gyroCorrectionTailStdRadps = gyroCorrectionTailStdRadps
+        self.accelCorrectionTailDriftMps2 = accelCorrectionTailDriftMps2
+        self.accelCorrectionTailStdMps2 = accelCorrectionTailStdMps2
         self.mountSigmaMaxDeg = mountSigmaMaxDeg
         self.attitudeSigmaMaxDeg = attitudeSigmaMaxDeg
     }
@@ -189,10 +189,10 @@ struct FusionHealth: Equatable, Sendable {
             tailSamples: raw.tail_samples,
             mountTailDriftDeg: Double(raw.mount_tail_drift_deg),
             mountTailStdDeg: Double(raw.mount_tail_std_deg),
-            gyroBiasTailDriftRadps: Double(raw.gyro_bias_tail_drift_radps),
-            gyroBiasTailStdRadps: Double(raw.gyro_bias_tail_std_radps),
-            accelBiasTailDriftMps2: Double(raw.accel_bias_tail_drift_mps2),
-            accelBiasTailStdMps2: Double(raw.accel_bias_tail_std_mps2),
+            gyroCorrectionTailDriftRadps: Double(raw.gyro_correction_tail_drift_radps),
+            gyroCorrectionTailStdRadps: Double(raw.gyro_correction_tail_std_radps),
+            accelCorrectionTailDriftMps2: Double(raw.accel_correction_tail_drift_mps2),
+            accelCorrectionTailStdMps2: Double(raw.accel_correction_tail_std_mps2),
             mountSigmaMaxDeg: Double(raw.mount_sigma_max_deg),
             attitudeSigmaMaxDeg: Double(raw.attitude_sigma_max_deg)
         )
@@ -226,10 +226,10 @@ struct FusionHealth: Equatable, Sendable {
             tailSamples: tailSamples,
             mountTailDriftDeg: mountTailDriftDeg,
             mountTailStdDeg: mountTailStdDeg,
-            gyroBiasTailDriftRadps: gyroBiasTailDriftRadps,
-            gyroBiasTailStdRadps: gyroBiasTailStdRadps,
-            accelBiasTailDriftMps2: accelBiasTailDriftMps2,
-            accelBiasTailStdMps2: accelBiasTailStdMps2,
+            gyroCorrectionTailDriftRadps: gyroCorrectionTailDriftRadps,
+            gyroCorrectionTailStdRadps: gyroCorrectionTailStdRadps,
+            accelCorrectionTailDriftMps2: accelCorrectionTailDriftMps2,
+            accelCorrectionTailStdMps2: accelCorrectionTailStdMps2,
             mountSigmaMaxDeg: mountSigmaMaxDeg,
             attitudeSigmaMaxDeg: attitudeSigmaMaxDeg
         )

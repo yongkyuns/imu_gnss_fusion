@@ -2,43 +2,99 @@
 
 use super::generated::ERROR_STATES;
 use crate::ProcessNoise;
+use crate::math::{quat_conj_f32, quat_multiply_f32, quat_to_dcm_f32, transpose3_f32};
 
 pub const UPDATE_DIAG_TYPES: usize = 10;
 
+/// Start of the local-NED position-error block.
+pub const IDX_POS_N: usize = 0;
+/// Start of the local-NED velocity-error block.
+pub const IDX_VEL_N: usize = 3;
+/// Start of the left sensor-attitude error, resolved in local NED.
+pub const IDX_PSI_N: usize = 6;
+/// Start of the added specific-force correction error, resolved in sensor axes.
+pub const IDX_B_F: usize = 9;
+/// Start of the added angular-rate correction error, resolved in sensor axes.
+pub const IDX_B_W: usize = 12;
+/// Start of the left mounting error, resolved in car axes.
+pub const IDX_PSI_C: usize = 15;
+
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NominalState {
-    /// NED/navigation-frame attitude with respect to the vehicle frame.
-    ///
-    /// Scalar-first `q_nv`, with `R(q_nv) = C_nv` and `x_n = C_nv x_v`.
-    pub q0: f32,
-    pub q1: f32,
-    pub q2: f32,
-    pub q3: f32,
-    /// Local-NED velocity `[north, east, down]`, meters per second.
-    pub vn: f32,
-    pub ve: f32,
-    pub vd: f32,
-    /// Local-NED position `[north, east, down]`, meters from the current anchor.
+    /// Local-NED position in meters from the current anchor.
     pub pn: f32,
     pub pe: f32,
     pub pd: f32,
-    /// Gyro additive correction in the raw IMU body frame, radians per second.
-    pub bgx: f32,
-    pub bgy: f32,
-    pub bgz: f32,
-    /// Accelerometer additive correction in the raw IMU body frame, meters per second squared.
-    pub bax: f32,
-    pub bay: f32,
-    pub baz: f32,
-    /// Physical vehicle-to-body mount quaternion `q_bv`.
-    ///
-    /// `R(q_bv) = C_bv`, `x_b = C_bv x_v`; propagation uses
-    /// `C_vb = C_bv^T` to rotate raw IMU increments into the vehicle frame.
-    pub q_bv0: f32,
-    pub q_bv1: f32,
-    pub q_bv2: f32,
-    pub q_bv3: f32,
+    /// Local-NED velocity in meters per second.
+    pub vn: f32,
+    pub ve: f32,
+    pub vd: f32,
+    /// Scalar-first sensor-to-navigation attitude: `R(q_ns) = C_ns`.
+    pub q_ns0: f32,
+    pub q_ns1: f32,
+    pub q_ns2: f32,
+    pub q_ns3: f32,
+    /// Specific-force correction ADDED to the measured sensor channels, m/s².
+    pub b_fx: f32,
+    pub b_fy: f32,
+    pub b_fz: f32,
+    /// Angular-rate correction ADDED to the measured sensor channels, rad/s.
+    pub b_wx: f32,
+    pub b_wy: f32,
+    pub b_wz: f32,
+    /// Scalar-first sensor-to-car mount: `R(q_cs) = C_cs`, `x_c = C_cs x_s`.
+    pub q_cs0: f32,
+    pub q_cs1: f32,
+    pub q_cs2: f32,
+    pub q_cs3: f32,
+}
+
+impl Default for NominalState {
+    fn default() -> Self {
+        Self {
+            pn: 0.0,
+            pe: 0.0,
+            pd: 0.0,
+            vn: 0.0,
+            ve: 0.0,
+            vd: 0.0,
+            q_ns0: 1.0,
+            q_ns1: 0.0,
+            q_ns2: 0.0,
+            q_ns3: 0.0,
+            b_fx: 0.0,
+            b_fy: 0.0,
+            b_fz: 0.0,
+            b_wx: 0.0,
+            b_wy: 0.0,
+            b_wz: 0.0,
+            q_cs0: 1.0,
+            q_cs1: 0.0,
+            q_cs2: 0.0,
+            q_cs3: 0.0,
+        }
+    }
+}
+
+impl NominalState {
+    /// Returns the scalar-first sensor-to-navigation quaternion `q_ns`.
+    pub fn sensor_attitude_quaternion(&self) -> [f32; 4] {
+        [self.q_ns0, self.q_ns1, self.q_ns2, self.q_ns3]
+    }
+
+    /// Returns the scalar-first sensor-to-car quaternion `q_cs`.
+    pub fn mount_quaternion(&self) -> [f32; 4] {
+        [self.q_cs0, self.q_cs1, self.q_cs2, self.q_cs3]
+    }
+
+    /// Returns car-to-navigation attitude `q_nc = q_ns * conjugate(q_cs)`.
+    pub fn car_attitude_quaternion(&self) -> [f32; 4] {
+        quat_multiply_f32(
+            self.sensor_attitude_quaternion(),
+            quat_conj_f32(self.mount_quaternion()),
+        )
+    }
 }
 
 #[repr(C)]
@@ -46,12 +102,12 @@ pub struct NominalState {
 pub struct UpdateDiag {
     pub total_updates: u32,
     pub type_counts: [u32; UPDATE_DIAG_TYPES],
-    pub sum_dx_att_roll: [f32; UPDATE_DIAG_TYPES],
-    pub sum_abs_dx_att_roll: [f32; UPDATE_DIAG_TYPES],
-    pub sum_dx_yaw: [f32; UPDATE_DIAG_TYPES],
-    pub sum_abs_dx_yaw: [f32; UPDATE_DIAG_TYPES],
-    pub sum_dx_pitch: [f32; UPDATE_DIAG_TYPES],
-    pub sum_abs_dx_pitch: [f32; UPDATE_DIAG_TYPES],
+    pub sum_dx_psi_nx: [f32; UPDATE_DIAG_TYPES],
+    pub sum_abs_dx_psi_nx: [f32; UPDATE_DIAG_TYPES],
+    pub sum_dx_psi_nz: [f32; UPDATE_DIAG_TYPES],
+    pub sum_abs_dx_psi_nz: [f32; UPDATE_DIAG_TYPES],
+    pub sum_dx_psi_ny: [f32; UPDATE_DIAG_TYPES],
+    pub sum_abs_dx_psi_ny: [f32; UPDATE_DIAG_TYPES],
     pub sum_dx_vel_n: [f32; UPDATE_DIAG_TYPES],
     pub sum_dx_vel_e: [f32; UPDATE_DIAG_TYPES],
     pub sum_dx_vel_d: [f32; UPDATE_DIAG_TYPES],
@@ -59,36 +115,36 @@ pub struct UpdateDiag {
     pub sum_abs_dx_vel_e: [f32; UPDATE_DIAG_TYPES],
     pub sum_abs_dx_vel_d: [f32; UPDATE_DIAG_TYPES],
     pub sum_abs_dx_vel_h: [f32; UPDATE_DIAG_TYPES],
-    pub sum_dx_gyro_bias_z: [f32; UPDATE_DIAG_TYPES],
-    pub sum_abs_dx_gyro_bias_z: [f32; UPDATE_DIAG_TYPES],
-    pub sum_dx_gyro_bias: [[f32; 3]; UPDATE_DIAG_TYPES],
-    pub sum_abs_dx_gyro_bias: [[f32; 3]; UPDATE_DIAG_TYPES],
-    pub sum_dx_accel_bias: [[f32; 3]; UPDATE_DIAG_TYPES],
-    pub sum_abs_dx_accel_bias: [[f32; 3]; UPDATE_DIAG_TYPES],
+    pub sum_dx_b_wz: [f32; UPDATE_DIAG_TYPES],
+    pub sum_abs_dx_b_wz: [f32; UPDATE_DIAG_TYPES],
+    pub sum_dx_b_w: [[f32; 3]; UPDATE_DIAG_TYPES],
+    pub sum_abs_dx_b_w: [[f32; 3]; UPDATE_DIAG_TYPES],
+    pub sum_dx_b_f: [[f32; 3]; UPDATE_DIAG_TYPES],
+    pub sum_abs_dx_b_f: [[f32; 3]; UPDATE_DIAG_TYPES],
     pub sum_abs_dx_mount_norm: [f32; UPDATE_DIAG_TYPES],
-    pub sum_dx_mount_roll: [f32; UPDATE_DIAG_TYPES],
-    pub sum_dx_mount_pitch: [f32; UPDATE_DIAG_TYPES],
-    pub sum_dx_mount_yaw: [f32; UPDATE_DIAG_TYPES],
-    pub sum_abs_dx_mount_roll: [f32; UPDATE_DIAG_TYPES],
-    pub sum_abs_dx_mount_pitch: [f32; UPDATE_DIAG_TYPES],
-    pub sum_abs_dx_mount_yaw: [f32; UPDATE_DIAG_TYPES],
+    pub sum_dx_psi_cx: [f32; UPDATE_DIAG_TYPES],
+    pub sum_dx_psi_cy: [f32; UPDATE_DIAG_TYPES],
+    pub sum_dx_psi_cz: [f32; UPDATE_DIAG_TYPES],
+    pub sum_abs_dx_psi_cx: [f32; UPDATE_DIAG_TYPES],
+    pub sum_abs_dx_psi_cy: [f32; UPDATE_DIAG_TYPES],
+    pub sum_abs_dx_psi_cz: [f32; UPDATE_DIAG_TYPES],
     pub sum_innovation: [f32; UPDATE_DIAG_TYPES],
     pub sum_abs_innovation: [f32; UPDATE_DIAG_TYPES],
     pub sum_nis: [f32; UPDATE_DIAG_TYPES],
     pub max_nis: [f32; UPDATE_DIAG_TYPES],
-    pub sum_abs_h_yaw: [f32; UPDATE_DIAG_TYPES],
-    pub sum_abs_h_gyro_bias_z: [f32; UPDATE_DIAG_TYPES],
+    pub sum_abs_h_psi_nz: [f32; UPDATE_DIAG_TYPES],
+    pub sum_abs_h_b_wz: [f32; UPDATE_DIAG_TYPES],
     pub sum_h_mount_norm: [f32; UPDATE_DIAG_TYPES],
-    pub sum_abs_k_yaw: [f32; UPDATE_DIAG_TYPES],
+    pub sum_abs_k_psi_nz: [f32; UPDATE_DIAG_TYPES],
     pub sum_k_mount_norm: [f32; UPDATE_DIAG_TYPES],
-    pub sum_abs_corr_yaw_mount_yaw: [f32; UPDATE_DIAG_TYPES],
-    pub last_dx_mount_roll: f32,
-    pub last_dx_mount_pitch: f32,
-    pub last_dx_mount_yaw: f32,
-    pub last_dx_mount_roll_by_type: [f32; UPDATE_DIAG_TYPES],
-    pub last_dx_mount_pitch_by_type: [f32; UPDATE_DIAG_TYPES],
-    pub last_dx_mount_yaw_by_type: [f32; UPDATE_DIAG_TYPES],
-    pub last_k_mount_yaw: f32,
+    pub sum_abs_corr_psi_nz_psi_cz: [f32; UPDATE_DIAG_TYPES],
+    pub last_dx_psi_cx: f32,
+    pub last_dx_psi_cy: f32,
+    pub last_dx_psi_cz: f32,
+    pub last_dx_psi_cx_by_type: [f32; UPDATE_DIAG_TYPES],
+    pub last_dx_psi_cy_by_type: [f32; UPDATE_DIAG_TYPES],
+    pub last_dx_psi_cz_by_type: [f32; UPDATE_DIAG_TYPES],
+    pub last_k_psi_cz: f32,
     pub last_innovation: f32,
     pub last_innovation_by_type: [f32; UPDATE_DIAG_TYPES],
     pub last_innovation_var: f32,
@@ -96,7 +152,7 @@ pub struct UpdateDiag {
     pub last_nis_by_type: [f32; UPDATE_DIAG_TYPES],
     pub last_h_mount_norm: f32,
     pub last_h_mount_norm_by_type: [f32; UPDATE_DIAG_TYPES],
-    pub last_corr_yaw_mount_yaw: f32,
+    pub last_corr_psi_nz_psi_cz: f32,
     pub last_type: u32,
 }
 
@@ -118,11 +174,33 @@ pub struct State {
     pub last_innovation_vars: [f32; 8],
 }
 
+impl State {
+    /// Returns car-axis attitude covariance, including sensor/mount cross terms.
+    /// The derived error is `psi_car_c = C_cn psi_n - psi_c`.
+    pub fn car_attitude_covariance(&self) -> [[f32; 3]; 3] {
+        let c_cn = transpose3_f32(quat_to_dcm_f32(self.nominal.car_attitude_quaternion()));
+        let mut result = [[0.0; 3]; 3];
+        for (i, row) in result.iter_mut().enumerate() {
+            for (j, value) in row.iter_mut().enumerate() {
+                *value = self.p[IDX_PSI_C + i][IDX_PSI_C + j];
+                for a in 0..3 {
+                    *value -= c_cn[i][a] * self.p[IDX_PSI_N + a][IDX_PSI_C + j];
+                    *value -= self.p[IDX_PSI_C + i][IDX_PSI_N + a] * c_cn[j][a];
+                    for b in 0..3 {
+                        *value += c_cn[i][a] * self.p[IDX_PSI_N + a][IDX_PSI_N + b] * c_cn[j][b];
+                    }
+                }
+            }
+        }
+        result
+    }
+}
+
 impl Default for State {
     fn default() -> Self {
         Self {
             nominal: NominalState {
-                q_bv0: 1.0,
+                q_cs0: 1.0,
                 ..NominalState::default()
             },
             p: [[0.0; ERROR_STATES]; ERROR_STATES],
@@ -144,11 +222,11 @@ impl Default for State {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ImuDelta {
-    /// Body-frame delta angle `[x, y, z]`, radians.
+    /// Sensor-frame delta angle `[x, y, z]`, radians.
     pub dax: f32,
     pub day: f32,
     pub daz: f32,
-    /// Body-frame delta velocity `[x, y, z]`, meters per second.
+    /// Sensor-frame delta velocity `[x, y, z]`, meters per second.
     pub dvx: f32,
     pub dvy: f32,
     pub dvz: f32,

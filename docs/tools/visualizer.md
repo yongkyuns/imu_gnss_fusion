@@ -14,7 +14,7 @@ sensor data.
 :alt: Web visualizer overview with plots and map.
 :class: framed
 
-Overview page for a replay with speed, mount, attitude, bias, and map panels.
+Overview page for a replay with speed, mount, attitude, correction offsets, and map panels.
 ```
 
 ```{figure} ../_static/gifs/web-visualizer-workflow.gif
@@ -48,7 +48,7 @@ Synthetic runs are for filter reasoning. They are useful when checking:
 Experimental runs are for actual performance. They are useful when checking:
 
 - whether the filter remains stable on real IMU/GNSS timing, noise, and outages;
-- whether mount, bias, position, velocity, and attitude estimates are consistent
+- whether mount, correction offsets, position, velocity, and attitude estimates are consistent
   across trips;
 - whether road-event detectors match observed bumps, roughness, hills, reverse,
   harsh acceleration/braking, and cornering;
@@ -127,10 +127,10 @@ pressing `Run` to create a new replay result.
 
 | Page | Use |
 | --- | --- |
-| `Overview` | First-pass check for speed, mount, attitude, bias, and map consistency. |
+| `Overview` | First-pass check for speed, mount, attitude, correction offsets, and map consistency. |
 | `Motion` | Inspect velocity, acceleration, attitude error, and route motion. |
 | `Mount` | Inspect mount roll/pitch/yaw estimates, reference comparison, and mount uncertainty. |
-| `Calibration` | Inspect gyro bias, accelerometer bias, mount states, and covariance-like traces. |
+| `Calibration` | Inspect gyro correction, specific-force correction, mount states, and covariance-like traces. |
 | `Sensors` | Check raw/calibrated IMU, GNSS measurements, timing, and source quality. |
 | `Events` | Inspect road-event detector signals, trip summary, event markers, and trigger traces. |
 | `Diagnostics` | Inspect align internals, EKF correction traces, and update-inspector context. |

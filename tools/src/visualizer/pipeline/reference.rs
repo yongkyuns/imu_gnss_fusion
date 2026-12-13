@@ -5,21 +5,55 @@ use crate::eval::gnss_ins::{quat_conj, quat_from_rpy_alg_deg, quat_mul};
 use crate::visualizer::model::VisualizerMountMode;
 use crate::visualizer::pipeline::generic::GenericReplayInput;
 
-/// Converts a vehicle-to-body mount quaternion into reference mount RPY angles in degrees.
-pub fn q_bv_to_reference_mount_rpy(q_bv: [f64; 4]) -> (f64, f64, f64) {
+/// Exports sensor-to-car FRD mounting into the historical reference CSV's FLU axes.
+pub fn q_cs_to_legacy_reference_mount_rpy(q_cs: [f64; 4]) -> (f64, f64, f64) {
     let q_x_180 = [0.0, 1.0, 0.0, 0.0];
-    let q_flu = quat_mul(q_x_180, quat_conj(q_bv));
+    let q_flu = quat_mul(q_x_180, q_cs);
     quat_rpy_alg_deg(q_flu)
 }
 
-/// Converts reference mount RPY angles in degrees into a vehicle-to-body mount quaternion.
-pub fn reference_mount_rpy_to_q_bv(rpy_deg: [f64; 3]) -> [f64; 4] {
+/// Imports the historical sensor-to-car FLU reference CSV into OAN FRD `q_cs`.
+/// This adapter is only for recorded reference data, not live/manual mount angles.
+pub fn legacy_reference_mount_rpy_to_q_cs(rpy_deg: [f64; 3]) -> [f64; 4] {
     let q_x_180 = [0.0, 1.0, 0.0, 0.0];
     let q_flu = quat_from_rpy_alg_deg(rpy_deg[0], rpy_deg[1], rpy_deg[2]);
-    quat_mul(quat_conj(q_flu), q_x_180)
+    quat_mul(quat_conj(q_x_180), q_flu)
 }
 
-pub(super) fn reference_mount_seed_q_bv(
+/// Converts live sensor-to-car FRD mount RPY angles into scalar-first `q_cs`.
+pub fn mount_rpy_to_q_cs(rpy_deg: [f64; 3]) -> [f64; 4] {
+    quat_from_rpy_alg_deg(rpy_deg[0], rpy_deg[1], rpy_deg[2])
+}
+
+/// Converts a live sensor-to-car FRD mount into roll, pitch, and yaw in degrees.
+pub fn q_cs_to_mount_rpy(q_cs: [f64; 4]) -> (f64, f64, f64) {
+    quat_rpy_alg_deg(q_cs)
+}
+
+pub(super) fn mount_series_from_legacy_samples(
+    samples: &[GenericReferenceRpySample],
+) -> Option<[Vec<[f64; 2]>; 3]> {
+    let converted = samples
+        .iter()
+        .map(|sample| {
+            let (roll_deg, pitch_deg, yaw_deg) =
+                q_cs_to_mount_rpy(legacy_reference_mount_rpy_to_q_cs([
+                    sample.roll_deg,
+                    sample.pitch_deg,
+                    sample.yaw_deg,
+                ]));
+            GenericReferenceRpySample {
+                t_s: sample.t_s,
+                roll_deg,
+                pitch_deg,
+                yaw_deg,
+            }
+        })
+        .collect::<Vec<_>>();
+    rpy_series_from_samples(&converted)
+}
+
+pub(super) fn reference_mount_seed_q_cs(
     replay: &GenericReplayInput,
     mount_mode: VisualizerMountMode,
 ) -> Option<[f32; 4]> {
@@ -27,7 +61,7 @@ pub(super) fn reference_mount_seed_q_bv(
         return None;
     }
     final_reference_mount_rpy(replay.reference_mount.as_slice()).map(|sample| {
-        let q = reference_mount_rpy_to_q_bv(sample);
+        let q = legacy_reference_mount_rpy_to_q_cs(sample);
         [q[0] as f32, q[1] as f32, q[2] as f32, q[3] as f32]
     })
 }

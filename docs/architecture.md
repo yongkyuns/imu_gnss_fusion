@@ -48,7 +48,7 @@ source-specific data into typed fusion samples:
 
 | Component | Input contract | Host-wrapper responsibility |
 | --- | --- | --- |
-| `sensor_fusion` | `ImuSample`, `GnssSample`, optional `VehicleSpeed` | preserve sample order, units, accuracy fields, raw body-frame IMU data, and GNSS position/velocity semantics. |
+| `sensor_fusion` | `ImuSample`, `GnssSample`, optional `VehicleSpeed` | preserve sample order, units, accuracy fields, raw sensor-frame IMU data, and GNSS position/velocity semantics. |
 | Optional `road_events` branch | speed, vehicle pitch, vehicle-frame acceleration, height, and detector-specific motion samples | construct vehicle-motion samples from fusion records and platform measurements, then feed the streaming detectors. |
 
 `sensor_fusion` returns typed records rather than UI-specific data. The host
@@ -89,6 +89,47 @@ The facade owns:
 - reanchoring,
 - vehicle-speed updates,
 - public accessors and diagnostics.
+
+### Alignment Boundary
+
+The facade forms an IMU mean for each GNSS interval and passes that mean,
+the two GNSS velocities, their reported uncertainties, and the interval
+duration to the standalone aligner. The aligner owns the observation models,
+covariance, and coarse-readiness decision.
+
+Automatic alignment has three observation responsibilities:
+
+1. The first contiguous one-second mean of raw specific force seeds a
+   vehicle-down hypothesis once, with a broad tilt prior.
+2. Planar turn-gyro NHC is the only later tilt observation.
+3. IMU/GNSS horizontal acceleration supplies a scalar yaw observation.
+
+There is no continuous gravity-vector filter in coarse alignment.
+Yaw confidence follows propagated sensor and tilt uncertainty.
+The three-state covariance retains tilt/yaw correlations, while constrained
+measurement gains keep acceleration updates in yaw and gyro updates in tilt.
+The turn constraint concerns angular rate; runtime EKF NHC concerns velocity.
+Align and the EKF use the same left car-frame mounting errors, so the
+coarse covariance transfers directly. Sensor attitude initializes as
+$q_{ns}=q_{nc}*q_{cs}$ with the resulting attitude/mount cross-covariance.
+
+Initialization uses elapsed time and trapezoidal integration rather than a
+sample-count or stationarity gate. Invalid or discontinuous input restarts
+the one-second interval. Runtime zero-velocity detection has its own policy
+and does not qualify the alignment seed.
+
+`Align` owns its private state and derives readiness from current covariance
+and observation history. Its read-only accessors expose the coarse estimate
+and diagnostics. `SensorFusion::mount_q_cs()` and `Update::mount_q_cs` report
+the active mount: the available initialization estimate before EKF startup,
+then the EKF's evolving mount. This keeps coarse diagnostics distinct from
+runtime navigation state.
+
+Host adapters preserve raw input samples. Replay and visualizer tuning
+expose estimator configuration; they do not introduce a second IMU
+filtering or decimation path.
+
+### Runtime Continuity
 
 The facade also owns runtime continuity policy. Keeping the same `SensorFusion`
 object preserves navigation state, covariance, mount, biases, and diagnostics
@@ -238,13 +279,19 @@ runtime sections below remain descriptive until the replacement is implemented.
 
 ## Frames
 
-- `b`: raw IMU body/sensor frame.
-- `v`: physical vehicle frame, forward-right-down.
-- `n`: local NED frame.
-- `e`: ECEF frame for WGS84 conversion and global position calculations.
+- `i`: quasi-inertial frame.
+- `e`: ECEF, used by WGS84 conversion and global position calculations.
+- `n`: the current local NED navigation frame.
+- `s`: IMU sensor axes.
+- `c`: forward-right-down car axes.
 
-Raw IMU samples are not pre-rotated by callers. The runtime rotates body-frame
-increments through the physical mount internally.
+The public mount is sensor-to-car $q_{cs}$. Raw IMU samples remain in sensor
+axes and propagate stored sensor attitude $q_{ns}$ directly. Car attitude is
+derived as $q_{nc}=q_{ns}*q_{cs}^{-1}$.
+
+The frame symbols, quaternion direction and composition, added sensor
+correction offsets, and destination-frame left rotation errors follow
+Open Aided Navigation throughout the runtime. See [](algorithms/frames.md).
 
 ## Replay Data Flow
 
@@ -315,7 +362,7 @@ Common diagnostic tools:
 | Tool | Purpose |
 | --- | --- |
 | `visualizer` | Interactive replay inspection. |
-| `diag_mount_observability` | Synthetic roll/pitch mount observability diagnostic. |
+| `diag_mount_observability` | Synthetic EKF mounting-seed sensitivity experiment. |
 | `synthetic_bad_basin_sweep` | Synthetic early-convergence stress sweep. |
 | `export_synthetic_replay_generic` | Synthetic replay export to the generic CSV schema. |
 

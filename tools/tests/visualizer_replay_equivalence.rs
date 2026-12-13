@@ -4,14 +4,14 @@ use anyhow::{Context, Result, bail};
 use fusion_tools::datasets::generic_replay::{
     GenericGnssSample, GenericImuSample, GenericReferenceRpySample,
 };
-use fusion_tools::eval::gnss_ins::quat_rotate;
+use fusion_tools::eval::gnss_ins::{quat_conj, quat_rotate};
 use fusion_tools::synthetic::gnss_ins_path::{
     GpsNoiseModel, MeasurementNoiseConfig, MotionProfile, PathGenConfig, generate_with_noise,
 };
 use fusion_tools::visualizer::math::quat_rpy_deg;
 use fusion_tools::visualizer::model::{HeadingSample, PlotData, Trace, VisualizerMountMode};
 use fusion_tools::visualizer::pipeline::generic::{
-    GenericReplayInput, reference_mount_rpy_to_q_bv,
+    GenericReplayInput, mount_rpy_to_q_cs, q_cs_to_legacy_reference_mount_rpy,
 };
 use fusion_tools::visualizer::pipeline::synthetic::{
     SyntheticNoiseMode, SyntheticVisualizerConfig, build_synthetic_plot_data,
@@ -111,7 +111,7 @@ fn generated_generic_replay() -> Result<GenericReplayInput> {
         noise,
         7,
     )?;
-    let q_truth_mount = reference_mount_rpy_to_q_bv(MOUNT_RPY_DEG);
+    let q_truth_mount = mount_rpy_to_q_cs(MOUNT_RPY_DEG);
     let gps_noise = noise.gps.unwrap_or(GpsNoiseModel {
         pos_std_m: [0.5, 0.5, 0.5],
         vel_std_mps: [0.2, 0.2, 0.2],
@@ -121,8 +121,8 @@ fn generated_generic_replay() -> Result<GenericReplayInput> {
         .iter()
         .map(|sample| GenericImuSample {
             t_s: sample.t_s + 1.0 / IMU_HZ,
-            gyro_radps: quat_rotate(q_truth_mount, sample.gyro_vehicle_radps),
-            accel_mps2: quat_rotate(q_truth_mount, sample.accel_vehicle_mps2),
+            gyro_radps: quat_rotate(quat_conj(q_truth_mount), sample.gyro_car_radps),
+            accel_mps2: quat_rotate(quat_conj(q_truth_mount), sample.accel_car_mps2),
         })
         .collect::<Vec<_>>();
     let gnss = measured
@@ -145,10 +145,10 @@ fn generated_generic_replay() -> Result<GenericReplayInput> {
         .iter()
         .map(|truth| {
             let (roll_deg, pitch_deg, yaw_deg) = quat_rpy_deg(
-                truth.q_bn[0] as f32,
-                truth.q_bn[1] as f32,
-                truth.q_bn[2] as f32,
-                truth.q_bn[3] as f32,
+                truth.q_nc[0] as f32,
+                truth.q_nc[1] as f32,
+                truth.q_nc[2] as f32,
+                truth.q_nc[3] as f32,
             );
             GenericReferenceRpySample {
                 t_s: truth.t_s,
@@ -164,18 +164,19 @@ fn generated_generic_replay() -> Result<GenericReplayInput> {
         .last()
         .map(|sample| sample.t_s)
         .context("generated truth should not be empty")?;
+    let (mount_roll, mount_pitch, mount_yaw) = q_cs_to_legacy_reference_mount_rpy(q_truth_mount);
     let reference_mount = vec![
         GenericReferenceRpySample {
             t_s: 0.0,
-            roll_deg: MOUNT_RPY_DEG[0],
-            pitch_deg: MOUNT_RPY_DEG[1],
-            yaw_deg: MOUNT_RPY_DEG[2],
+            roll_deg: mount_roll,
+            pitch_deg: mount_pitch,
+            yaw_deg: mount_yaw,
         },
         GenericReferenceRpySample {
             t_s: end_t_s,
-            roll_deg: MOUNT_RPY_DEG[0],
-            pitch_deg: MOUNT_RPY_DEG[1],
-            yaw_deg: MOUNT_RPY_DEG[2],
+            roll_deg: mount_roll,
+            pitch_deg: mount_pitch,
+            yaw_deg: mount_yaw,
         },
     ];
 
@@ -282,17 +283,25 @@ fn assert_plot_data_close(
             &left.ekf_meas_accel,
             &right.ekf_meas_accel,
         ),
-        ("ekf_bias_gyro", &left.ekf_bias_gyro, &right.ekf_bias_gyro),
         (
-            "ekf_bias_accel",
-            &left.ekf_bias_accel,
-            &right.ekf_bias_accel,
+            "ekf_correction_gyro",
+            &left.ekf_correction_gyro,
+            &right.ekf_correction_gyro,
         ),
-        ("ekf_cov_bias", &left.ekf_cov_bias, &right.ekf_cov_bias),
         (
-            "ekf_cov_nonbias",
-            &left.ekf_cov_nonbias,
-            &right.ekf_cov_nonbias,
+            "ekf_correction_accel",
+            &left.ekf_correction_accel,
+            &right.ekf_correction_accel,
+        ),
+        (
+            "ekf_cov_correction",
+            &left.ekf_cov_correction,
+            &right.ekf_cov_correction,
+        ),
+        (
+            "ekf_cov_navigation",
+            &left.ekf_cov_navigation,
+            &right.ekf_cov_navigation,
         ),
         (
             "ekf_mount_sigma",
@@ -402,7 +411,7 @@ fn assert_shared_auxiliary_groups_close(
             &left.align_res_vel,
             &right.align_res_vel,
             &[
-                "Window speed quality proxy [m/s]",
+                "Window mean speed [m/s]",
                 "Mean gyro norm [rad/s]",
                 "Mean accel norm [m/s^2]",
                 "Horizontal yaw innovation [deg]",
@@ -415,8 +424,8 @@ fn assert_shared_auxiliary_groups_close(
             &left.align_flags,
             &right.align_flags,
             &[
-                "straight window accepted",
-                "turn window accepted",
+                "horizontal yaw observation accepted",
+                "turn gyro NHC observation accepted",
                 "coarse alignment ready",
             ],
         ),
@@ -425,9 +434,8 @@ fn assert_shared_auxiliary_groups_close(
             &left.align_roll_contrib,
             &right.align_roll_contrib,
             &[
-                "gravity roll update [deg]",
-                "horizontal accel roll update [deg]",
-                "turn gyro roll update [deg]",
+                "horizontal accel car psi_c X correction [deg]",
+                "turn gyro NHC car psi_c X correction [deg]",
             ],
         ),
         (
@@ -435,28 +443,24 @@ fn assert_shared_auxiliary_groups_close(
             &left.align_pitch_contrib,
             &right.align_pitch_contrib,
             &[
-                "gravity pitch update [deg]",
-                "horizontal accel pitch update [deg]",
-                "turn gyro pitch update [deg]",
+                "horizontal accel car psi_c Y correction [deg]",
+                "turn gyro NHC car psi_c Y correction [deg]",
             ],
         ),
         (
             "align_yaw_contrib",
             &left.align_yaw_contrib,
             &right.align_yaw_contrib,
-            &[
-                "gravity yaw update [deg]",
-                "horizontal accel yaw update [deg]",
-            ],
+            &["horizontal accel car psi_c Z correction [deg]"],
         ),
         (
             "align_cov",
             &left.align_cov,
             &right.align_cov,
             &[
-                "Align roll sigma [deg]",
-                "Align pitch sigma [deg]",
-                "Align yaw sigma [deg]",
+                "Align psi_c X sigma [deg]",
+                "Align psi_c Y sigma [deg]",
+                "Align psi_c Z sigma [deg]",
             ],
         ),
     ];
@@ -478,9 +482,9 @@ fn assert_shared_auxiliary_groups_close(
         &left.ekf_mount_dx,
         &right.ekf_mount_dx,
         &[
-            "EKF mount roll correction [deg/update]",
-            "EKF mount pitch correction [deg/update]",
-            "EKF mount yaw correction [deg/update]",
+            "EKF mount psi_c X correction [deg/update]",
+            "EKF mount psi_c Y correction [deg/update]",
+            "EKF mount psi_c Z correction [deg/update]",
         ],
     )?;
     assert_named_traces_close(
@@ -490,12 +494,12 @@ fn assert_shared_auxiliary_groups_close(
         &left.ekf_nhc_mount_dx,
         &right.ekf_nhc_mount_dx,
         &[
-            "EKF NHC Y mount roll correction [deg/update]",
-            "EKF NHC Y mount pitch correction [deg/update]",
-            "EKF NHC Y mount yaw correction [deg/update]",
-            "EKF NHC Z mount roll correction [deg/update]",
-            "EKF NHC Z mount pitch correction [deg/update]",
-            "EKF NHC Z mount yaw correction [deg/update]",
+            "EKF NHC Y mount psi_c X correction [deg/update]",
+            "EKF NHC Y mount psi_c Y correction [deg/update]",
+            "EKF NHC Y mount psi_c Z correction [deg/update]",
+            "EKF NHC Z mount psi_c X correction [deg/update]",
+            "EKF NHC Z mount psi_c Y correction [deg/update]",
+            "EKF NHC Z mount psi_c Z correction [deg/update]",
         ],
     )?;
     assert_named_traces_close(

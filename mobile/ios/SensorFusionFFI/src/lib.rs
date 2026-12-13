@@ -45,8 +45,11 @@ pub struct SensorFusionFfiUpdate {
     pub mount_ready_changed: bool,
     pub navigation_usable: bool,
     pub navigation_started: bool,
-    pub mount_q_bv_valid: bool,
-    pub mount_q_bv: [f32; 4],
+    pub mount_q_cs_valid: bool,
+    /// Active sensor-to-car mount `[w, x, y, z]`: the coarse estimate before
+    /// navigation, then the current EKF estimate. A manual seed is available
+    /// before navigation starts. `mount_ready` is the separate readiness gate.
+    pub mount_q_cs: [f32; 4],
     pub gnss_event_mask: u32,
 }
 
@@ -58,8 +61,8 @@ impl Default for SensorFusionFfiUpdate {
             mount_ready_changed: false,
             navigation_usable: false,
             navigation_started: false,
-            mount_q_bv_valid: false,
-            mount_q_bv: [1.0, 0.0, 0.0, 0.0],
+            mount_q_cs_valid: false,
+            mount_q_cs: [1.0, 0.0, 0.0, 0.0],
             gnss_event_mask: 0,
         }
     }
@@ -73,8 +76,8 @@ impl From<Update> for SensorFusionFfiUpdate {
             mount_ready_changed: update.mount_ready_changed,
             navigation_usable: update.navigation_usable,
             navigation_started: update.navigation_started,
-            mount_q_bv_valid: update.mount_q_bv.is_some(),
-            mount_q_bv: update.mount_q_bv.unwrap_or([1.0, 0.0, 0.0, 0.0]),
+            mount_q_cs_valid: update.mount_q_cs.is_some(),
+            mount_q_cs: update.mount_q_cs.unwrap_or([1.0, 0.0, 0.0, 0.0]),
             gnss_event_mask: update.gnss_event_mask,
         }
     }
@@ -83,14 +86,14 @@ impl From<Update> for SensorFusionFfiUpdate {
 impl SensorFusionFfiUpdate {
     fn from_fusion_state(fusion: &SensorFusion) -> Self {
         let health = fusion.health();
-        let mount_q_bv = fusion.mount_q_bv();
+        let mount_q_cs = fusion.mount_q_cs();
 
         Self {
             state: fusion_state_code(health.state),
             mount_ready: fusion.mount_ready(),
             navigation_usable: health.navigation_usable,
-            mount_q_bv_valid: mount_q_bv.is_some(),
-            mount_q_bv: mount_q_bv.unwrap_or([1.0, 0.0, 0.0, 0.0]),
+            mount_q_cs_valid: mount_q_cs.is_some(),
+            mount_q_cs: mount_q_cs.unwrap_or([1.0, 0.0, 0.0, 0.0]),
             ..Self::default()
         }
     }
@@ -112,10 +115,10 @@ pub struct SensorFusionFfiHealth {
     pub tail_samples: u32,
     pub mount_tail_drift_deg: f32,
     pub mount_tail_std_deg: f32,
-    pub gyro_bias_tail_drift_radps: f32,
-    pub gyro_bias_tail_std_radps: f32,
-    pub accel_bias_tail_drift_mps2: f32,
-    pub accel_bias_tail_std_mps2: f32,
+    pub gyro_correction_tail_drift_radps: f32,
+    pub gyro_correction_tail_std_radps: f32,
+    pub accel_correction_tail_drift_mps2: f32,
+    pub accel_correction_tail_std_mps2: f32,
     pub mount_sigma_max_deg: f32,
     pub attitude_sigma_max_deg: f32,
     pub recent_gnss_issue_count: u32,
@@ -137,10 +140,10 @@ impl From<FusionHealth> for SensorFusionFfiHealth {
             tail_samples: health.metrics.tail_samples,
             mount_tail_drift_deg: health.metrics.mount_tail_drift_deg,
             mount_tail_std_deg: health.metrics.mount_tail_std_deg,
-            gyro_bias_tail_drift_radps: health.metrics.gyro_bias_tail_drift_radps,
-            gyro_bias_tail_std_radps: health.metrics.gyro_bias_tail_std_radps,
-            accel_bias_tail_drift_mps2: health.metrics.accel_bias_tail_drift_mps2,
-            accel_bias_tail_std_mps2: health.metrics.accel_bias_tail_std_mps2,
+            gyro_correction_tail_drift_radps: health.metrics.gyro_correction_tail_drift_radps,
+            gyro_correction_tail_std_radps: health.metrics.gyro_correction_tail_std_radps,
+            accel_correction_tail_drift_mps2: health.metrics.accel_correction_tail_drift_mps2,
+            accel_correction_tail_std_mps2: health.metrics.accel_correction_tail_std_mps2,
             mount_sigma_max_deg: health.metrics.mount_sigma_max_deg,
             attitude_sigma_max_deg: health.metrics.attitude_sigma_max_deg,
             recent_gnss_issue_count: health.metrics.recent_gnss_issue_count,
@@ -165,26 +168,35 @@ fn fusion_state_code(state: FusionState) -> u32 {
 pub struct SensorFusionFfiEkfSnapshot {
     pub mount_ready: bool,
     pub initialized: bool,
-    pub q0: f32,
-    pub q1: f32,
-    pub q2: f32,
-    pub q3: f32,
+    /// Stored sensor-to-local-NED attitude, scalar first.
+    pub q_ns0: f32,
+    pub q_ns1: f32,
+    pub q_ns2: f32,
+    pub q_ns3: f32,
+    /// Derived car-to-navigation attitude, `q_nc = q_ns * inverse(q_cs)`.
+    pub q_nc0: f32,
+    pub q_nc1: f32,
+    pub q_nc2: f32,
+    pub q_nc3: f32,
     pub vel_n_mps: f32,
     pub vel_e_mps: f32,
     pub vel_d_mps: f32,
     pub pos_n_m: f32,
     pub pos_e_m: f32,
     pub pos_d_m: f32,
-    pub gyro_bias_x_radps: f32,
-    pub gyro_bias_y_radps: f32,
-    pub gyro_bias_z_radps: f32,
-    pub accel_bias_x_mps2: f32,
-    pub accel_bias_y_mps2: f32,
-    pub accel_bias_z_mps2: f32,
-    pub q_bv0: f32,
-    pub q_bv1: f32,
-    pub q_bv2: f32,
-    pub q_bv3: f32,
+    /// Sensor-axis angular-rate correction ADDED to the raw gyro channels.
+    pub b_wx_radps: f32,
+    pub b_wy_radps: f32,
+    pub b_wz_radps: f32,
+    /// Sensor-axis specific-force correction ADDED to the raw accel channels.
+    pub b_fx_mps2: f32,
+    pub b_fy_mps2: f32,
+    pub b_fz_mps2: f32,
+    /// Sensor-to-car FRD mount, scalar first.
+    pub q_cs0: f32,
+    pub q_cs1: f32,
+    pub q_cs2: f32,
+    pub q_cs3: f32,
     pub position_lla_valid: bool,
     pub lat_deg: f64,
     pub lon_deg: f64,
@@ -196,26 +208,30 @@ impl Default for SensorFusionFfiEkfSnapshot {
         Self {
             mount_ready: false,
             initialized: false,
-            q0: 1.0,
-            q1: 0.0,
-            q2: 0.0,
-            q3: 0.0,
+            q_ns0: 1.0,
+            q_ns1: 0.0,
+            q_ns2: 0.0,
+            q_ns3: 0.0,
+            q_nc0: 1.0,
+            q_nc1: 0.0,
+            q_nc2: 0.0,
+            q_nc3: 0.0,
             vel_n_mps: 0.0,
             vel_e_mps: 0.0,
             vel_d_mps: 0.0,
             pos_n_m: 0.0,
             pos_e_m: 0.0,
             pos_d_m: 0.0,
-            gyro_bias_x_radps: 0.0,
-            gyro_bias_y_radps: 0.0,
-            gyro_bias_z_radps: 0.0,
-            accel_bias_x_mps2: 0.0,
-            accel_bias_y_mps2: 0.0,
-            accel_bias_z_mps2: 0.0,
-            q_bv0: 1.0,
-            q_bv1: 0.0,
-            q_bv2: 0.0,
-            q_bv3: 0.0,
+            b_wx_radps: 0.0,
+            b_wy_radps: 0.0,
+            b_wz_radps: 0.0,
+            b_fx_mps2: 0.0,
+            b_fy_mps2: 0.0,
+            b_fz_mps2: 0.0,
+            q_cs0: 1.0,
+            q_cs1: 0.0,
+            q_cs2: 0.0,
+            q_cs3: 0.0,
             position_lla_valid: false,
             lat_deg: 0.0,
             lon_deg: 0.0,
@@ -227,8 +243,11 @@ impl Default for SensorFusionFfiEkfSnapshot {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SensorFusionFfiAlignProgress {
+    /// True when coarse alignment is available or a manual mount bypasses it.
     pub valid: bool,
     pub coarse_ready: bool,
+    /// Coarse car-local rotation uncertainty. Sigma fields are zero for a
+    /// manual bypass, which has no coarse covariance estimate.
     pub roll_sigma_deg: f32,
     pub pitch_sigma_deg: f32,
     pub yaw_sigma_deg: f32,
@@ -390,6 +409,11 @@ pub unsafe extern "C" fn sensor_fusion_set_harsh_behavior_preset(
 
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
+/// Processes car motion for road events and trip summaries.
+///
+/// Longitudinal and vertical inputs are gravity-compensated acceleration.
+/// The lateral input is corrected car-right specific force (passenger side-load,
+/// including bank effects), shared by the corner detector and lateral trip summary.
 /// # Safety
 ///
 /// `handle` must be either null or a valid pointer returned by this crate's
@@ -701,6 +725,7 @@ pub extern "C" fn sensor_fusion_create_ekf_auto() -> *mut SensorFusionFfi {
 }
 
 #[unsafe(no_mangle)]
+/// Creates manual mounting from the scalar-first sensor-to-car FRD quaternion.
 pub extern "C" fn sensor_fusion_create_ekf_manual(
     qw: f32,
     qx: f32,
@@ -740,6 +765,8 @@ pub unsafe extern "C" fn sensor_fusion_reset_ekf_auto(handle: *mut SensorFusionF
 }
 
 #[unsafe(no_mangle)]
+/// Resets manual mounting with the scalar-first sensor-to-car FRD quaternion.
+///
 /// # Safety
 ///
 /// `handle` must be either null or a valid pointer returned by this crate's
@@ -902,47 +929,33 @@ pub unsafe extern "C" fn sensor_fusion_snapshot_align_progress(
     if out.is_null() {
         return false;
     }
-    let Some(fusion) = fusion_ref(handle) else {
-        unsafe {
-            ptr::write(out, SensorFusionFfiAlignProgress::default());
-        }
-        return false;
-    };
-    if fusion.inner.mount_ready() {
-        unsafe {
-            ptr::write(
-                out,
+    let progress = match fusion_ref(handle) {
+        Some(fusion) => match fusion.inner.align() {
+            Some(align) => {
+                let sigma_deg = align.sigma_deg();
                 SensorFusionFfiAlignProgress {
                     valid: true,
-                    coarse_ready: true,
-                    progress: 1.0,
-                    ..SensorFusionFfiAlignProgress::default()
-                },
-            );
-        }
-        return true;
-    }
-    let Some(align) = fusion.inner.align() else {
-        unsafe {
-            ptr::write(out, SensorFusionFfiAlignProgress::default());
-        }
-        return false;
-    };
-    let sigma_deg = align.sigma_deg();
-    unsafe {
-        ptr::write(
-            out,
-            SensorFusionFfiAlignProgress {
+                    coarse_ready: align.coarse_alignment_ready(),
+                    roll_sigma_deg: sigma_deg[0],
+                    pitch_sigma_deg: sigma_deg[1],
+                    yaw_sigma_deg: sigma_deg[2],
+                    progress: align.coarse_progress(),
+                }
+            }
+            None if fusion.inner.mount_ready() => SensorFusionFfiAlignProgress {
                 valid: true,
-                coarse_ready: align.coarse_alignment_ready(),
-                roll_sigma_deg: sigma_deg[0],
-                pitch_sigma_deg: sigma_deg[1],
-                yaw_sigma_deg: sigma_deg[2],
-                progress: align.coarse_progress(),
+                coarse_ready: true,
+                progress: 1.0,
+                ..SensorFusionFfiAlignProgress::default()
             },
-        );
+            None => SensorFusionFfiAlignProgress::default(),
+        },
+        None => SensorFusionFfiAlignProgress::default(),
+    };
+    unsafe {
+        ptr::write(out, progress);
     }
-    true
+    progress.valid
 }
 
 fn fusion_mut(handle: *mut SensorFusionFfi) -> Option<&'static mut SensorFusionFfi> {
@@ -986,26 +999,32 @@ fn ekf_snapshot(handle: *const SensorFusionFfi) -> SensorFusionFfiEkfSnapshot {
 
     let nominal = &ekf.nominal;
     snapshot.initialized = true;
-    snapshot.q0 = nominal.q0;
-    snapshot.q1 = nominal.q1;
-    snapshot.q2 = nominal.q2;
-    snapshot.q3 = nominal.q3;
+    snapshot.q_ns0 = nominal.q_ns0;
+    snapshot.q_ns1 = nominal.q_ns1;
+    snapshot.q_ns2 = nominal.q_ns2;
+    snapshot.q_ns3 = nominal.q_ns3;
+    [
+        snapshot.q_nc0,
+        snapshot.q_nc1,
+        snapshot.q_nc2,
+        snapshot.q_nc3,
+    ] = nominal.car_attitude_quaternion();
     snapshot.vel_n_mps = nominal.vn;
     snapshot.vel_e_mps = nominal.ve;
     snapshot.vel_d_mps = nominal.vd;
     snapshot.pos_n_m = nominal.pn;
     snapshot.pos_e_m = nominal.pe;
     snapshot.pos_d_m = nominal.pd;
-    snapshot.gyro_bias_x_radps = nominal.bgx;
-    snapshot.gyro_bias_y_radps = nominal.bgy;
-    snapshot.gyro_bias_z_radps = nominal.bgz;
-    snapshot.accel_bias_x_mps2 = nominal.bax;
-    snapshot.accel_bias_y_mps2 = nominal.bay;
-    snapshot.accel_bias_z_mps2 = nominal.baz;
-    snapshot.q_bv0 = nominal.q_bv0;
-    snapshot.q_bv1 = nominal.q_bv1;
-    snapshot.q_bv2 = nominal.q_bv2;
-    snapshot.q_bv3 = nominal.q_bv3;
+    snapshot.b_wx_radps = nominal.b_wx;
+    snapshot.b_wy_radps = nominal.b_wy;
+    snapshot.b_wz_radps = nominal.b_wz;
+    snapshot.b_fx_mps2 = nominal.b_fx;
+    snapshot.b_fy_mps2 = nominal.b_fy;
+    snapshot.b_fz_mps2 = nominal.b_fz;
+    snapshot.q_cs0 = nominal.q_cs0;
+    snapshot.q_cs1 = nominal.q_cs1;
+    snapshot.q_cs2 = nominal.q_cs2;
+    snapshot.q_cs3 = nominal.q_cs3;
     if let Some(lla) = fusion.inner.position_lla_f64() {
         snapshot.position_lla_valid = true;
         snapshot.lat_deg = lla[0];
@@ -1030,8 +1049,8 @@ mod tests {
         assert!(!status.mount_ready);
         assert!(!status.navigation_usable);
         assert!(!status.navigation_usable);
-        assert!(!status.mount_q_bv_valid);
-        assert_eq!(status.mount_q_bv, [1.0, 0.0, 0.0, 0.0]);
+        assert!(!status.mount_q_cs_valid);
+        assert_eq!(status.mount_q_cs, [1.0, 0.0, 0.0, 0.0]);
 
         let health = unsafe { sensor_fusion_snapshot_health(ptr::null()) };
         assert_eq!(health.state, SENSOR_FUSION_STATE_NOT_READY);
@@ -1068,8 +1087,8 @@ mod tests {
         assert!(!status.navigation_started);
         assert!(!status.navigation_usable);
         assert!(!status.navigation_started);
-        assert!(status.mount_q_bv_valid);
-        assert_eq!(status.mount_q_bv, [0.5, 0.5, 0.5, 0.5]);
+        assert!(status.mount_q_cs_valid);
+        assert_eq!(status.mount_q_cs, [0.5, 0.5, 0.5, 0.5]);
         let health = unsafe { sensor_fusion_snapshot_health(handle) };
         assert_eq!(health.state, SENSOR_FUSION_STATE_NOT_READY);
         assert!(!health.running);
@@ -1099,7 +1118,7 @@ mod tests {
         assert_eq!(health.state, SENSOR_FUSION_STATE_RUNNING);
         assert!(health.running);
         assert!(!health.stable);
-        assert_eq!(status.mount_q_bv, [0.5, 0.5, 0.5, 0.5]);
+        assert_eq!(status.mount_q_cs, [0.5, 0.5, 0.5, 0.5]);
 
         unsafe {
             sensor_fusion_reset_ekf_auto(handle);
@@ -1111,8 +1130,8 @@ mod tests {
         assert!(!status.navigation_started);
         assert!(!status.navigation_usable);
         assert!(!status.navigation_started);
-        assert!(!status.mount_q_bv_valid);
-        assert_eq!(status.mount_q_bv, [1.0, 0.0, 0.0, 0.0]);
+        assert!(!status.mount_q_cs_valid);
+        assert_eq!(status.mount_q_cs, [1.0, 0.0, 0.0, 0.0]);
 
         unsafe {
             sensor_fusion_reset_ekf_manual(handle, 1.0, 0.0, 0.0, 0.0);
@@ -1124,12 +1143,146 @@ mod tests {
         assert!(!status.navigation_started);
         assert!(!status.navigation_usable);
         assert!(!status.navigation_started);
-        assert!(status.mount_q_bv_valid);
-        assert_eq!(status.mount_q_bv, [1.0, 0.0, 0.0, 0.0]);
+        assert!(status.mount_q_cs_valid);
+        assert_eq!(status.mount_q_cs, [1.0, 0.0, 0.0, 0.0]);
 
         unsafe {
             sensor_fusion_destroy(handle);
         }
+    }
+
+    #[test]
+    fn coarse_progress_retains_alignment_sigmas_after_handoff() {
+        let handle = sensor_fusion_create_ekf_auto();
+        assert!(!handle.is_null());
+        for sample in 0..101 {
+            unsafe {
+                sensor_fusion_process_imu(
+                    handle,
+                    sample as f32 * 0.01,
+                    0.0,
+                    0.0,
+                    -9.80665,
+                    0.0,
+                    0.0,
+                    0.0,
+                );
+            }
+        }
+        let mut navigation_started = false;
+        // Alternate force direction so yaw separates from persistent tilt error.
+        let mut course = 0.0_f32;
+        for window in 0..200 {
+            let elapsed_s = window as f32 * 0.5;
+            let turn_rate = if window % 20 < 10 { 0.2 } else { -0.2 };
+            if window > 0 {
+                course += turn_rate * 0.5;
+                for sample in 1..=50 {
+                    unsafe {
+                        sensor_fusion_process_imu(
+                            handle,
+                            0.5 + elapsed_s + sample as f32 * 0.01,
+                            0.0,
+                            5.0 * turn_rate,
+                            -9.80665,
+                            0.0,
+                            0.0,
+                            turn_rate,
+                        );
+                    }
+                }
+            }
+            let update = unsafe {
+                sensor_fusion_process_gnss(
+                    handle,
+                    1.0 + elapsed_s,
+                    37.3318,
+                    -122.0312,
+                    15.0,
+                    5.0 * course.cos(),
+                    5.0 * course.sin(),
+                    0.0,
+                    1.0,
+                    1.0,
+                    1.5,
+                    0.05,
+                    0.05,
+                    0.05,
+                    course,
+                    true,
+                )
+            };
+            if update.navigation_started {
+                navigation_started = true;
+                break;
+            }
+        }
+        assert!(
+            navigation_started,
+            "test maneuver must complete coarse handoff"
+        );
+        let expected_sigmas = fusion_ref(handle)
+            .unwrap()
+            .inner
+            .align()
+            .unwrap()
+            .sigma_deg();
+        let mut progress = SensorFusionFfiAlignProgress::default();
+        assert!(unsafe { sensor_fusion_snapshot_align_progress(handle, &mut progress) });
+        assert!(progress.valid);
+        assert!(progress.coarse_ready);
+        assert_eq!(progress.progress, 1.0);
+        assert!(expected_sigmas.iter().all(|sigma| *sigma > 0.0));
+        assert_eq!(
+            [
+                progress.roll_sigma_deg,
+                progress.pitch_sigma_deg,
+                progress.yaw_sigma_deg
+            ],
+            expected_sigmas
+        );
+        unsafe { sensor_fusion_destroy(handle) };
+    }
+
+    #[test]
+    fn status_and_update_report_the_current_ekf_mount() {
+        let handle = sensor_fusion_create_ekf_manual(1.0, 0.0, 0.0, 0.0);
+        assert!(!handle.is_null());
+        let initialized = unsafe {
+            sensor_fusion_process_gnss(
+                handle, 1.0, 37.3318, -122.0312, 15.0, 6.0, 0.0, 0.0, 1.0, 1.0, 1.5, 0.2, 0.2, 0.2,
+                0.0, true,
+            )
+        };
+        assert!(initialized.navigation_started);
+
+        // Exercise the ownership boundary independently of a particular update model.
+        let expected_mount = [0.5, 0.5, 0.5, 0.5];
+        fusion_mut(handle)
+            .unwrap()
+            .inner
+            .analysis_set_ekf_mount_quat(expected_mount);
+        let status = unsafe { sensor_fusion_snapshot_status(handle) };
+        assert!(status.mount_q_cs_valid);
+        assert_eq!(status.mount_q_cs, expected_mount);
+        assert_eq!(status.mount_q_cs, {
+            let snapshot = ekf_snapshot(handle);
+            [
+                snapshot.q_cs0,
+                snapshot.q_cs1,
+                snapshot.q_cs2,
+                snapshot.q_cs3,
+            ]
+        });
+        let update =
+            unsafe { sensor_fusion_process_imu(handle, 1.01, 0.0, 0.0, -9.80665, 0.0, 0.0, 0.0) };
+        assert_eq!(update.mount_q_cs, expected_mount);
+        assert!(!update.mount_ready_changed);
+        assert!(!update.navigation_started);
+        let status = unsafe { sensor_fusion_snapshot_status(handle) };
+        assert_eq!(status.mount_q_cs, expected_mount);
+        assert!(!status.navigation_started);
+        unsafe { sensor_fusion_destroy(handle) };
     }
 
     #[test]
@@ -1153,10 +1306,10 @@ mod tests {
         assert!(snapshot.initialized);
         assert_eq!(
             [
-                snapshot.q_bv0,
-                snapshot.q_bv1,
-                snapshot.q_bv2,
-                snapshot.q_bv3
+                snapshot.q_cs0,
+                snapshot.q_cs1,
+                snapshot.q_cs2,
+                snapshot.q_cs3
             ],
             [1.0, 0.0, 0.0, 0.0]
         );
@@ -1170,6 +1323,73 @@ mod tests {
         unsafe {
             sensor_fusion_destroy(handle);
         }
+    }
+
+    #[test]
+    fn nonidentity_mount_snapshot_distinguishes_sensor_and_car_attitude() {
+        let norm = 0.78_f32.sqrt();
+        let q_cs = [0.7, 0.2, -0.3, 0.4].map(|v| v / norm);
+        let handle = sensor_fusion_create_ekf_manual(q_cs[0], q_cs[1], q_cs[2], q_cs[3]);
+        assert!(!handle.is_null());
+        let heading = 0.37_f32;
+        let update = unsafe {
+            sensor_fusion_process_gnss(
+                handle,
+                1.0,
+                37.3318,
+                -122.0312,
+                15.0,
+                6.0 * heading.cos(),
+                6.0 * heading.sin(),
+                0.0,
+                1.0,
+                1.0,
+                1.5,
+                0.2,
+                0.2,
+                0.2,
+                heading,
+                true,
+            )
+        };
+        assert!(update.navigation_started);
+        let snapshot = ekf_snapshot(handle);
+        let (sin_half, cos_half) = (0.5 * heading).sin_cos();
+        // A level car with this GNSS heading has q_nc = Rz(heading), while
+        // q_ns = q_nc * q_cs carries the nonidentity phone mounting.
+        let expected_car = [cos_half, 0.0, 0.0, sin_half];
+        let expected_sensor = [
+            cos_half * q_cs[0] - sin_half * q_cs[3],
+            cos_half * q_cs[1] - sin_half * q_cs[2],
+            cos_half * q_cs[2] + sin_half * q_cs[1],
+            cos_half * q_cs[3] + sin_half * q_cs[0],
+        ];
+        for (actual, expected) in [
+            snapshot.q_ns0,
+            snapshot.q_ns1,
+            snapshot.q_ns2,
+            snapshot.q_ns3,
+        ]
+        .into_iter()
+        .zip(expected_sensor)
+        {
+            assert!((actual - expected).abs() < 2.0e-6);
+        }
+        for (actual, expected) in [
+            snapshot.q_nc0,
+            snapshot.q_nc1,
+            snapshot.q_nc2,
+            snapshot.q_nc3,
+        ]
+        .into_iter()
+        .zip(expected_car)
+        {
+            assert!((actual - expected).abs() < 2.0e-6);
+        }
+        for (actual, expected) in update.mount_q_cs.into_iter().zip(q_cs) {
+            assert!((actual - expected).abs() < 2.0e-6);
+        }
+        unsafe { sensor_fusion_destroy(handle) };
     }
 
     #[test]
@@ -1248,7 +1468,7 @@ mod tests {
         assert!(moving.navigation_started);
 
         assert!(unsafe { sensor_fusion_snapshot_ekf(handle, &mut snapshot) });
-        assert!(snapshot.q3.abs() > 0.99);
+        assert!(snapshot.q_ns3.abs() > 0.99);
 
         unsafe {
             sensor_fusion_destroy(handle);

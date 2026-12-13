@@ -140,7 +140,11 @@ fn render_mount_error_ledger(
     }
 
     ui.add_space(6.0);
-    ui.label(egui::RichText::new("Mount error ledger").small().strong());
+    ui.label(
+        egui::RichText::new("Mount Euler error ledger")
+            .small()
+            .strong(),
+    );
     egui::Grid::new("mount_error_ledger_grid")
         .striped(false)
         .spacing(egui::vec2(8.0, 3.0))
@@ -171,26 +175,28 @@ fn render_mount_error_ledger(
             }
         });
 
-    let pushes = mount_update_push_rows(samples, &rows);
+    let pushes = mount_update_push_rows(samples);
     if pushes.is_empty() {
         return;
     }
     ui.add_space(3.0);
-    ui.label(egui::RichText::new("Mount update pushes").small().strong());
+    ui.label(
+        egui::RichText::new("Car-local mount corrections")
+            .small()
+            .strong(),
+    );
     egui::Grid::new("mount_update_push_grid")
         .striped(false)
         .spacing(egui::vec2(8.0, 3.0))
         .show(ui, |ui| {
             ui.label(egui::RichText::new("update").small().weak());
             ui.label(egui::RichText::new("axis").small().weak());
-            ui.label(egui::RichText::new("push").small().weak());
-            ui.label(egui::RichText::new("effect").small().weak());
+            ui.label(egui::RichText::new("correction").small().weak());
             ui.end_row();
             for push in pushes.into_iter().take(8) {
                 ui.label(egui::RichText::new(push.update).small());
                 ui.label(egui::RichText::new(push.axis).small());
-                draw_signed_status_value(ui, push.dx_deg, push.away_score);
-                ui.label(egui::RichText::new(push.effect).small());
+                ui.label(egui::RichText::new(format!("{:+.3} deg", push.dx_deg)).small());
                 ui.end_row();
             }
         });
@@ -209,8 +215,6 @@ struct MountUpdatePushRow {
     update: String,
     axis: &'static str,
     dx_deg: f64,
-    away_score: f64,
-    effect: &'static str,
 }
 
 fn mount_error_rows(data: &PlotData, start_t_s: f64, end_t_s: f64) -> Vec<MountErrorLedgerRow> {
@@ -249,40 +253,20 @@ fn mount_error_rows(data: &PlotData, start_t_s: f64, end_t_s: f64) -> Vec<MountE
     rows
 }
 
-fn mount_update_push_rows(
-    samples: &[UpdateInspectorSample],
-    error_rows: &[MountErrorLedgerRow],
-) -> Vec<MountUpdatePushRow> {
+fn mount_update_push_rows(samples: &[UpdateInspectorSample]) -> Vec<MountUpdatePushRow> {
     let mut pushes = Vec::new();
     for sample in samples {
-        for axis in ["roll", "pitch", "yaw"] {
-            let state = format!("mount {axis}");
+        for axis in ["psi_c X", "psi_c Y", "psi_c Z"] {
             let Some(contribution) = sample
                 .contributions
                 .iter()
-                .find(|contribution| contribution.state == state)
+                .find(|contribution| contribution.state == axis)
             else {
                 continue;
             };
             if contribution.value.abs() < 1.0e-6 {
                 continue;
             }
-            let Some(error) = error_rows
-                .iter()
-                .find(|row| row.filter == sample.filter && row.axis == axis)
-            else {
-                continue;
-            };
-            let before = error.start_error_deg.abs();
-            let after = wrap_degrees(error.start_error_deg + contribution.value).abs();
-            let away_score = after - before;
-            let effect = if away_score > 0.01 {
-                "away"
-            } else if away_score < -0.01 {
-                "toward"
-            } else {
-                "flat"
-            };
             pushes.push(MountUpdatePushRow {
                 update: format!(
                     "{} {}",
@@ -291,17 +275,10 @@ fn mount_update_push_rows(
                 ),
                 axis,
                 dx_deg: contribution.value,
-                away_score,
-                effect,
             });
         }
     }
-    pushes.sort_by(|a, b| {
-        b.away_score
-            .abs()
-            .total_cmp(&a.away_score.abs())
-            .then_with(|| b.dx_deg.abs().total_cmp(&a.dx_deg.abs()))
-    });
+    pushes.sort_by(|a, b| b.dx_deg.abs().total_cmp(&a.dx_deg.abs()));
     pushes
 }
 
@@ -411,8 +388,8 @@ fn draw_correlation_row(
 
 fn compact_correlation_state(state: &str) -> String {
     state
-        .replace("gyro bias ", "gb")
-        .replace("accel bias ", "ab")
+        .replace("gyro correction ", "gb")
+        .replace("accel correction ", "ab")
         .replace("gyro scale ", "gs")
         .replace("accel scale ", "as")
         .replace("mount ", "m")

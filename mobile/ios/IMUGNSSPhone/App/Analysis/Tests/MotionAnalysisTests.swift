@@ -12,8 +12,8 @@ final class MotionAnalysisTests: XCTestCase {
     func testIdentityAttitudeMapsNEDVelocityToMatchingFRDVelocity() {
         let velocity = NavigationVectorNED(north: 8.0, east: -2.0, down: 1.5)
 
-        let vehicleVelocity = MotionKinematics.vehicleFRDVelocity(
-            qNV: .identity,
+        let vehicleVelocity = MotionKinematics.carFRDVelocity(
+            qNC: .identity,
             nedVelocityMps: velocity
         )
 
@@ -23,7 +23,7 @@ final class MotionAnalysisTests: XCTestCase {
     }
 
     func testEastFacingVehicleMapsEastNEDVelocityToForwardFRDVelocity() {
-        let yaw90QNV = Quaternion(
+        let yaw90QNC = Quaternion(
             w: cos(.pi / 4.0),
             x: 0.0,
             y: 0.0,
@@ -31,8 +31,8 @@ final class MotionAnalysisTests: XCTestCase {
         )
         let eastVelocity = NavigationVectorNED(north: 0.0, east: 10.0, down: 0.0)
 
-        let vehicleVelocity = MotionKinematics.vehicleFRDVelocity(
-            qNV: yaw90QNV,
+        let vehicleVelocity = MotionKinematics.carFRDVelocity(
+            qNC: yaw90QNC,
             nedVelocityMps: eastVelocity
         )
 
@@ -41,40 +41,42 @@ final class MotionAnalysisTests: XCTestCase {
         XCTAssertEqual(vehicleVelocity.down, 0.0, accuracy: 1e-12)
     }
 
-    func testVehicleGyroUsesInverseMountRotation() {
-        let yaw90QBV = Quaternion(
+    func testCarGyroAddsCorrectionThenUsesSensorToCarMount() {
+        let yaw90QCS = Quaternion(
             w: cos(.pi / 4.0),
             x: 0.0,
             y: 0.0,
             z: sin(.pi / 4.0)
         )
 
-        let vehicleGyro = MotionKinematics.vehicleFRDGyro(
-            qBV: yaw90QBV,
-            bodyGyroRadps: (x: 0.0, y: 1.0, z: 0.0)
+        let vehicleGyro = MotionKinematics.carFRDGyro(
+            qCS: yaw90QCS,
+            sensorGyroRadps: (x: 0.0, y: 1.0, z: 0.0),
+            correctionRadps: (x: 2.0, y: -0.5, z: 0.25)
         )
 
-        XCTAssertEqual(vehicleGyro.forward, 1.0, accuracy: 1e-12)
-        XCTAssertEqual(vehicleGyro.right, 0.0, accuracy: 1e-12)
-        XCTAssertEqual(vehicleGyro.down, 0.0, accuracy: 1e-12)
+        XCTAssertEqual(vehicleGyro.forward, -0.5, accuracy: 1e-12)
+        XCTAssertEqual(vehicleGyro.right, 2.0, accuracy: 1e-12)
+        XCTAssertEqual(vehicleGyro.down, 0.25, accuracy: 1e-12)
     }
 
-    func testVehicleAccelerationUsesInverseMountRotation() {
-        let yaw90QBV = Quaternion(
+    func testCarSpecificForceAddsCorrectionThenUsesSensorToCarMount() {
+        let yaw90QCS = Quaternion(
             w: cos(.pi / 4.0),
             x: 0.0,
             y: 0.0,
             z: sin(.pi / 4.0)
         )
 
-        let vehicleAccel = MotionKinematics.vehicleFRDAcceleration(
-            qBV: yaw90QBV,
-            bodyAccelMps2: (x: 0.0, y: 1.0, z: 2.0)
+        let vehicleAccel = MotionKinematics.carFRDSpecificForce(
+            qCS: yaw90QCS,
+            sensorSpecificForceMps2: (x: 0.0, y: 1.0, z: 2.0),
+            correctionMps2: (x: 0.4, y: -0.2, z: 0.5)
         )
 
-        XCTAssertEqual(vehicleAccel.forward, 1.0, accuracy: 1e-12)
-        XCTAssertEqual(vehicleAccel.right, 0.0, accuracy: 1e-12)
-        XCTAssertEqual(vehicleAccel.down, 2.0, accuracy: 1e-12)
+        XCTAssertEqual(vehicleAccel.forward, -0.8, accuracy: 1e-12)
+        XCTAssertEqual(vehicleAccel.right, 0.4, accuracy: 1e-12)
+        XCTAssertEqual(vehicleAccel.down, 2.5, accuracy: 1e-12)
     }
 
     func testVehicleMotionDisplayDerivesCurvatureSideslipAndSegment() {
@@ -86,7 +88,7 @@ final class MotionAnalysisTests: XCTestCase {
 
         let display = VehicleMotionDisplay.make(
             nedVelocityMps: NavigationVectorNED(north: 10.0, east: 1.0, down: 0.0),
-            attitudeQNV: .identity,
+            carAttitudeQNC: .identity,
             yawRateRadps: 0.2,
             longitudinalAccelerationMps2: 0.0,
             verticalAccelerationMps2: 0.0,
@@ -97,6 +99,48 @@ final class MotionAnalysisTests: XCTestCase {
         XCTAssertEqual(display.sideslipRad ?? .nan, atan2(1.0, 10.0), accuracy: 1e-12)
         XCTAssertEqual(display.curvaturePerM ?? .nan, 0.2 / sqrt(101.0), accuracy: 1e-12)
         XCTAssertEqual(display.segment, .turning)
+    }
+
+    func testTiltedCarGravitySpecificForceProducesZeroLinearAcceleration() {
+        let gravity = 9.80665
+        let roll = Double.pi / 6.0
+        let qNC = Quaternion(w: cos(roll / 2.0), x: sin(roll / 2.0), y: 0.0, z: 0.0)
+        let qCS = Quaternion(w: cos(.pi / 4.0), x: 0.0, y: 0.0, z: sin(.pi / 4.0))
+        // Gravity-only rest at 30-degree bank: f_c = [0, -g sin(roll), -g cos(roll)].
+        // qCS is a 90-degree yaw mount, so sensor X maps to car Y.
+        let forceCar = MotionKinematics.carFRDSpecificForce(
+            qCS: qCS,
+            sensorSpecificForceMps2: (
+                x: -gravity * sin(roll) - 0.4,
+                y: 0.2,
+                z: -gravity * cos(roll) - 0.3
+            ),
+            correctionMps2: (x: 0.4, y: -0.2, z: 0.3)
+        )
+        let accelerationCar = MotionKinematics.carFRDLinearAcceleration(
+            qNC: qNC,
+            carSpecificForceMps2: forceCar
+        )
+        XCTAssertEqual(forceCar.right, -gravity * sin(roll), accuracy: 1e-12)
+        XCTAssertEqual(accelerationCar.forward, 0.0, accuracy: 1e-12)
+        XCTAssertEqual(accelerationCar.right, 0.0, accuracy: 1e-12)
+        XCTAssertEqual(accelerationCar.down, 0.0, accuracy: 1e-12)
+
+        // The same gravity-only sample during constant-speed motion must not
+        // classify the road as rough merely because |f_c.down| is near g.
+        let display = VehicleMotionDisplay.make(
+            nedVelocityMps: NavigationVectorNED(north: 10.0, east: 0.0, down: 0.0),
+            carAttitudeQNC: qNC,
+            yawRateRadps: 0.0,
+            longitudinalAccelerationMps2: accelerationCar.forward,
+            verticalAccelerationMps2: accelerationCar.down,
+            health: FusionHealth.evaluate(
+                mountReady: true,
+                initialized: true,
+                gnssAccuracy: GnssAccuracy(horizontalAccuracyM: 4.0)
+            )
+        )
+        XCTAssertEqual(display.segment, .straight)
     }
 
     func testFusionHealthPrioritizesGnssQualityAndReadiness() {

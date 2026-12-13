@@ -102,7 +102,7 @@ pub(super) fn mount_estimate_reference_traces<'a>(
     Some((estimate, reference))
 }
 
-pub(super) fn vehicle_body_velocity_traces(data: &PlotData) -> Vec<Trace> {
+pub(super) fn vehicle_car_velocity_traces(data: &PlotData) -> Vec<Trace> {
     let velocity_groups = [data.ekf_cmp_vel.as_slice()];
     let attitude_groups = [data.ekf_cmp_att.as_slice(), data.orientation.as_slice()];
     [
@@ -126,7 +126,7 @@ pub(super) fn vehicle_body_velocity_traces(data: &PlotData) -> Vec<Trace> {
         },
     ]
     .into_iter()
-    .flat_map(|spec| body_velocity_trace_set(spec, &velocity_groups, &attitude_groups))
+    .flat_map(|spec| car_velocity_trace_set(spec, &velocity_groups, &attitude_groups))
     .collect()
 }
 
@@ -140,7 +140,7 @@ struct BodyVelocityTraceSpec<'a> {
     yaw_names: &'a [&'static str],
 }
 
-fn body_velocity_trace_set(
+fn car_velocity_trace_set(
     spec: BodyVelocityTraceSpec<'_>,
     velocity_groups: &[&[Trace]],
     attitude_groups: &[&[Trace]],
@@ -184,7 +184,7 @@ fn body_velocity_trace_set(
         let Some(yaw_deg) = sample_trace_at(yaw, t_s) else {
             continue;
         };
-        let body = ned_velocity_to_vehicle_body([p[1], ve, vd], roll_deg, pitch_deg, yaw_deg);
+        let body = ned_velocity_to_car([p[1], ve, vd], roll_deg, pitch_deg, yaw_deg);
         longitudinal.push([t_s, body[0]]);
         lateral.push([t_s, body[1]]);
         vertical.push([t_s, body[2]]);
@@ -214,7 +214,7 @@ fn find_trace_by_names<'a>(groups: &[&'a [Trace]], names: &[&str]) -> Option<&'a
         .find_map(|group| names.iter().find_map(|name| find_trace_exact(group, name)))
 }
 
-fn ned_velocity_to_vehicle_body(
+fn ned_velocity_to_car(
     vel_ned_mps: [f64; 3],
     roll_deg: f64,
     pitch_deg: f64,
@@ -224,15 +224,15 @@ fn ned_velocity_to_vehicle_body(
     let (sp, cp) = pitch_deg.to_radians().sin_cos();
     let (sy, cy) = yaw_deg.to_radians().sin_cos();
 
-    let c_nb = [
+    let c_nc = [
         [cp * cy, sr * sp * cy - cr * sy, cr * sp * cy + sr * sy],
         [cp * sy, sr * sp * sy + cr * cy, cr * sp * sy - sr * cy],
         [-sp, sr * cp, cr * cp],
     ];
     [
-        c_nb[0][0] * vel_ned_mps[0] + c_nb[1][0] * vel_ned_mps[1] + c_nb[2][0] * vel_ned_mps[2],
-        c_nb[0][1] * vel_ned_mps[0] + c_nb[1][1] * vel_ned_mps[1] + c_nb[2][1] * vel_ned_mps[2],
-        c_nb[0][2] * vel_ned_mps[0] + c_nb[1][2] * vel_ned_mps[1] + c_nb[2][2] * vel_ned_mps[2],
+        c_nc[0][0] * vel_ned_mps[0] + c_nc[1][0] * vel_ned_mps[1] + c_nc[2][0] * vel_ned_mps[2],
+        c_nc[0][1] * vel_ned_mps[0] + c_nc[1][1] * vel_ned_mps[1] + c_nc[2][1] * vel_ned_mps[2],
+        c_nc[0][2] * vel_ned_mps[0] + c_nc[1][2] * vel_ned_mps[1] + c_nc[2][2] * vel_ned_mps[2],
     ]
 }
 

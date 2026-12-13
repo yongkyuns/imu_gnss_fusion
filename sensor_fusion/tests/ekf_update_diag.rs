@@ -11,11 +11,9 @@ use sensor_fusion::{
 fn gnss_nhc_batch_diag_reports_total_mount_correction() {
     let mut ekf = Filter::new(ProcessNoise::default());
     let raw = ekf.raw_mut();
-    for i in 0..18 {
-        for j in 0..18 {
-            raw.p[i][j] = 0.0;
-        }
-        raw.p[i][i] = 1.0;
+    for (i, row) in raw.p.iter_mut().enumerate() {
+        row.fill(0.0);
+        row[i] = 1.0;
     }
     raw.p[3][15] = 0.2;
     raw.p[15][3] = 0.2;
@@ -34,7 +32,7 @@ fn gnss_nhc_batch_diag_reports_total_mount_correction() {
     );
 
     assert!(
-        ekf.raw().update_diag.last_dx_mount_roll.abs() > 0.01,
+        ekf.raw().update_diag.last_dx_psi_cx.abs() > 0.01,
         "batch-level diagnostic should preserve the nonzero GNSS velocity mount correction"
     );
     assert_eq!(result.event_mask, 0);

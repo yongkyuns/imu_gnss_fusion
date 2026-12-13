@@ -1,14 +1,14 @@
 import Foundation
 
 struct SavedMountCalibration: Equatable, Sendable {
-    var qBV: Quaternion
+    var qCS: Quaternion
     var savedAt: Date
 
-    init?(qBV: Quaternion, savedAt: Date) {
-        guard let normalized = MountMemoryPolicy.validNormalizedQuaternion(qBV) else {
+    init?(qCS: Quaternion, savedAt: Date) {
+        guard let normalized = MountMemoryPolicy.validNormalizedQuaternion(qCS) else {
             return nil
         }
-        self.qBV = normalized
+        self.qCS = normalized
         self.savedAt = savedAt
     }
 }
@@ -40,10 +40,10 @@ enum MountMemoryPolicy {
         return normalized
     }
 
-    static func shouldStore(previous: SavedMountCalibration?, next qBV: Quaternion) -> Bool {
-        guard let next = validNormalizedQuaternion(qBV) else { return false }
+    static func shouldStore(previous: SavedMountCalibration?, next qCS: Quaternion) -> Bool {
+        guard let next = validNormalizedQuaternion(qCS) else { return false }
         guard let previous else { return true }
-        return angularDistanceDeg(previous.qBV, next) >= minimumStoreAngularDeltaDeg
+        return angularDistanceDeg(previous.qCS, next) >= minimumStoreAngularDeltaDeg
     }
 
     static func canStoreSettledMount(initializedAt: Date?, sampleDate: Date) -> Bool {
@@ -77,10 +77,14 @@ enum MountMemoryPolicy {
 enum MountMemoryDefaults {
     private static let enabledKey = "mountMemoryEnabled"
     private static let savedAtKey = "mountMemorySavedAt"
-    private static let qWKey = "mountMemoryQBVW"
-    private static let qXKey = "mountMemoryQBVX"
-    private static let qYKey = "mountMemoryQBVY"
-    private static let qZKey = "mountMemoryQBVZ"
+    private static let qWKey = "mountMemoryQCSW"
+    private static let qXKey = "mountMemoryQCSX"
+    private static let qYKey = "mountMemoryQCSY"
+    private static let qZKey = "mountMemoryQCSZ"
+    private static let quaternionKeys = [qWKey, qXKey, qYKey, qZKey]
+    private static let legacyQuaternionKeys = [
+        "mountMemoryQBVW", "mountMemoryQBVX", "mountMemoryQBVY", "mountMemoryQBVZ"
+    ]
 
     static func load(from defaults: UserDefaults = .standard) -> MountMemorySettings {
         let isEnabled = defaults.bool(forKey: enabledKey)
@@ -93,37 +97,49 @@ enum MountMemoryDefaults {
     }
 
     static func saveCalibration(_ calibration: SavedMountCalibration, to defaults: UserDefaults = .standard) {
-        let q = calibration.qBV.normalized
+        let q = calibration.qCS.normalized
         defaults.set(q.w, forKey: qWKey)
         defaults.set(q.x, forKey: qXKey)
         defaults.set(q.y, forKey: qYKey)
         defaults.set(q.z, forKey: qZKey)
         defaults.set(calibration.savedAt.timeIntervalSince1970, forKey: savedAtKey)
+        legacyQuaternionKeys.forEach { defaults.removeObject(forKey: $0) }
     }
 
     static func clearCalibration(from defaults: UserDefaults = .standard) {
-        [savedAtKey, qWKey, qXKey, qYKey, qZKey].forEach { defaults.removeObject(forKey: $0) }
+        ([savedAtKey] + quaternionKeys + legacyQuaternionKeys).forEach {
+            defaults.removeObject(forKey: $0)
+        }
     }
 
     private static func loadCalibration(from defaults: UserDefaults) -> SavedMountCalibration? {
-        guard defaults.object(forKey: qWKey) != nil,
-              defaults.object(forKey: qXKey) != nil,
-              defaults.object(forKey: qYKey) != nil,
-              defaults.object(forKey: qZKey) != nil else {
-            return nil
-        }
         let savedAtSeconds = defaults.object(forKey: savedAtKey) == nil
             ? Date().timeIntervalSince1970
             : defaults.double(forKey: savedAtKey)
         guard savedAtSeconds.isFinite else { return nil }
-        return SavedMountCalibration(
-            qBV: Quaternion(
-                w: defaults.double(forKey: qWKey),
-                x: defaults.double(forKey: qXKey),
-                y: defaults.double(forKey: qYKey),
-                z: defaults.double(forKey: qZKey)
-            ),
-            savedAt: Date(timeIntervalSince1970: savedAtSeconds)
+        let savedAt = Date(timeIntervalSince1970: savedAtSeconds)
+        if let qCS = loadQuaternion(for: quaternionKeys, from: defaults),
+           let calibration = SavedMountCalibration(qCS: qCS, savedAt: savedAt) {
+            return calibration
+        }
+
+        // Older versions stored the inverse, car-to-sensor rotation. Convert
+        // once at the persistence boundary; live values always use sensor-to-car.
+        guard let qBV = loadQuaternion(for: legacyQuaternionKeys, from: defaults),
+              let calibration = SavedMountCalibration(qCS: qBV.conjugated, savedAt: savedAt) else {
+            return nil
+        }
+        saveCalibration(calibration, to: defaults)
+        return calibration
+    }
+
+    private static func loadQuaternion(for keys: [String], from defaults: UserDefaults) -> Quaternion? {
+        guard keys.allSatisfy({ defaults.object(forKey: $0) != nil }) else { return nil }
+        return Quaternion(
+            w: defaults.double(forKey: keys[0]),
+            x: defaults.double(forKey: keys[1]),
+            y: defaults.double(forKey: keys[2]),
+            z: defaults.double(forKey: keys[3])
         )
     }
 }

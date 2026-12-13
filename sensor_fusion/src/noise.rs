@@ -10,15 +10,15 @@ pub struct ProcessNoise {
     pub gyro_var: f32,
     /// Accelerometer white-noise variance.
     pub accel_var: f32,
-    /// Gyro-bias random-walk variance.
-    pub gyro_bias_rw_var: f32,
-    /// Accelerometer-bias random-walk variance.
-    pub accel_bias_rw_var: f32,
+    /// Angular-rate correction random-walk variance.
+    pub gyro_correction_rw_var: f32,
+    /// Specific-force correction random-walk variance.
+    pub accel_correction_rw_var: f32,
     /// Mount-alignment random-walk variance.
     pub mount_align_rw_var: f32,
     /// Axis-specific mount-alignment random-walk variances.
     ///
-    /// These values are interpreted as `[roll, pitch, yaw]` only when
+    /// These values apply to the left car-frame error axes `[psi_cx, psi_cy, psi_cz]` when
     /// [`Self::mount_align_rw_var_axes_enabled`] is true. Otherwise
     /// [`Self::mount_align_rw_var`] is used for all three axes.
     #[cfg_attr(feature = "serde", serde(default))]
@@ -40,8 +40,8 @@ impl ProcessNoise {
         Self {
             gyro_var: 2.287_311_3e-7 * 10.0_f32,
             accel_var: 2.450_421_4e-5 * 15.0_f32,
-            gyro_bias_rw_var: 0.0002e-9,
-            accel_bias_rw_var: 0.002e-9,
+            gyro_correction_rw_var: 0.0002e-9,
+            accel_correction_rw_var: 0.002e-9,
             mount_align_rw_var: 0.0,
             mount_align_rw_var_axes: [0.0; 3],
             mount_align_rw_var_axes_enabled: false,
@@ -53,8 +53,8 @@ impl ProcessNoise {
         Self {
             gyro_var: 0.0001,
             accel_var: 12.0,
-            gyro_bias_rw_var: 0.002e-9,
-            accel_bias_rw_var: 0.2e-9,
+            gyro_correction_rw_var: 0.002e-9,
+            accel_correction_rw_var: 0.2e-9,
             mount_align_rw_var: 0.0,
             mount_align_rw_var_axes: [0.0; 3],
             mount_align_rw_var_axes_enabled: false,
@@ -66,8 +66,8 @@ impl ProcessNoise {
         Self {
             gyro_var: 2.5e-5,
             accel_var: 9.0e-4,
-            gyro_bias_rw_var: 1.0e-12,
-            accel_bias_rw_var: 1.0e-10,
+            gyro_correction_rw_var: 1.0e-12,
+            accel_correction_rw_var: 1.0e-10,
             mount_align_rw_var: 0.0,
             mount_align_rw_var_axes: [0.0; 3],
             mount_align_rw_var_axes_enabled: false,

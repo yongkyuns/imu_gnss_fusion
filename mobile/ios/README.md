@@ -13,6 +13,24 @@ The app currently includes:
 - mount-memory settings;
 - raw `.motionfusion` recording, playback/export support, and resource/profiling diagnostics.
 
+## Fusion Coordinates And Saved Mounts
+
+The Rust/Swift interface uses OAN frame names. `q_cs` rotates sensor vectors into
+car forward/right/down coordinates. `q_ns` is the stored sensor-to-local-NED
+attitude; the snapshot also supplies the derived car attitude
+`q_nc = q_ns * inverse(q_cs)` for driving displays and motion analysis. The
+sensor correction offsets `b_w` and `b_f` are added to raw gyro and specific-force
+samples before rotation into car axes.
+
+The C snapshot layout changes with this interface, so rebuild the XCFramework
+and app together. Previously saved mounting quaternions are conjugated once
+from the old car-to-sensor keys into the `mountMemoryQCS*` keys. The saved time
+and enabled preference are retained.
+
+Raw `.motionfusion` schema 1 remains unchanged: it stores sensor observations,
+GNSS, barometer samples, and optional platform attitude, without fused mount or
+correction states. Existing recordings can be replayed directly.
+
 ## Build The Rust FFI XCFramework
 
 Install the iOS Rust targets:

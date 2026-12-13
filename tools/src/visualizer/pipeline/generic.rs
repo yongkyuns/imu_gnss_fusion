@@ -14,7 +14,7 @@ use crate::datasets::generic_replay::{
     GenericReferencePositionSample, GenericReferenceRpySample, fusion_gnss_sample,
     fusion_imu_sample, parse_reference_motion_csv_text,
 };
-use crate::eval::gnss_ins::{as_q64, quat_angle_deg, quat_conj, quat_rotate};
+use crate::eval::gnss_ins::{as_q64, quat_angle_deg, quat_conj, quat_mul, quat_rotate};
 use crate::eval::replay::{ReplayEvent, for_each_event};
 use crate::visualizer::math::{ecef_to_ned, lla_to_ecef, quat_rpy_deg};
 use crate::visualizer::model::{
@@ -23,17 +23,19 @@ use crate::visualizer::model::{
     UpdateInspectorSample, VisualizerMountMode,
 };
 use crate::visualizer::pipeline::reference::{
-    final_reference_mount_rpy, reference_mount_seed_q_bv, reference_rpy_at, rpy_series_from_samples,
+    final_reference_mount_rpy, mount_series_from_legacy_samples, reference_mount_seed_q_cs,
+    reference_rpy_at, rpy_series_from_samples,
 };
 use crate::visualizer::pipeline::{FusionTuningConfig, GnssOutageConfig};
 
 pub use crate::visualizer::pipeline::reference::{
-    q_bv_to_reference_mount_rpy, reference_mount_rpy_to_q_bv,
+    legacy_reference_mount_rpy_to_q_cs, mount_rpy_to_q_cs, q_cs_to_legacy_reference_mount_rpy,
+    q_cs_to_mount_rpy,
 };
 
-const DIAG_BODY_VEL_Y: usize = 4;
-const DIAG_BODY_VEL_Z: usize = 5;
-const NHC_DIAG_TYPES: [(usize, &str); 2] = [(DIAG_BODY_VEL_Y, "NHC Y"), (DIAG_BODY_VEL_Z, "NHC Z")];
+const DIAG_CAR_VEL_Y: usize = 4;
+const DIAG_CAR_VEL_Z: usize = 5;
+const NHC_DIAG_TYPES: [(usize, &str); 2] = [(DIAG_CAR_VEL_Y, "NHC Y"), (DIAG_CAR_VEL_Z, "NHC Z")];
 const STANDARD_GRAVITY_MPS2: f64 = 9.80665;
 const ROAD_EVENT_MINI_PLOT_PAD_S: f64 = 5.0;
 const ROAD_EVENT_MINI_PLOT_MAX_POINTS: usize = 180;
@@ -192,7 +194,7 @@ struct GenericReplayRunContext<'a> {
     replay: &'a GenericReplayInput,
     filter_cfg: FusionTuningConfig,
     gnss_outages: GnssOutageConfig,
-    reference_mount_seed_q_bv: Option<[f32; 4]>,
+    reference_mount_seed_q_cs: Option<[f32; 4]>,
 }
 
 impl<'a> GenericReplayRunContext<'a> {
@@ -206,7 +208,7 @@ impl<'a> GenericReplayRunContext<'a> {
             replay,
             filter_cfg,
             gnss_outages,
-            reference_mount_seed_q_bv: reference_mount_seed_q_bv(replay, mount_mode),
+            reference_mount_seed_q_cs: reference_mount_seed_q_cs(replay, mount_mode),
         }
     }
 
@@ -214,8 +216,8 @@ impl<'a> GenericReplayRunContext<'a> {
         apply_fusion_config(fusion, self.filter_cfg);
     }
 
-    fn reference_mount_seed_q_bv(&self) -> Option<[f32; 4]> {
-        self.reference_mount_seed_q_bv
+    fn reference_mount_seed_q_cs(&self) -> Option<[f32; 4]> {
+        self.reference_mount_seed_q_cs
     }
 }
 
@@ -374,7 +376,7 @@ pub fn build_generic_replay_plot_data_with_ekf_mount_seed(
     mount_mode: VisualizerMountMode,
     filter_cfg: FusionTuningConfig,
     gnss_outages: GnssOutageConfig,
-    ekf_mount_seed_q_bv: Option<[f32; 4]>,
+    ekf_mount_seed_q_cs: Option<[f32; 4]>,
 ) -> PlotData {
     build_generic_replay_plot_data_impl(
         replay,
@@ -382,7 +384,7 @@ pub fn build_generic_replay_plot_data_with_ekf_mount_seed(
         filter_cfg,
         gnss_outages,
         None,
-        ekf_mount_seed_q_bv,
+        ekf_mount_seed_q_cs,
     )
 }
 
@@ -409,7 +411,7 @@ pub fn build_generic_replay_plot_data_with_progress_and_ekf_mount_seed(
     filter_cfg: FusionTuningConfig,
     gnss_outages: GnssOutageConfig,
     progress: &mut dyn FnMut(GenericReplayProgress),
-    ekf_mount_seed_q_bv: Option<[f32; 4]>,
+    ekf_mount_seed_q_cs: Option<[f32; 4]>,
 ) -> PlotData {
     build_generic_replay_plot_data_impl(
         replay,
@@ -417,7 +419,7 @@ pub fn build_generic_replay_plot_data_with_progress_and_ekf_mount_seed(
         filter_cfg,
         gnss_outages,
         Some(progress),
-        ekf_mount_seed_q_bv,
+        ekf_mount_seed_q_cs,
     )
 }
 
@@ -427,14 +429,14 @@ fn build_generic_replay_plot_data_impl(
     filter_cfg: FusionTuningConfig,
     gnss_outages: GnssOutageConfig,
     progress: Option<&mut dyn FnMut(GenericReplayProgress)>,
-    ekf_mount_seed_q_bv: Option<[f32; 4]>,
+    ekf_mount_seed_q_cs: Option<[f32; 4]>,
 ) -> PlotData {
     let mut progress = GenericProgressReporter::new(replay, progress);
     let ctx = GenericReplayRunContext::new(replay, filter_cfg, mount_mode, gnss_outages);
     let mut fusion = SensorFusion::new();
     ctx.configure_fusion(&mut fusion);
-    if let Some(seed_q_bv) = ekf_mount_seed_q_bv.or_else(|| ctx.reference_mount_seed_q_bv()) {
-        fusion.set_misalignment(seed_q_bv);
+    if let Some(seed_q_cs) = ekf_mount_seed_q_cs.or_else(|| ctx.reference_mount_seed_q_cs()) {
+        fusion.set_misalignment(seed_q_cs);
     }
 
     let ref_gnss = replay.gnss.first().copied();
@@ -513,15 +515,15 @@ fn build_generic_replay_plot_data_impl(
     let mut ekf_mount_roll = Vec::new();
     let mut ekf_mount_pitch = Vec::new();
     let mut ekf_mount_yaw = Vec::new();
-    let mut ekf_bgx = Vec::new();
-    let mut ekf_bgy = Vec::new();
-    let mut ekf_bgz = Vec::new();
-    let mut ekf_bax = Vec::new();
-    let mut ekf_bay = Vec::new();
-    let mut ekf_baz = Vec::new();
+    let mut ekf_b_wx = Vec::new();
+    let mut ekf_b_wy = Vec::new();
+    let mut ekf_b_wz = Vec::new();
+    let mut ekf_b_fx = Vec::new();
+    let mut ekf_b_fy = Vec::new();
+    let mut ekf_b_fz = Vec::new();
     let mut ekf_motion_gyro: [Vec<[f64; 2]>; 3] = std::array::from_fn(|_| Vec::new());
     let mut ekf_motion_accel: [Vec<[f64; 2]>; 3] = std::array::from_fn(|_| Vec::new());
-    let mut ekf_cov: [Vec<[f64; 2]>; 18] = std::array::from_fn(|_| Vec::new());
+    let mut ekf_cov: [Vec<[f64; 2]>; 21] = std::array::from_fn(|_| Vec::new());
     let mut ekf_mount_dx: [Vec<[f64; 2]>; 3] = std::array::from_fn(|_| Vec::new());
     let mut ekf_nhc_mount_dx: [Vec<[f64; 2]>; 6] = std::array::from_fn(|_| Vec::new());
     let mut ekf_nhc_innovation: [Vec<[f64; 2]>; 2] = std::array::from_fn(|_| Vec::new());
@@ -739,12 +741,12 @@ fn build_generic_replay_plot_data_impl(
                 &mut ekf_mount_roll,
                 &mut ekf_mount_pitch,
                 &mut ekf_mount_yaw,
-                &mut ekf_bgx,
-                &mut ekf_bgy,
-                &mut ekf_bgz,
-                &mut ekf_bax,
-                &mut ekf_bay,
-                &mut ekf_baz,
+                &mut ekf_b_wx,
+                &mut ekf_b_wy,
+                &mut ekf_b_wz,
+                &mut ekf_b_fx,
+                &mut ekf_b_fy,
+                &mut ekf_b_fz,
                 &mut ekf_cov,
                 &mut ekf_mount_dx,
                 &mut last_ekf_update_count,
@@ -933,32 +935,32 @@ fn build_generic_replay_plot_data_impl(
         ],
         vehicle_motion_gyro: axis_traces_deg_per_s("EKF angular velocity", ekf_motion_gyro),
         vehicle_motion_accel: axis_traces_mps2("EKF linear acceleration", ekf_motion_accel),
-        ekf_bias_gyro: vec![
+        ekf_correction_gyro: vec![
             Trace {
-                name: "EKF gyro bias X [deg/s]".to_string(),
-                points: ekf_bgx,
+                name: "EKF gyro correction X [deg/s]".to_string(),
+                points: ekf_b_wx,
             },
             Trace {
-                name: "EKF gyro bias Y [deg/s]".to_string(),
-                points: ekf_bgy,
+                name: "EKF gyro correction Y [deg/s]".to_string(),
+                points: ekf_b_wy,
             },
             Trace {
-                name: "EKF gyro bias Z [deg/s]".to_string(),
-                points: ekf_bgz,
+                name: "EKF gyro correction Z [deg/s]".to_string(),
+                points: ekf_b_wz,
             },
         ],
-        ekf_bias_accel: vec![
+        ekf_correction_accel: vec![
             Trace {
-                name: "EKF accel bias X [m/s^2]".to_string(),
-                points: ekf_bax,
+                name: "EKF accel correction X [m/s^2]".to_string(),
+                points: ekf_b_fx,
             },
             Trace {
-                name: "EKF accel bias Y [m/s^2]".to_string(),
-                points: ekf_bay,
+                name: "EKF accel correction Y [m/s^2]".to_string(),
+                points: ekf_b_fy,
             },
             Trace {
-                name: "EKF accel bias Z [m/s^2]".to_string(),
-                points: ekf_baz,
+                name: "EKF accel correction Z [m/s^2]".to_string(),
+                points: ekf_b_fz,
             },
         ],
         ekf_meas_gyro: vec![
@@ -989,52 +991,52 @@ fn build_generic_replay_plot_data_impl(
                 points: raw_accel_z.clone(),
             },
         ],
-        ekf_cov_bias: vec![
+        ekf_cov_correction: vec![
             Trace {
-                name: "EKF accel bias sigma X [m/s^2]".to_string(),
-                points: ekf_cov[12].clone(),
-            },
-            Trace {
-                name: "EKF accel bias sigma Y [m/s^2]".to_string(),
-                points: ekf_cov[13].clone(),
-            },
-            Trace {
-                name: "EKF accel bias sigma Z [m/s^2]".to_string(),
-                points: ekf_cov[14].clone(),
-            },
-            Trace {
-                name: "EKF gyro bias sigma X [deg/s]".to_string(),
+                name: "EKF accel correction sigma X [m/s^2]".to_string(),
                 points: ekf_cov[9].clone(),
             },
             Trace {
-                name: "EKF gyro bias sigma Y [deg/s]".to_string(),
+                name: "EKF accel correction sigma Y [m/s^2]".to_string(),
                 points: ekf_cov[10].clone(),
             },
             Trace {
-                name: "EKF gyro bias sigma Z [deg/s]".to_string(),
+                name: "EKF accel correction sigma Z [m/s^2]".to_string(),
                 points: ekf_cov[11].clone(),
             },
+            Trace {
+                name: "EKF gyro correction sigma X [deg/s]".to_string(),
+                points: sigma_rad_points_to_deg(&ekf_cov[12]),
+            },
+            Trace {
+                name: "EKF gyro correction sigma Y [deg/s]".to_string(),
+                points: sigma_rad_points_to_deg(&ekf_cov[13]),
+            },
+            Trace {
+                name: "EKF gyro correction sigma Z [deg/s]".to_string(),
+                points: sigma_rad_points_to_deg(&ekf_cov[14]),
+            },
         ],
-        ekf_cov_nonbias: ekf_nonbias_sigma_traces(&ekf_cov),
+        ekf_cov_navigation: ekf_navigation_sigma_traces(&ekf_cov),
         ekf_mount_sigma: vec![
             Trace {
-                name: "EKF mount roll sigma [deg]".to_string(),
+                name: "EKF mount psi_c X sigma [deg]".to_string(),
                 points: sigma_rad_points_to_deg(&ekf_cov[15]),
             },
             Trace {
-                name: "EKF mount pitch sigma [deg]".to_string(),
+                name: "EKF mount psi_c Y sigma [deg]".to_string(),
                 points: sigma_rad_points_to_deg(&ekf_cov[16]),
             },
             Trace {
-                name: "EKF mount yaw sigma [deg]".to_string(),
+                name: "EKF mount psi_c Z sigma [deg]".to_string(),
                 points: sigma_rad_points_to_deg(&ekf_cov[17]),
             },
         ],
-        ekf_mount_dx: ["roll", "pitch", "yaw"]
+        ekf_mount_dx: ["X", "Y", "Z"]
             .into_iter()
             .zip(ekf_mount_dx)
             .map(|(axis, points)| Trace {
-                name: format!("EKF mount {axis} correction [deg/update]"),
+                name: format!("EKF mount psi_c {axis} correction [deg/update]"),
                 points,
             })
             .collect(),
@@ -1151,7 +1153,7 @@ fn add_auxiliary_generic_traces_impl(
     progress: &mut GenericProgressReporter<'_>,
 ) {
     let replay = ctx.replay;
-    let reference_mount_series = rpy_series_from_samples(&replay.reference_mount);
+    let reference_mount_series = mount_series_from_legacy_samples(&replay.reference_mount);
     let reference_mount_final_rpy_deg =
         reference_mount_rpy_deg.or_else(|| final_reference_mount_rpy(&replay.reference_mount));
     let reference_attitude_series =
@@ -1244,8 +1246,8 @@ fn push_mount_quaternion_error_trace(
             let t_s = sample[0];
             let pitch_deg = sample_trace_at(pitch, t_s)?;
             let yaw_deg = sample_trace_at(yaw, t_s)?;
-            let q_est = reference_mount_rpy_to_q_bv([sample[1], pitch_deg, yaw_deg]);
-            let q_ref = reference_mount_rpy_to_q_bv(reference);
+            let q_est = mount_rpy_to_q_cs([sample[1], pitch_deg, yaw_deg]);
+            let q_ref = legacy_reference_mount_rpy_to_q_cs(reference);
             Some([t_s, quat_angle_deg(q_est, q_ref)])
         })
         .collect::<Vec<_>>();
@@ -1305,12 +1307,9 @@ fn populate_align_traces(
     let mut horiz_angle = Vec::new();
     let mut gnss_accel = Vec::new();
     let mut imu_accel = Vec::new();
-    let mut straight_valid = Vec::new();
+    let mut horiz_valid = Vec::new();
     let mut turn_valid = Vec::new();
     let mut coarse_ready = Vec::new();
-    let mut gravity_roll = Vec::new();
-    let mut gravity_pitch = Vec::new();
-    let mut gravity_yaw = Vec::new();
     let mut horiz_roll = Vec::new();
     let mut horiz_pitch = Vec::new();
     let mut horiz_yaw = Vec::new();
@@ -1338,18 +1337,16 @@ fn populate_align_traces(
             let Some(align) = fusion.align() else {
                 return;
             };
-            let (r, p, y) = q_bv_to_reference_mount_rpy([
-                align.q_bv[0] as f64,
-                align.q_bv[1] as f64,
-                align.q_bv[2] as f64,
-                align.q_bv[3] as f64,
-            ]);
+            let (r, p, y) = q_cs_to_mount_rpy(as_q64(align.mount_quaternion()));
             align_roll.push([t, r]);
             align_pitch.push([t, p]);
             align_yaw.push([t, y]);
             let reference =
                 reference_mount_rpy_deg.or_else(|| reference_rpy_at(reference_mount_series, t));
             if let Some(reference) = reference {
+                let (r_ref, p_ref, y_ref) =
+                    q_cs_to_mount_rpy(legacy_reference_mount_rpy_to_q_cs(reference));
+                let reference = [r_ref, p_ref, y_ref];
                 ref_roll.push([t, reference[0]]);
                 ref_pitch.push([t, reference[1]]);
                 ref_yaw.push([t, reference[2]]);
@@ -1365,8 +1362,8 @@ fn populate_align_traces(
                     + window.gnss_vel_curr_n[0].hypot(window.gnss_vel_curr_n[1]))
                     as f64;
             speed_mid.push([t, speed]);
-            gyro_norm.push([t, vec3_norm_f32(window.mean_gyro_b) as f64]);
-            accel_norm.push([t, vec3_norm_f32(window.mean_accel_b) as f64]);
+            gyro_norm.push([t, vec3_norm_f32(window.mean_gyro_s) as f64]);
+            accel_norm.push([t, vec3_norm_f32(window.mean_specific_force_s) as f64]);
             if let Some(v) = trace.horiz_angle_err_rad {
                 horiz_angle.push([t, (v as f64).to_degrees()]);
             }
@@ -1376,35 +1373,23 @@ fn populate_align_traces(
             if let Some(v) = trace.horiz_imu_norm_mps2 {
                 imu_accel.push([t, v as f64]);
             }
-            straight_valid.push([t, f64::from(trace.horiz_straight_core_valid)]);
-            turn_valid.push([t, f64::from(trace.horiz_turn_core_valid)]);
+            horiz_valid.push([t, f64::from(trace.horiz_accel_valid)]);
+            turn_valid.push([t, f64::from(trace.turn_gyro_valid)]);
             coarse_ready.push([t, f64::from(trace.coarse_alignment_ready)]);
-            push_update_contrib(
-                t,
-                trace.q_start,
-                trace.after_gravity,
-                &mut gravity_roll,
-                &mut gravity_pitch,
-                &mut gravity_yaw,
-            );
-            push_update_contrib(
-                t,
-                trace.q_start,
-                trace.after_horiz_accel,
-                &mut horiz_roll,
-                &mut horiz_pitch,
-                &mut horiz_yaw,
-            );
-            push_update_contrib_roll_pitch(
-                t,
-                trace.q_start,
+            let horiz = local_update_correction_deg(trace.q_start, trace.after_horiz_accel);
+            horiz_roll.push([t, horiz[0]]);
+            horiz_pitch.push([t, horiz[1]]);
+            horiz_yaw.push([t, horiz[2]]);
+            let turn = local_update_correction_deg(
+                trace.after_horiz_accel.unwrap_or(trace.q_start),
                 trace.after_turn_gyro,
-                &mut turn_roll,
-                &mut turn_pitch,
             );
-            cov_roll.push([t, (align.P[0][0].max(0.0).sqrt() as f64).to_degrees()]);
-            cov_pitch.push([t, (align.P[1][1].max(0.0).sqrt() as f64).to_degrees()]);
-            cov_yaw.push([t, (align.P[2][2].max(0.0).sqrt() as f64).to_degrees()]);
+            turn_roll.push([t, turn[0]]);
+            turn_pitch.push([t, turn[1]]);
+            let sigma_deg = align.sigma_deg();
+            cov_roll.push([t, sigma_deg[0] as f64]);
+            cov_pitch.push([t, sigma_deg[1] as f64]);
+            cov_yaw.push([t, sigma_deg[2] as f64]);
         }
     });
 
@@ -1454,7 +1439,7 @@ fn populate_align_traces(
     }
     data.align_res_vel = vec![
         Trace {
-            name: "Window speed quality proxy [m/s]".to_string(),
+            name: "Window mean speed [m/s]".to_string(),
             points: speed_mid,
         },
         Trace {
@@ -1480,11 +1465,11 @@ fn populate_align_traces(
     ];
     data.align_flags = vec![
         Trace {
-            name: "straight window accepted".to_string(),
-            points: straight_valid,
+            name: "horizontal yaw observation accepted".to_string(),
+            points: horiz_valid,
         },
         Trace {
-            name: "turn window accepted".to_string(),
+            name: "turn gyro NHC observation accepted".to_string(),
             points: turn_valid,
         },
         Trace {
@@ -1494,53 +1479,39 @@ fn populate_align_traces(
     ];
     data.align_roll_contrib = vec![
         Trace {
-            name: "gravity roll update [deg]".to_string(),
-            points: gravity_roll,
-        },
-        Trace {
-            name: "horizontal accel roll update [deg]".to_string(),
+            name: "horizontal accel car psi_c X correction [deg]".to_string(),
             points: horiz_roll,
         },
         Trace {
-            name: "turn gyro roll update [deg]".to_string(),
+            name: "turn gyro NHC car psi_c X correction [deg]".to_string(),
             points: turn_roll,
         },
     ];
     data.align_pitch_contrib = vec![
         Trace {
-            name: "gravity pitch update [deg]".to_string(),
-            points: gravity_pitch,
-        },
-        Trace {
-            name: "horizontal accel pitch update [deg]".to_string(),
+            name: "horizontal accel car psi_c Y correction [deg]".to_string(),
             points: horiz_pitch,
         },
         Trace {
-            name: "turn gyro pitch update [deg]".to_string(),
+            name: "turn gyro NHC car psi_c Y correction [deg]".to_string(),
             points: turn_pitch,
         },
     ];
-    data.align_yaw_contrib = vec![
-        Trace {
-            name: "gravity yaw update [deg]".to_string(),
-            points: gravity_yaw,
-        },
-        Trace {
-            name: "horizontal accel yaw update [deg]".to_string(),
-            points: horiz_yaw,
-        },
-    ];
+    data.align_yaw_contrib = vec![Trace {
+        name: "horizontal accel car psi_c Z correction [deg]".to_string(),
+        points: horiz_yaw,
+    }];
     data.align_cov = vec![
         Trace {
-            name: "Align roll sigma [deg]".to_string(),
+            name: "Align psi_c X sigma [deg]".to_string(),
             points: cov_roll,
         },
         Trace {
-            name: "Align pitch sigma [deg]".to_string(),
+            name: "Align psi_c Y sigma [deg]".to_string(),
             points: cov_pitch,
         },
         Trace {
-            name: "Align yaw sigma [deg]".to_string(),
+            name: "Align psi_c Z sigma [deg]".to_string(),
             points: cov_yaw,
         },
     ];
@@ -1666,9 +1637,9 @@ fn populate_ekf_road_event_motion(data: &mut PlotData, motion: &RoadEventMotionT
 fn ekf_nhc_mount_dx_traces(points: &[Vec<[f64; 2]>; 6]) -> Vec<Trace> {
     let mut traces = Vec::with_capacity(6);
     for (diag_i, (_, label)) in NHC_DIAG_TYPES.iter().copied().enumerate() {
-        for (axis_i, axis) in ["roll", "pitch", "yaw"].into_iter().enumerate() {
+        for (axis_i, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
             traces.push(Trace {
-                name: format!("EKF {label} mount {axis} correction [deg/update]"),
+                name: format!("EKF {label} mount psi_c {axis} correction [deg/update]"),
                 points: points[diag_i * 3 + axis_i].clone(),
             });
         }
@@ -1685,10 +1656,10 @@ fn append_reference_motion_traces(data: &mut PlotData, samples: &[GenericReferen
     for sample in samples {
         push_motion_triplet(
             sample.t_s,
-            sample.gyro_vehicle_radps.map(f64::to_degrees),
+            sample.gyro_car_radps.map(f64::to_degrees),
             &mut gyro,
         );
-        push_motion_triplet(sample.t_s, sample.accel_vehicle_mps2, &mut accel);
+        push_motion_triplet(sample.t_s, sample.accel_car_mps2, &mut accel);
     }
     let mut gyro_traces = axis_traces_deg_per_s("Reference angular velocity", gyro);
     gyro_traces.extend(std::mem::take(&mut data.vehicle_motion_gyro));
@@ -1711,39 +1682,47 @@ fn append_ekf_motion_sample(
         push_motion_triplet(t_s, [0.0; 3], accel);
         return;
     };
-    let (gyro_vehicle, accel_vehicle) = ekf_vehicle_motion(sample, ekf);
+    let (gyro_vehicle, accel_vehicle) = ekf_car_motion(sample, ekf);
     push_motion_triplet(t_s, gyro_vehicle.map(f64::to_degrees), gyro);
     push_motion_triplet(t_s, accel_vehicle, accel);
 }
 
-fn ekf_vehicle_motion(
+fn ekf_car_motion(
+    sample: &GenericImuSample,
+    ekf: &sensor_fusion::ekf::State,
+) -> ([f64; 3], [f64; 3]) {
+    let (gyro_car, specific_force_car) = car_motion_inputs(sample, ekf);
+    let acceleration_car =
+        gravity_compensate_car_accel(ekf_car_attitude_q(ekf), specific_force_car);
+    (gyro_car, acceleration_car)
+}
+
+/// Corrected angular rate and specific force in car axes, before adding gravity.
+fn car_motion_inputs(
     sample: &GenericImuSample,
     ekf: &sensor_fusion::ekf::State,
 ) -> ([f64; 3], [f64; 3]) {
     let n = &ekf.nominal;
-    let q_bv = [
-        n.q_bv0 as f64,
-        n.q_bv1 as f64,
-        n.q_bv2 as f64,
-        n.q_bv3 as f64,
+    let q_cs = [
+        n.q_cs0 as f64,
+        n.q_cs1 as f64,
+        n.q_cs2 as f64,
+        n.q_cs3 as f64,
     ];
-    let q_vehicle_to_ned = ekf_vehicle_attitude_q(ekf);
-    let gyro_body = [
-        sample.gyro_radps[0] - n.bgx as f64,
-        sample.gyro_radps[1] - n.bgy as f64,
-        sample.gyro_radps[2] - n.bgz as f64,
+    let gyro_sensor = [
+        sample.gyro_radps[0] + n.b_wx as f64,
+        sample.gyro_radps[1] + n.b_wy as f64,
+        sample.gyro_radps[2] + n.b_wz as f64,
     ];
-    let accel_body = [
-        sample.accel_mps2[0] - n.bax as f64,
-        sample.accel_mps2[1] - n.bay as f64,
-        sample.accel_mps2[2] - n.baz as f64,
+    let specific_force_sensor = [
+        sample.accel_mps2[0] + n.b_fx as f64,
+        sample.accel_mps2[1] + n.b_fy as f64,
+        sample.accel_mps2[2] + n.b_fz as f64,
     ];
-    let gyro_vehicle = rotate_body_to_vehicle(q_bv, gyro_body);
-    let accel_vehicle = gravity_compensate_vehicle_accel(
-        q_vehicle_to_ned,
-        rotate_body_to_vehicle(q_bv, accel_body),
-    );
-    (gyro_vehicle, accel_vehicle)
+    (
+        rotate_sensor_to_car(q_cs, gyro_sensor),
+        rotate_sensor_to_car(q_cs, specific_force_sensor),
+    )
 }
 
 fn speed_bump_detector_sample(
@@ -1753,14 +1732,14 @@ fn speed_bump_detector_sample(
     ref_gnss: Option<GenericGnssSample>,
 ) -> Option<SpeedBumpSample> {
     let ekf = fusion.ekf()?;
-    let (_, accel_vehicle) = ekf_vehicle_motion(sample, ekf);
+    let (_, accel_vehicle) = ekf_car_motion(sample, ekf);
     let display_vel = ekf_display_velocity_ned(fusion, ekf, ref_gnss);
-    let q_vehicle = ekf_vehicle_attitude_q(ekf);
+    let q_car = ekf_car_attitude_q(ekf);
     let (_, pitch_deg, _) = quat_rpy_deg(
-        q_vehicle[0] as f32,
-        q_vehicle[1] as f32,
-        q_vehicle[2] as f32,
-        q_vehicle[3] as f32,
+        q_car[0] as f32,
+        q_car[1] as f32,
+        q_car[2] as f32,
+        q_car[3] as f32,
     );
     Some(SpeedBumpSample {
         t_s: t_s as f32,
@@ -1777,16 +1756,18 @@ fn trip_stats_sample(
     gnss_height_m: Option<f32>,
 ) -> Option<TripSample> {
     let ekf = fusion.ekf()?;
-    let velocity_vehicle = ekf_vehicle_velocity(ekf);
-    let (_, accel_vehicle) = ekf_vehicle_motion(sample, ekf);
+    let velocity_vehicle = ekf_car_velocity(ekf);
+    let (_, specific_force_car) = car_motion_inputs(sample, ekf);
+    let acceleration_car =
+        gravity_compensate_car_accel(ekf_car_attitude_q(ekf), specific_force_car);
     Some(TripSample {
         t_s: t_s as f32,
         speed_mps: velocity_vehicle[0].hypot(velocity_vehicle[1]) as f32,
         forward_velocity_mps: velocity_vehicle[0] as f32,
         height_m: gnss_height_m,
         height_frame_id: 0,
-        longitudinal_accel_mps2: accel_vehicle[0] as f32,
-        lateral_accel_mps2: accel_vehicle[1] as f32,
+        longitudinal_accel_mps2: acceleration_car[0] as f32,
+        lateral_accel_mps2: specific_force_car[1] as f32,
     })
 }
 
@@ -1805,7 +1786,7 @@ fn gnss_height_from_fixed_ned(
 
 fn reverse_detector_sample(t_s: f64, fusion: &SensorFusion) -> Option<ReverseSample> {
     let ekf = fusion.ekf()?;
-    let velocity_vehicle = ekf_vehicle_velocity(ekf);
+    let velocity_vehicle = ekf_car_velocity(ekf);
     Some(ReverseSample {
         t_s: t_s as f32,
         forward_velocity_mps: velocity_vehicle[0] as f32,
@@ -1876,7 +1857,7 @@ fn roughness_level_value(level: RoadRoughnessLevel) -> f64 {
 
 fn harsh_longitudinal_sample(t_s: f64, fusion: &SensorFusion) -> Option<HarshLongitudinalSample> {
     let ekf = fusion.ekf()?;
-    let velocity_vehicle = ekf_vehicle_velocity(ekf);
+    let velocity_vehicle = ekf_car_velocity(ekf);
     Some(HarshLongitudinalSample {
         t_s: t_s as f32,
         forward_velocity_mps: velocity_vehicle[0] as f32,
@@ -1889,15 +1870,15 @@ fn harsh_corner_sample(
     fusion: &SensorFusion,
 ) -> Option<(HarshCornerSample, f32)> {
     let ekf = fusion.ekf()?;
-    let velocity_vehicle = ekf_vehicle_velocity(ekf);
-    let (gyro_vehicle, accel_vehicle) = ekf_vehicle_motion(sample, ekf);
+    let velocity_vehicle = ekf_car_velocity(ekf);
+    let (gyro_car, specific_force_car) = car_motion_inputs(sample, ekf);
     Some((
         HarshCornerSample {
             t_s: t_s as f32,
             speed_mps: velocity_vehicle[0].hypot(velocity_vehicle[1]) as f32,
-            lateral_accel_mps2: accel_vehicle[1] as f32,
+            lateral_accel_mps2: specific_force_car[1] as f32,
         },
-        gyro_vehicle[2] as f32,
+        gyro_car[2] as f32,
     ))
 }
 
@@ -2162,32 +2143,26 @@ fn windowed_mini_trace(name: &str, source: &[[f64; 2]], start_t_s: f64, end_t_s:
     }
 }
 
-fn ekf_vehicle_velocity(ekf: &sensor_fusion::ekf::State) -> [f64; 3] {
-    let q_vehicle_to_ned = ekf_vehicle_attitude_q(ekf);
+fn ekf_car_velocity(ekf: &sensor_fusion::ekf::State) -> [f64; 3] {
+    let q_car_to_ned = ekf_car_attitude_q(ekf);
     let velocity_ned = [
         ekf.nominal.vn as f64,
         ekf.nominal.ve as f64,
         ekf.nominal.vd as f64,
     ];
-    quat_rotate(quat_conj(q_vehicle_to_ned), velocity_ned)
+    quat_rotate(quat_conj(q_car_to_ned), velocity_ned)
 }
 
-fn rotate_body_to_vehicle(q_bv: [f64; 4], value_body: [f64; 3]) -> [f64; 3] {
-    quat_rotate(quat_conj(q_bv), value_body)
+fn rotate_sensor_to_car(q_cs: [f64; 4], value_sensor: [f64; 3]) -> [f64; 3] {
+    quat_rotate(q_cs, value_sensor)
 }
 
-fn gravity_compensate_vehicle_accel(
-    q_vehicle_to_ned: [f64; 4],
-    specific_force_vehicle: [f64; 3],
-) -> [f64; 3] {
-    let gravity_vehicle = quat_rotate(
-        quat_conj(q_vehicle_to_ned),
-        [0.0, 0.0, STANDARD_GRAVITY_MPS2],
-    );
+fn gravity_compensate_car_accel(q_car_to_ned: [f64; 4], specific_force_car: [f64; 3]) -> [f64; 3] {
+    let gravity_car = quat_rotate(quat_conj(q_car_to_ned), [0.0, 0.0, STANDARD_GRAVITY_MPS2]);
     [
-        specific_force_vehicle[0] + gravity_vehicle[0],
-        specific_force_vehicle[1] + gravity_vehicle[1],
-        specific_force_vehicle[2] + gravity_vehicle[2],
+        specific_force_car[0] + gravity_car[0],
+        specific_force_car[1] + gravity_car[1],
+        specific_force_car[2] + gravity_car[2],
     ]
 }
 
@@ -2236,13 +2211,13 @@ fn append_ekf_sample(
     mount_roll: &mut Vec<[f64; 2]>,
     mount_pitch: &mut Vec<[f64; 2]>,
     mount_yaw: &mut Vec<[f64; 2]>,
-    bgx: &mut Vec<[f64; 2]>,
-    bgy: &mut Vec<[f64; 2]>,
-    bgz: &mut Vec<[f64; 2]>,
-    accel_bias_x: &mut Vec<[f64; 2]>,
-    accel_bias_y: &mut Vec<[f64; 2]>,
-    accel_bias_z: &mut Vec<[f64; 2]>,
-    cov: &mut [Vec<[f64; 2]>; 18],
+    b_wx: &mut Vec<[f64; 2]>,
+    b_wy: &mut Vec<[f64; 2]>,
+    b_wz: &mut Vec<[f64; 2]>,
+    accel_correction_x: &mut Vec<[f64; 2]>,
+    accel_correction_y: &mut Vec<[f64; 2]>,
+    accel_correction_z: &mut Vec<[f64; 2]>,
+    cov: &mut [Vec<[f64; 2]>; 21],
     mount_dx: &mut [Vec<[f64; 2]>; 3],
     last_update_count: &mut u32,
     nhc_mount_dx: &mut [Vec<[f64; 2]>; 6],
@@ -2269,57 +2244,61 @@ fn append_ekf_sample(
     vel_e.push([t_s, display_vel[1]]);
     vel_d.push([t_s, display_vel[2]]);
 
-    let q_vehicle = ekf_vehicle_attitude_q(ekf);
+    let q_car = ekf_car_attitude_q(ekf);
     let (r, p, y) = quat_rpy_deg(
-        q_vehicle[0] as f32,
-        q_vehicle[1] as f32,
-        q_vehicle[2] as f32,
-        q_vehicle[3] as f32,
+        q_car[0] as f32,
+        q_car[1] as f32,
+        q_car[2] as f32,
+        q_car[3] as f32,
     );
     roll.push([t_s, r]);
     pitch.push([t_s, p]);
     yaw.push([t_s, y]);
 
-    let q_bv = [
-        ekf.nominal.q_bv0 as f64,
-        ekf.nominal.q_bv1 as f64,
-        ekf.nominal.q_bv2 as f64,
-        ekf.nominal.q_bv3 as f64,
+    let q_cs = [
+        ekf.nominal.q_cs0 as f64,
+        ekf.nominal.q_cs1 as f64,
+        ekf.nominal.q_cs2 as f64,
+        ekf.nominal.q_cs3 as f64,
     ];
-    let (mr, mp, my) = q_bv_to_reference_mount_rpy(q_bv);
+    let (mr, mp, my) = q_cs_to_mount_rpy(q_cs);
     mount_roll.push([t_s, mr]);
     mount_pitch.push([t_s, mp]);
     mount_yaw.push([t_s, my]);
 
-    bgx.push([t_s, (ekf.nominal.bgx as f64).to_degrees()]);
-    bgy.push([t_s, (ekf.nominal.bgy as f64).to_degrees()]);
-    bgz.push([t_s, (ekf.nominal.bgz as f64).to_degrees()]);
-    accel_bias_x.push([t_s, ekf.nominal.bax as f64]);
-    accel_bias_y.push([t_s, ekf.nominal.bay as f64]);
-    accel_bias_z.push([t_s, ekf.nominal.baz as f64]);
-    for (i, trace) in cov.iter_mut().enumerate() {
+    b_wx.push([t_s, (ekf.nominal.b_wx as f64).to_degrees()]);
+    b_wy.push([t_s, (ekf.nominal.b_wy as f64).to_degrees()]);
+    b_wz.push([t_s, (ekf.nominal.b_wz as f64).to_degrees()]);
+    accel_correction_x.push([t_s, ekf.nominal.b_fx as f64]);
+    accel_correction_y.push([t_s, ekf.nominal.b_fy as f64]);
+    accel_correction_z.push([t_s, ekf.nominal.b_fz as f64]);
+    for (i, trace) in cov.iter_mut().take(18).enumerate() {
         trace.push([t_s, ekf.p[i][i].max(0.0).sqrt() as f64]);
+    }
+    let car_cov = ekf.car_attitude_covariance();
+    for axis in 0..3 {
+        cov[18 + axis].push([t_s, car_cov[axis][axis].max(0.0).sqrt() as f64]);
     }
     let diag = ekf.update_diag;
     if diag.total_updates != *last_update_count {
-        mount_dx[0].push([t_s, (diag.last_dx_mount_roll as f64).to_degrees()]);
-        mount_dx[1].push([t_s, (diag.last_dx_mount_pitch as f64).to_degrees()]);
-        mount_dx[2].push([t_s, (diag.last_dx_mount_yaw as f64).to_degrees()]);
+        mount_dx[0].push([t_s, (diag.last_dx_psi_cx as f64).to_degrees()]);
+        mount_dx[1].push([t_s, (diag.last_dx_psi_cy as f64).to_degrees()]);
+        mount_dx[2].push([t_s, (diag.last_dx_psi_cz as f64).to_degrees()]);
         *last_update_count = diag.total_updates;
     }
     for (diag_i, (diag_type, label)) in NHC_DIAG_TYPES.iter().copied().enumerate() {
         if diag.type_counts[diag_type] != last_type_counts[diag_type] {
             nhc_mount_dx[diag_i * 3].push([
                 t_s,
-                (diag.last_dx_mount_roll_by_type[diag_type] as f64).to_degrees(),
+                (diag.last_dx_psi_cx_by_type[diag_type] as f64).to_degrees(),
             ]);
             nhc_mount_dx[diag_i * 3 + 1].push([
                 t_s,
-                (diag.last_dx_mount_pitch_by_type[diag_type] as f64).to_degrees(),
+                (diag.last_dx_psi_cy_by_type[diag_type] as f64).to_degrees(),
             ]);
             nhc_mount_dx[diag_i * 3 + 2].push([
                 t_s,
-                (diag.last_dx_mount_yaw_by_type[diag_type] as f64).to_degrees(),
+                (diag.last_dx_psi_cz_by_type[diag_type] as f64).to_degrees(),
             ]);
             nhc_innovation[diag_i].push([t_s, diag.last_innovation_by_type[diag_type] as f64]);
             nhc_nis[diag_i].push([t_s, diag.last_nis_by_type[diag_type] as f64]);
@@ -2329,9 +2308,9 @@ fn append_ekf_sample(
                 label,
                 diag.last_innovation_by_type[diag_type],
                 diag.last_nis_by_type[diag_type],
-                diag.last_dx_mount_roll_by_type[diag_type],
-                diag.last_dx_mount_pitch_by_type[diag_type],
-                diag.last_dx_mount_yaw_by_type[diag_type],
+                diag.last_dx_psi_cx_by_type[diag_type],
+                diag.last_dx_psi_cy_by_type[diag_type],
+                diag.last_dx_psi_cz_by_type[diag_type],
                 &ekf.p,
             ));
             last_type_counts[diag_type] = diag.type_counts[diag_type];
@@ -2417,13 +2396,8 @@ fn ekf_display_velocity_ned(
     ]
 }
 
-fn ekf_vehicle_attitude_q(ekf: &sensor_fusion::ekf::State) -> [f64; 4] {
-    as_q64([
-        ekf.nominal.q0,
-        ekf.nominal.q1,
-        ekf.nominal.q2,
-        ekf.nominal.q3,
-    ])
+fn ekf_car_attitude_q(ekf: &sensor_fusion::ekf::State) -> [f64; 4] {
+    as_q64(ekf.nominal.car_attitude_quaternion())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2432,15 +2406,15 @@ fn ekf_nhc_inspector_sample(
     label: &str,
     innovation: f32,
     nis: f32,
-    mount_roll_dx_rad: f32,
-    mount_pitch_dx_rad: f32,
-    mount_yaw_dx_rad: f32,
+    psi_cx_dx_rad: f32,
+    psi_cy_dx_rad: f32,
+    psi_cz_dx_rad: f32,
     p: &[[f32; 18]; 18],
 ) -> UpdateInspectorSample {
     let contributions = [
-        ("mount roll", mount_roll_dx_rad),
-        ("mount pitch", mount_pitch_dx_rad),
-        ("mount yaw", mount_yaw_dx_rad),
+        ("psi_c X", psi_cx_dx_rad),
+        ("psi_c Y", psi_cy_dx_rad),
+        ("psi_c Z", psi_cz_dx_rad),
     ]
     .into_iter()
     .map(|(state, value)| StateContribution {
@@ -2463,29 +2437,33 @@ fn ekf_nhc_inspector_sample(
 
 fn ekf_mount_correlations(p: &[[f32; 18]; 18]) -> Vec<StateCorrelation> {
     const STATES: [(&str, &str, usize, f64); 18] = [
-        ("att roll", "attitude", 0, 1.0),
-        ("att pitch", "attitude", 1, 1.0),
-        ("att yaw", "attitude", 2, 1.0),
+        ("pos N", "position", 0, 1.0),
+        ("pos E", "position", 1, 1.0),
+        ("pos D", "position", 2, 1.0),
         ("vel N", "velocity", 3, 1.0),
         ("vel E", "velocity", 4, 1.0),
         ("vel D", "velocity", 5, 1.0),
-        ("pos N", "position", 6, 1.0),
-        ("pos E", "position", 7, 1.0),
-        ("pos D", "position", 8, 1.0),
-        ("gyro bias X", "gyro bias", 9, 1.0),
-        ("gyro bias Y", "gyro bias", 10, 1.0),
-        ("gyro bias Z", "gyro bias", 11, 1.0),
-        ("accel bias X", "accel bias", 12, 1.0),
-        ("accel bias Y", "accel bias", 13, 1.0),
-        ("accel bias Z", "accel bias", 14, 1.0),
-        ("mount roll", "mount", 15, 1.0),
-        ("mount pitch", "mount", 16, 1.0),
-        ("mount yaw", "mount", 17, 1.0),
+        ("psi_n X", "sensor attitude", 6, 1.0),
+        ("psi_n Y", "sensor attitude", 7, 1.0),
+        ("psi_n Z", "sensor attitude", 8, 1.0),
+        ("b_f X", "accel correction", 9, 1.0),
+        ("b_f Y", "accel correction", 10, 1.0),
+        ("b_f Z", "accel correction", 11, 1.0),
+        ("b_w X", "gyro correction", 12, 1.0),
+        ("b_w Y", "gyro correction", 13, 1.0),
+        ("b_w Z", "gyro correction", 14, 1.0),
+        ("psi_c X", "mount", 15, 1.0),
+        ("psi_c Y", "mount", 16, 1.0),
+        ("psi_c Z", "mount", 17, 1.0),
     ];
     covariance_mount_correlations(
         p,
         &STATES,
-        &[(15, "roll", 1.0), (16, "pitch", 1.0), (17, "yaw", 1.0)],
+        &[
+            (15, "psi_c X", 1.0),
+            (16, "psi_c Y", 1.0),
+            (17, "psi_c Z", 1.0),
+        ],
     )
 }
 
@@ -2537,19 +2515,19 @@ fn sigma_rad_points_to_deg(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
     points.iter().map(|p| [p[0], p[1].to_degrees()]).collect()
 }
 
-fn ekf_nonbias_sigma_traces(ekf_cov: &[Vec<[f64; 2]>; 18]) -> Vec<Trace> {
+fn ekf_navigation_sigma_traces(ekf_cov: &[Vec<[f64; 2]>; 21]) -> Vec<Trace> {
     vec![
         Trace {
-            name: "EKF attitude roll sigma [deg]".to_string(),
-            points: sigma_rad_points_to_deg(&ekf_cov[0]),
+            name: "EKF car attitude roll sigma [deg]".to_string(),
+            points: sigma_rad_points_to_deg(&ekf_cov[18]),
         },
         Trace {
-            name: "EKF attitude pitch sigma [deg]".to_string(),
-            points: sigma_rad_points_to_deg(&ekf_cov[1]),
+            name: "EKF car attitude pitch sigma [deg]".to_string(),
+            points: sigma_rad_points_to_deg(&ekf_cov[19]),
         },
         Trace {
-            name: "EKF attitude yaw sigma [deg]".to_string(),
-            points: sigma_rad_points_to_deg(&ekf_cov[2]),
+            name: "EKF car attitude yaw sigma [deg]".to_string(),
+            points: sigma_rad_points_to_deg(&ekf_cov[20]),
         },
         Trace {
             name: "EKF velocity N sigma [m/s]".to_string(),
@@ -2565,56 +2543,47 @@ fn ekf_nonbias_sigma_traces(ekf_cov: &[Vec<[f64; 2]>; 18]) -> Vec<Trace> {
         },
         Trace {
             name: "EKF position N sigma [m]".to_string(),
-            points: ekf_cov[6].clone(),
+            points: ekf_cov[0].clone(),
         },
         Trace {
             name: "EKF position E sigma [m]".to_string(),
-            points: ekf_cov[7].clone(),
+            points: ekf_cov[1].clone(),
         },
         Trace {
             name: "EKF position D sigma [m]".to_string(),
-            points: ekf_cov[8].clone(),
+            points: ekf_cov[2].clone(),
+        },
+        Trace {
+            name: "EKF sensor psi_n X sigma [deg]".to_string(),
+            points: sigma_rad_points_to_deg(&ekf_cov[6]),
+        },
+        Trace {
+            name: "EKF sensor psi_n Y sigma [deg]".to_string(),
+            points: sigma_rad_points_to_deg(&ekf_cov[7]),
+        },
+        Trace {
+            name: "EKF sensor psi_n Z sigma [deg]".to_string(),
+            points: sigma_rad_points_to_deg(&ekf_cov[8]),
         },
     ]
 }
 
-fn push_update_contrib(
-    t: f64,
-    q_start: [f32; 4],
-    q_after: Option<[f32; 4]>,
-    roll: &mut Vec<[f64; 2]>,
-    pitch: &mut Vec<[f64; 2]>,
-    yaw: &mut Vec<[f64; 2]>,
-) {
+/// Car-local left rotation vector for a single update, independent of mount Euler angles.
+fn local_update_correction_deg(q_start: [f32; 4], q_after: Option<[f32; 4]>) -> [f64; 3] {
     let Some(q_after) = q_after else {
-        roll.push([t, 0.0]);
-        pitch.push([t, 0.0]);
-        yaw.push([t, 0.0]);
-        return;
+        return [0.0; 3];
     };
-    let before = quat_rpy_deg(q_start[0], q_start[1], q_start[2], q_start[3]);
-    let after = quat_rpy_deg(q_after[0], q_after[1], q_after[2], q_after[3]);
-    roll.push([t, wrap_deg(after.0 - before.0)]);
-    pitch.push([t, wrap_deg(after.1 - before.1)]);
-    yaw.push([t, wrap_deg(after.2 - before.2)]);
-}
-
-fn push_update_contrib_roll_pitch(
-    t: f64,
-    q_start: [f32; 4],
-    q_after: Option<[f32; 4]>,
-    roll: &mut Vec<[f64; 2]>,
-    pitch: &mut Vec<[f64; 2]>,
-) {
-    let Some(q_after) = q_after else {
-        roll.push([t, 0.0]);
-        pitch.push([t, 0.0]);
-        return;
+    let mut dq = quat_mul(as_q64(q_after), quat_conj(as_q64(q_start)));
+    if dq[0] < 0.0 {
+        dq = dq.map(|v| -v);
+    }
+    let sin_half_angle = dq[1].hypot(dq[2]).hypot(dq[3]);
+    let scale = if sin_half_angle > 1.0e-12 {
+        2.0 * sin_half_angle.atan2(dq[0]) / sin_half_angle
+    } else {
+        2.0
     };
-    let before = quat_rpy_deg(q_start[0], q_start[1], q_start[2], q_start[3]);
-    let after = quat_rpy_deg(q_after[0], q_after[1], q_after[2], q_after[3]);
-    roll.push([t, wrap_deg(after.0 - before.0)]);
-    pitch.push([t, wrap_deg(after.1 - before.1)]);
+    [dq[1], dq[2], dq[3]].map(|v| (v * scale).to_degrees())
 }
 
 fn vec3_norm_f32(v: [f32; 3]) -> f32 {
@@ -2844,14 +2813,161 @@ mod tests {
     use super::*;
 
     #[test]
+    fn alignment_contributions_use_each_updates_car_local_axes() {
+        use crate::eval::gnss_ins::quat_from_rpy_deg;
+
+        let q_start = quat_from_rpy_deg(25.0, 90.0, -40.0);
+        let q_yaw = quat_mul(quat_from_rpy_deg(0.0, 0.0, 30.0), q_start);
+        let q_turn = quat_mul(quat_from_rpy_deg(4.0, 0.0, 0.0), q_yaw);
+        let yaw =
+            local_update_correction_deg(q_start.map(|v| v as f32), Some(q_yaw.map(|v| v as f32)));
+        let turn =
+            local_update_correction_deg(q_yaw.map(|v| v as f32), Some(q_turn.map(|v| -v as f32)));
+        for (actual, expected) in yaw.into_iter().zip([0.0, 0.0, 30.0]) {
+            assert!((actual - expected).abs() < 1.0e-5);
+        }
+        for (actual, expected) in turn.into_iter().zip([4.0, 0.0, 0.0]) {
+            assert!((actual - expected).abs() < 1.0e-5);
+        }
+        assert_eq!(
+            local_update_correction_deg(q_start.map(|v| v as f32), None),
+            [0.0; 3]
+        );
+    }
+
+    #[test]
     fn reference_mount_rpy_round_trips_to_seed_quaternion() {
         let rpy = [4.5, -2.25, 7.75];
-        let q_bv = reference_mount_rpy_to_q_bv(rpy);
-        let round_trip = q_bv_to_reference_mount_rpy(q_bv);
+        let q_cs = legacy_reference_mount_rpy_to_q_cs(rpy);
+        let round_trip = q_cs_to_legacy_reference_mount_rpy(q_cs);
 
         assert!((wrap_deg(round_trip.0 - rpy[0])).abs() < 1.0e-9);
         assert!((wrap_deg(round_trip.1 - rpy[1])).abs() < 1.0e-9);
         assert!((wrap_deg(round_trip.2 - rpy[2])).abs() < 1.0e-9);
+    }
+
+    #[test]
+    fn recorded_flu_mount_is_converted_to_frd_without_changing_live_mount_angles() {
+        use crate::visualizer::math::{mat_vec, rot_zyx};
+
+        let legacy_rpy = [24.0_f64, -17.0, 63.0];
+        let sensor_vector = [0.4, -1.2, 2.3];
+        let car_flu = mat_vec(
+            rot_zyx(
+                legacy_rpy[2].to_radians(),
+                legacy_rpy[1].to_radians(),
+                legacy_rpy[0].to_radians(),
+            ),
+            sensor_vector,
+        );
+        let expected_frd = [car_flu[0], -car_flu[1], -car_flu[2]];
+        let imported = legacy_reference_mount_rpy_to_q_cs(legacy_rpy);
+        for (actual, expected) in quat_rotate(imported, sensor_vector)
+            .into_iter()
+            .zip(expected_frd)
+        {
+            assert!((actual - expected).abs() < 1.0e-12);
+        }
+
+        let live = mount_rpy_to_q_cs(legacy_rpy);
+        for (actual, expected) in quat_rotate(live, sensor_vector).into_iter().zip(car_flu) {
+            assert!((actual - expected).abs() < 1.0e-12);
+        }
+        assert_eq!(mount_rpy_to_q_cs([0.0; 3]), [1.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn displayed_car_motion_adds_sensor_corrections_before_mount_rotation() {
+        use sensor_fusion::ekf::{NominalState, State};
+
+        let q_cs = mount_rpy_to_q_cs([23.0, -16.0, 41.0]);
+        let q_nc = mount_rpy_to_q_cs([-8.0, 11.0, -57.0]);
+        let q_ns = quat_mul(q_nc, q_cs);
+        let angular_rate_car = [0.4, -0.2, 0.7];
+        let acceleration_car = [1.2, -0.6, 0.3];
+        let gravity_car = quat_rotate(quat_conj(q_nc), [0.0, 0.0, STANDARD_GRAVITY_MPS2]);
+        let force_car = std::array::from_fn(|i| acceleration_car[i] - gravity_car[i]);
+        let gyro_sensor = quat_rotate(quat_conj(q_cs), angular_rate_car);
+        let force_sensor = quat_rotate(quat_conj(q_cs), force_car);
+        let gyro_correction = [0.03_f32, -0.04, 0.05];
+        let force_correction = [0.2_f32, -0.3, 0.4];
+        let ekf = State {
+            nominal: NominalState {
+                q_ns0: q_ns[0] as f32,
+                q_ns1: q_ns[1] as f32,
+                q_ns2: q_ns[2] as f32,
+                q_ns3: q_ns[3] as f32,
+                q_cs0: q_cs[0] as f32,
+                q_cs1: q_cs[1] as f32,
+                q_cs2: q_cs[2] as f32,
+                q_cs3: q_cs[3] as f32,
+                b_wx: gyro_correction[0],
+                b_wy: gyro_correction[1],
+                b_wz: gyro_correction[2],
+                b_fx: force_correction[0],
+                b_fy: force_correction[1],
+                b_fz: force_correction[2],
+                ..NominalState::default()
+            },
+            ..State::default()
+        };
+        let sample = GenericImuSample {
+            t_s: 1.0,
+            gyro_radps: std::array::from_fn(|i| gyro_sensor[i] - gyro_correction[i] as f64),
+            accel_mps2: std::array::from_fn(|i| force_sensor[i] - force_correction[i] as f64),
+        };
+        let (gyro, acceleration) = ekf_car_motion(&sample, &ekf);
+        for (actual, expected) in gyro.into_iter().zip(angular_rate_car) {
+            assert!((actual - expected).abs() < 1.0e-6);
+        }
+        for (actual, expected) in acceleration.into_iter().zip(acceleration_car) {
+            assert!((actual - expected).abs() < 2.0e-6);
+        }
+        assert!(quat_angle_deg(ekf_car_attitude_q(&ekf), q_nc) < 1.0e-5);
+    }
+
+    #[test]
+    fn banked_corner_uses_passenger_side_load_without_removing_bank_gravity() {
+        let roll = 30.0_f64.to_radians();
+        let speed_mps = 10.0;
+        // A balanced bank supports this horizontal centripetal acceleration
+        // with no passenger side-load: a_lat cos(roll) - g sin(roll) = 0.
+        let centripetal_mps2 = STANDARD_GRAVITY_MPS2 * roll.tan();
+        let mut fusion = SensorFusion::with_mount([1.0, 0.0, 0.0, 0.0]);
+        fusion.process_gnss(sensor_fusion::GnssSample {
+            t_s: 1.0,
+            lat_deg: 32.0,
+            lon_deg: 120.0,
+            height_m: 20.0,
+            vel_ned_mps: [speed_mps as f32, 0.0, 0.0],
+            pos_std_m: [1.0; 3],
+            vel_std_mps: [0.1; 3],
+            heading_rad: Some(0.0),
+        });
+        // Keep the sensor axes aligned with NED at this instant and bank the
+        // car relative to them. The car attitude is q_nc = q_ns q_sc.
+        fusion.analysis_set_ekf_mount_quat(
+            mount_rpy_to_q_cs([-30.0, 0.0, 0.0]).map(|value| value as f32),
+        );
+        let sample = GenericImuSample {
+            t_s: 1.0,
+            gyro_radps: [0.0, 0.0, centripetal_mps2 / speed_mps],
+            accel_mps2: [0.0, centripetal_mps2, -STANDARD_GRAVITY_MPS2],
+        };
+
+        let (corner, _) = harsh_corner_sample(1.0, &sample, &fusion).unwrap();
+        let trip = trip_stats_sample(1.0, &sample, &fusion, None).unwrap();
+        let (_, acceleration_car) = ekf_car_motion(&sample, fusion.ekf().unwrap());
+        assert!(corner.lateral_accel_mps2.abs() < 2.0e-6);
+        assert!(trip.lateral_accel_mps2.abs() < 2.0e-6);
+        assert!((acceleration_car[1] - centripetal_mps2 * roll.cos()).abs() < 2.0e-6);
+        assert!(acceleration_car[1] > 4.0);
+        assert!(trip.longitudinal_accel_mps2.abs() < 2.0e-6);
+
+        // The same horizontal turn without a bank does create side-load.
+        fusion.analysis_set_ekf_mount_quat([1.0, 0.0, 0.0, 0.0]);
+        let (unbanked, _) = harsh_corner_sample(1.0, &sample, &fusion).unwrap();
+        assert!((unbanked.lateral_accel_mps2 as f64 - centripetal_mps2).abs() < 2.0e-6);
     }
 
     #[test]
@@ -2878,8 +2994,8 @@ mod tests {
             reference_motion: Vec::new(),
         };
 
-        let seed = reference_mount_seed_q_bv(&replay, VisualizerMountMode::Manual).unwrap();
-        let round_trip = q_bv_to_reference_mount_rpy([
+        let seed = reference_mount_seed_q_cs(&replay, VisualizerMountMode::Manual).unwrap();
+        let round_trip = q_cs_to_legacy_reference_mount_rpy([
             seed[0] as f64,
             seed[1] as f64,
             seed[2] as f64,
@@ -2889,7 +3005,7 @@ mod tests {
         assert!((wrap_deg(round_trip.0 - 2.0)).abs() < 1.0e-6);
         assert!((wrap_deg(round_trip.1 + 4.0)).abs() < 1.0e-6);
         assert!((wrap_deg(round_trip.2 - 6.0)).abs() < 1.0e-6);
-        assert!(reference_mount_seed_q_bv(&replay, VisualizerMountMode::Auto).is_none());
+        assert!(reference_mount_seed_q_cs(&replay, VisualizerMountMode::Auto).is_none());
     }
 
     #[test]
@@ -2919,21 +3035,21 @@ mod tests {
             VisualizerMountMode::Auto,
             GnssOutageConfig::default(),
         );
-        assert!(ref_ctx.reference_mount_seed_q_bv().is_some());
-        assert!(internal_ctx.reference_mount_seed_q_bv().is_none());
+        assert!(ref_ctx.reference_mount_seed_q_cs().is_some());
+        assert!(internal_ctx.reference_mount_seed_q_cs().is_none());
     }
 
     #[test]
-    fn ekf_nonbias_sigma_traces_use_named_states_and_physical_units() {
-        let mut ekf_cov: [Vec<[f64; 2]>; 18] = std::array::from_fn(|_| Vec::new());
-        ekf_cov[0] = vec![[1.0, std::f64::consts::PI / 180.0]];
+    fn ekf_navigation_sigma_traces_use_named_states_and_physical_units() {
+        let mut ekf_cov: [Vec<[f64; 2]>; 21] = std::array::from_fn(|_| Vec::new());
+        ekf_cov[18] = vec![[1.0, std::f64::consts::PI / 180.0]];
         ekf_cov[3] = vec![[1.0, 2.5]];
-        ekf_cov[6] = vec![[1.0, 12.0]];
+        ekf_cov[0] = vec![[1.0, 12.0]];
 
-        let traces = ekf_nonbias_sigma_traces(&ekf_cov);
+        let traces = ekf_navigation_sigma_traces(&ekf_cov);
 
-        assert_eq!(traces.len(), 9);
-        assert_eq!(traces[0].name, "EKF attitude roll sigma [deg]");
+        assert_eq!(traces.len(), 12);
+        assert_eq!(traces[0].name, "EKF car attitude roll sigma [deg]");
         assert_eq!(traces[3].name, "EKF velocity N sigma [m/s]");
         assert_eq!(traces[6].name, "EKF position N sigma [m]");
         assert!((traces[0].points[0][1] - 1.0).abs() < 1.0e-12);
@@ -2997,18 +3113,19 @@ mod tests {
                 yaw_deg: final_ref[2],
             },
         ];
+        let display_ref = q_cs_to_mount_rpy(legacy_reference_mount_rpy_to_q_cs(final_ref));
         let mut traces = vec![
             Trace {
                 name: "EKF mount roll [deg]".to_string(),
-                points: vec![[10.0, final_ref[0]], [20.0, final_ref[0]]],
+                points: vec![[10.0, display_ref.0], [20.0, display_ref.0]],
             },
             Trace {
                 name: "EKF mount pitch [deg]".to_string(),
-                points: vec![[10.0, final_ref[1]], [20.0, final_ref[1]]],
+                points: vec![[10.0, display_ref.1], [20.0, display_ref.1]],
             },
             Trace {
                 name: "EKF mount yaw [deg]".to_string(),
-                points: vec![[10.0, final_ref[2]], [20.0, final_ref[2]]],
+                points: vec![[10.0, display_ref.2], [20.0, display_ref.2]],
             },
         ];
 

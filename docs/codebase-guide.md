@@ -8,13 +8,13 @@ This page is the fastest way to find the code that owns a behavior.
 | --- | --- | --- |
 | Public fusion API | `sensor_fusion/src/lib.rs`, `sensor_fusion/src/fusion.rs`, `sensor_fusion/src/fusion_types.rs` | `SensorFusion`, input sample types, `Update`, runtime configuration setters |
 | Health and persistence | `sensor_fusion/src/diagnostics.rs`, `sensor_fusion/src/fusion.rs` | `FusionState`, stable/persistable verdict, short/medium/long sleep handling |
-| Alignment | `sensor_fusion/src/align/mod.rs` | stationary tilt initialization, horizontal yaw update, turn gyro refinement |
+| Alignment | `sensor_fusion/src/align/mod.rs`, `sensor_fusion/src/align/initialization.rs` | one-second specific-force gravity seed, horizontal yaw update, turn-gyro tilt refinement |
 | Runtime EKF | `sensor_fusion/src/ekf/mod.rs`, `sensor_fusion/src/ekf/types.rs` | prediction, measurement updates, GNSS gating, NHC, vehicle-roll prior |
 | Generated EKF formulation | `sensor_fusion/src/ekf/formulation.py`, `sensor_fusion/src/ekf/generated/` | symbolic model, generated `F`, `G`, scalar observation rows |
 | Frame tests | `sensor_fusion/src/coordinate_conventions.rs`, `sensor_fusion/tests/` | convention checks and API-level behavior |
 
 The user-facing `SensorFusion` facade is the correct boundary for applications.
-Code outside `sensor_fusion` should feed raw body-frame IMU, GNSS, and optional
+Code outside `sensor_fusion` should feed raw sensor-frame IMU, GNSS, and optional
 vehicle speed samples rather than reaching into EKF internals.
 
 ## Replay And Visualization Path

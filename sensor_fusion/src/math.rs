@@ -23,10 +23,6 @@ pub(crate) fn asin_f32(x: f32) -> f32 {
     libm::asinf(x)
 }
 
-pub(crate) fn ceil_f32(x: f32) -> f32 {
-    libm::ceilf(x)
-}
-
 pub(crate) fn sq_f32(x: f32) -> f32 {
     x * x
 }
@@ -78,7 +74,6 @@ pub(crate) fn quat_multiply_f32(p: [f32; 4], q: [f32; 4]) -> [f32; 4] {
     ]
 }
 
-#[cfg(test)]
 pub(crate) fn quat_conj_f32(q: [f32; 4]) -> [f32; 4] {
     [q[0], -q[1], -q[2], -q[3]]
 }
@@ -186,10 +181,6 @@ pub(crate) fn transpose3_f32(m: [[f32; 3]; 3]) -> [[f32; 3]; 3] {
         [m[0][1], m[1][1], m[2][1]],
         [m[0][2], m[1][2], m[2][2]],
     ]
-}
-
-pub(crate) fn skew3_f32(v: [f32; 3]) -> [[f32; 3]; 3] {
-    [[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]]
 }
 
 pub(crate) fn vec_norm3_f32(v: [f32; 3]) -> f32 {

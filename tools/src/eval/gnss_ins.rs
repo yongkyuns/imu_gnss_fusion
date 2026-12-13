@@ -119,25 +119,25 @@ pub fn as_q64(q: [f32; 4]) -> [f64; 4] {
 
 fn quat_to_rotmat(q: [f64; 4]) -> [[f64; 3]; 3] {
     let q = quat_normalize(q);
-    let q0 = q[0];
-    let q1 = q[1];
-    let q2 = q[2];
-    let q3 = q[3];
+    let q_w = q[0];
+    let q_x = q[1];
+    let q_y = q[2];
+    let q_z = q[3];
     [
         [
-            1.0 - 2.0 * q2 * q2 - 2.0 * q3 * q3,
-            2.0 * (q1 * q2 - q0 * q3),
-            2.0 * (q1 * q3 + q0 * q2),
+            1.0 - 2.0 * q_y * q_y - 2.0 * q_z * q_z,
+            2.0 * (q_x * q_y - q_w * q_z),
+            2.0 * (q_x * q_z + q_w * q_y),
         ],
         [
-            2.0 * (q1 * q2 + q0 * q3),
-            1.0 - 2.0 * q1 * q1 - 2.0 * q3 * q3,
-            2.0 * (q2 * q3 - q0 * q1),
+            2.0 * (q_x * q_y + q_w * q_z),
+            1.0 - 2.0 * q_x * q_x - 2.0 * q_z * q_z,
+            2.0 * (q_y * q_z - q_w * q_x),
         ],
         [
-            2.0 * (q1 * q3 - q0 * q2),
-            2.0 * (q2 * q3 + q0 * q1),
-            1.0 - 2.0 * q1 * q1 - 2.0 * q2 * q2,
+            2.0 * (q_x * q_z - q_w * q_y),
+            2.0 * (q_y * q_z + q_w * q_x),
+            1.0 - 2.0 * q_x * q_x - 2.0 * q_y * q_y,
         ],
     ]
 }

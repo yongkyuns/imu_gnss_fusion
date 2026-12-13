@@ -65,7 +65,7 @@ final class SettingsControlModelTests: XCTestCase {
     }
 
     func testSettingsStateExposesMountMemoryTitles() {
-        let saved = SavedMountCalibration(qBV: .identity, savedAt: Date())!
+        let saved = SavedMountCalibration(qCS: .identity, savedAt: Date())!
         let state = SettingsControlState(
             mountMemorySettings: MountMemorySettings(isEnabled: true, savedCalibration: saved)
         )

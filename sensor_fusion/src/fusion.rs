@@ -5,15 +5,16 @@
 //! `process_imu`, `process_gnss`, and optional vehicle-speed updates; query the
 //! latest initialized state and mount estimates from the accessors.
 //!
-//! The facade bridges the PDF formulations in `docs/`: align estimates the
-//! physical vehicle-to-body mount `q_bv`, with `R(q_bv) = C_bv` and
-//! `x_b = C_bv x_v`, and the runtime filters use that mount inside inertial
-//! propagation so mount errors affect attitude and velocity dynamics directly.
-//! Raw IMU samples stay in the IMU body frame at the public API.
+//! OAN frame conventions are used throughout: raw IMU measurements are in
+//! sensor frame `s`, the fixed mount is sensor-to-car `q_cs`, and the nominal
+//! attitude is sensor-to-NED `q_ns`. Inertial propagation uses sensor attitude
+//! directly. Car observations use `C_cn = C_cs C_sn`.
 
 use crate::ProcessNoise;
+use crate::align::initialization::{GRAVITY_SEED_WINDOW_S, GravitySeed};
 use crate::align::{Align, AlignConfig, AlignUpdateTrace, AlignWindowSummary, GRAVITY_MPS2};
 use crate::diagnostics::{FusionHealth, FusionHealthMonitor, FusionState};
+use crate::ekf::{IDX_B_F, IDX_B_W, IDX_POS_N, IDX_PSI_C, IDX_PSI_N, IDX_VEL_N};
 use crate::fusion_types::RuntimeConfig;
 pub use crate::fusion_types::{
     AlignDebug, Config, GNSS_EVENT_POSITION_ACCURACY_BYPASS,
@@ -35,6 +36,9 @@ use crate::nav::{
 
 const REANCHOR_DISTANCE_M: f32 = 5000.0;
 const RUNTIME_ZERO_SPEED_MPS: f32 = 0.80;
+const RUNTIME_ZERO_GYRO_RADPS: f32 = 0.8_f32.to_radians();
+const RUNTIME_ZERO_ACCEL_NORM_ERR_MPS2: f32 = 0.2;
+const RUNTIME_ZERO_EMA_ALPHA: f32 = 0.05;
 const RUNTIME_NHC_MIN_SPEED_MPS: f32 = 0.05;
 const RUNTIME_NHC_MAX_GYRO_NORM_RADPS: f32 = 0.2;
 const RUNTIME_NHC_MAX_ACCEL_NORM_ERR_MPS2: f32 = 1.0;
@@ -67,14 +71,14 @@ struct Anchor {
 
 #[derive(Clone, Copy, Debug)]
 struct NhcEpoch {
-    r_body_vel_y: f32,
-    r_body_vel_z: f32,
+    r_car_vel_y: f32,
+    r_car_vel_z: f32,
     r_scale: f32,
 }
 
 impl NhcEpoch {
     fn variances(self) -> [f32; 2] {
-        [self.r_body_vel_y, self.r_body_vel_z]
+        [self.r_car_vel_y, self.r_car_vel_z]
     }
 }
 
@@ -87,9 +91,6 @@ pub struct SensorFusion {
     internal_align_enabled: bool,
     align_initialized: bool,
     align: Align,
-    mount_ready: bool,
-    mount_q_bv: Option<[f32; 4]>,
-    ekf_mount_q_bv: Option<[f32; 4]>,
     align_ready_since_t_s: Option<f32>,
     last_imu_t_s: Option<f32>,
     last_imu_sample: Option<ImuSample>,
@@ -105,13 +106,9 @@ pub struct SensorFusion {
     interval_imu_sum_gyro: [f32; 3],
     interval_imu_sum_accel: [f32; 3],
     interval_imu_count: u32,
-    tilt_init_speed_ema: Ema,
-    tilt_init_speed_rate_ema: Ema,
-    tilt_init_course_rate_ema: Ema,
-    tilt_init_gyro_ema: Ema,
-    tilt_init_accel_err_ema: Ema,
-    tilt_init_accel_sum: [f32; 3],
-    tilt_init_sample_count: u32,
+    gravity_seed: GravitySeed,
+    zero_velocity_gyro_ema: Ema,
+    zero_velocity_accel_err_ema: Ema,
     last_align_window: Option<AlignWindowSummary>,
     last_align_trace: Option<AlignUpdateTrace>,
     reanchor_count: u32,
@@ -125,12 +122,12 @@ impl SensorFusion {
         Self::with_config(Config::default())
     }
 
-    /// Creates a fusion pipeline with a manual vehicle-to-body mount quaternion seed.
+    /// Creates a fusion pipeline with a manual sensor-to-car mount quaternion seed.
     ///
-    /// The quaternion must satisfy `R(q_bv) = C_bv`, `x_b = C_bv x_v`.
-    pub fn with_mount(q_bv: [f32; 4]) -> Self {
+    /// The quaternion must satisfy `R(q_cs) = C_cs`, `x_c = C_cs x_s`.
+    pub fn with_mount(q_cs: [f32; 4]) -> Self {
         Self::with_config(Config {
-            mount_mode: MountMode::Manual(q_bv),
+            mount_mode: MountMode::Manual(q_cs),
         })
     }
 
@@ -148,10 +145,7 @@ impl SensorFusion {
             ekf_initialized: false,
             internal_align_enabled: matches!(config.mount_mode, MountMode::Auto),
             align_initialized: false,
-            align: Align::new(cfg.align),
-            mount_ready: false,
-            mount_q_bv: None,
-            ekf_mount_q_bv: None,
+            align: Align::default(),
             align_ready_since_t_s: None,
             last_imu_t_s: None,
             last_imu_sample: None,
@@ -167,43 +161,43 @@ impl SensorFusion {
             interval_imu_sum_gyro: [0.0; 3],
             interval_imu_sum_accel: [0.0; 3],
             interval_imu_count: 0,
-            tilt_init_speed_ema: Ema::default(),
-            tilt_init_speed_rate_ema: Ema::default(),
-            tilt_init_course_rate_ema: Ema::default(),
-            tilt_init_gyro_ema: Ema::default(),
-            tilt_init_accel_err_ema: Ema::default(),
-            tilt_init_accel_sum: [0.0; 3],
-            tilt_init_sample_count: 0,
+            gravity_seed: GravitySeed::default(),
+            zero_velocity_gyro_ema: Ema::default(),
+            zero_velocity_accel_err_ema: Ema::default(),
             last_align_window: None,
             last_align_trace: None,
             reanchor_count: 0,
             last_reanchor: None,
             diagnostics: FusionHealthMonitor::default(),
         };
-        if let MountMode::Manual(q_bv) = config.mount_mode {
-            out.set_misalignment(q_bv);
+        if let MountMode::Manual(q_cs) = config.mount_mode {
+            out.set_misalignment(q_cs);
         }
         out
     }
 
-    /// Replaces the current mount with a manual vehicle-to-body quaternion seed.
+    /// Replaces the current mount with a manual sensor-to-car quaternion seed.
     ///
-    /// The quaternion must satisfy `R(q_bv) = C_bv`, `x_b = C_bv x_v`.
-    pub fn set_misalignment(&mut self, q_bv: [f32; 4]) {
-        let mut q_bv = q_bv;
-        normalize_quat_f32(&mut q_bv);
+    /// The quaternion must satisfy `R(q_cs) = C_cs`, `x_c = C_cs x_s`.
+    /// Sensor attitude is retained; the derived car attitude reflects the new mount.
+    pub fn set_misalignment(&mut self, q_cs: [f32; 4]) {
+        let mut q_cs = q_cs;
+        normalize_quat_f32(&mut q_cs);
         self.internal_align_enabled = false;
-        self.mount_ready = true;
-        self.mount_q_bv = Some(q_bv);
-        self.ekf_mount_q_bv = Some(q_bv);
+        self.align_initialized = false;
+        self.gravity_seed.reset();
+        self.align_prev_gnss = None;
+        self.reset_interval_summary();
+        self.last_align_window = None;
+        self.last_align_trace = None;
         self.align_ready_since_t_s = None;
         self.last_ekf_gnss_fuse_t_s = None;
         self.last_ekf_nhc_t_s = None;
         let n = &mut self.ekf.raw_mut().nominal;
-        n.q_bv0 = q_bv[0];
-        n.q_bv1 = q_bv[1];
-        n.q_bv2 = q_bv[2];
-        n.q_bv3 = q_bv[3];
+        n.q_cs0 = q_cs[0];
+        n.q_cs1 = q_cs[1];
+        n.q_cs2 = q_cs[2];
+        n.q_cs3 = q_cs[3];
         self.ekf.set_freeze_misalignment_states(false);
     }
 
@@ -217,63 +211,50 @@ impl SensorFusion {
 
     /// Replaces the mount-alignment filter configuration.
     ///
-    /// This resets the internal alignment filter and tilt-initialization state, so callers
-    /// should configure it before streaming samples for a replay.
+    /// This resets the standalone alignment filter and gravity seed. Before
+    /// navigation starts, the replacement must converge before handoff. An
+    /// initialized EKF retains ownership of its mount and continues running.
     pub fn set_align_config(&mut self, align: AlignConfig) {
-        self.cfg.align = align;
-        self.cfg.tilt_init.max_gyro_radps = align.max_stationary_gyro_radps;
-        self.cfg.tilt_init.max_accel_norm_err_mps2 = align.max_stationary_accel_norm_err_mps2;
         self.align = Align::new(align);
         self.align_initialized = false;
         self.align_ready_since_t_s = None;
         self.align_prev_gnss = None;
+        self.reset_interval_summary();
         self.last_align_window = None;
         self.last_align_trace = None;
-        if self.internal_align_enabled {
-            self.mount_ready = false;
-            self.mount_q_bv = None;
-        }
-        self.tilt_init_speed_ema = Ema::default();
-        self.tilt_init_speed_rate_ema = Ema::default();
-        self.tilt_init_course_rate_ema = Ema::default();
-        self.tilt_init_gyro_ema = Ema::default();
-        self.tilt_init_accel_err_ema = Ema::default();
-        self.tilt_init_accel_sum = [0.0; 3];
-        self.tilt_init_sample_count = 0;
-        self.last_ekf_gnss_fuse_t_s = None;
-        self.last_ekf_nhc_t_s = None;
+        self.gravity_seed.reset();
     }
 
     /// Sets the nonholonomic vehicle-frame velocity observation variance.
-    pub fn set_r_body_vel(&mut self, r_body_vel: f32) {
-        if r_body_vel.is_finite() && r_body_vel >= 0.0 {
-            self.cfg.r_body_vel_y = r_body_vel;
-            self.cfg.r_body_vel_z = r_body_vel;
+    pub fn set_r_car_vel(&mut self, r_car_vel: f32) {
+        if r_car_vel.is_finite() && r_car_vel >= 0.0 {
+            self.cfg.r_car_vel_y = r_car_vel;
+            self.cfg.r_car_vel_z = r_car_vel;
         }
     }
 
     /// Sets lateral and vertical nonholonomic vehicle-frame velocity
     /// measurement variances for the vehicle Y and Z axes.
-    pub fn set_r_body_vel_yz(&mut self, r_body_vel_y: f32, r_body_vel_z: f32) {
-        if r_body_vel_y.is_finite() && r_body_vel_y >= 0.0 {
-            self.cfg.r_body_vel_y = r_body_vel_y;
+    pub fn set_r_car_vel_yz(&mut self, r_car_vel_y: f32, r_car_vel_z: f32) {
+        if r_car_vel_y.is_finite() && r_car_vel_y >= 0.0 {
+            self.cfg.r_car_vel_y = r_car_vel_y;
         }
-        if r_body_vel_z.is_finite() && r_body_vel_z >= 0.0 {
-            self.cfg.r_body_vel_z = r_body_vel_z;
+        if r_car_vel_z.is_finite() && r_car_vel_z >= 0.0 {
+            self.cfg.r_car_vel_z = r_car_vel_z;
         }
     }
 
     /// Sets the Chapter-6-style vehicle-roll prior noise density.
     ///
     /// `0` disables the optional update. Positive values apply a soft
-    /// `vehicle_roll ~= 0` pseudo-observation at eligible NHC epochs. The
+    /// `car_roll ~= 0` pseudo-observation at eligible NHC epochs. The
     /// configured value is treated as a noise density and scaled by the same
     /// observation interval as NHC. This is a flat-road prior and is not safe
     /// for sustained banked roads unless the caller intentionally wants that
     /// assumption.
-    pub fn set_r_vehicle_roll_prior(&mut self, r_vehicle_roll_prior: f32) {
-        if r_vehicle_roll_prior.is_finite() && r_vehicle_roll_prior >= 0.0 {
-            self.cfg.r_vehicle_roll_prior = r_vehicle_roll_prior;
+    pub fn set_r_car_roll_prior(&mut self, r_car_roll_prior: f32) {
+        if r_car_roll_prior.is_finite() && r_car_roll_prior >= 0.0 {
+            self.cfg.r_car_roll_prior = r_car_roll_prior;
         }
     }
 
@@ -290,10 +271,10 @@ impl SensorFusion {
         }
     }
 
-    /// Sets initial gyro-bias one-sigma uncertainty, in radians per second.
-    pub fn set_gyro_bias_init_sigma_radps(&mut self, gyro_bias_init_sigma_radps: f32) {
-        if gyro_bias_init_sigma_radps.is_finite() && gyro_bias_init_sigma_radps >= 0.0 {
-            self.cfg.gyro_bias_init_sigma_radps = gyro_bias_init_sigma_radps;
+    /// Sets initial angular-rate correction one-sigma uncertainty, in radians per second.
+    pub fn set_gyro_correction_init_sigma_radps(&mut self, gyro_correction_init_sigma_radps: f32) {
+        if gyro_correction_init_sigma_radps.is_finite() && gyro_correction_init_sigma_radps >= 0.0 {
+            self.cfg.gyro_correction_init_sigma_radps = gyro_correction_init_sigma_radps;
         }
     }
 
@@ -318,10 +299,10 @@ impl SensorFusion {
         }
     }
 
-    /// Sets initial accelerometer-bias one-sigma uncertainty, in meters per second squared.
-    pub fn set_accel_bias_init_sigma_mps2(&mut self, accel_bias_init_sigma_mps2: f32) {
-        if accel_bias_init_sigma_mps2.is_finite() && accel_bias_init_sigma_mps2 >= 0.0 {
-            self.cfg.accel_bias_init_sigma_mps2 = accel_bias_init_sigma_mps2;
+    /// Sets initial specific-force correction one-sigma uncertainty, in meters per second squared.
+    pub fn set_accel_correction_init_sigma_mps2(&mut self, accel_correction_init_sigma_mps2: f32) {
+        if accel_correction_init_sigma_mps2.is_finite() && accel_correction_init_sigma_mps2 >= 0.0 {
+            self.cfg.accel_correction_init_sigma_mps2 = accel_correction_init_sigma_mps2;
         }
     }
 
@@ -358,18 +339,26 @@ impl SensorFusion {
     /// Selects whether automatic EKF initialization copies the align mount covariance.
     ///
     /// When enabled in automatic mount mode, the EKF residual-mount covariance
-    /// block is seeded from the align filter's local roll/pitch/yaw covariance
-    /// at handoff. When disabled, EKF mount covariance uses the configured
-    /// per-axis initial sigmas.
+    /// block is copied from the align filter's car-frame left-error covariance.
+    /// Sensor-attitude/mount correlations are seeded consistently. When disabled,
+    /// EKF mount covariance uses the configured per-axis initial sigmas.
     pub fn set_use_align_mount_covariance_on_seed(&mut self, enabled: bool) {
         self.cfg.use_align_mount_covariance_on_seed = enabled;
     }
 
-    /// Sets accelerometer-bias random-walk process variance.
-    pub fn set_accel_bias_rw_var(&mut self, accel_bias_rw_var: f32) {
-        if accel_bias_rw_var.is_finite() && accel_bias_rw_var >= 0.0 {
-            self.cfg.noise.ekf.accel_bias_rw_var = accel_bias_rw_var;
-            self.ekf.raw_mut().noise.accel_bias_rw_var = accel_bias_rw_var;
+    /// Sets angular-rate correction random-walk process variance.
+    pub fn set_gyro_correction_rw_var(&mut self, gyro_correction_rw_var: f32) {
+        if gyro_correction_rw_var.is_finite() && gyro_correction_rw_var >= 0.0 {
+            self.cfg.noise.ekf.gyro_correction_rw_var = gyro_correction_rw_var;
+            self.ekf.raw_mut().noise.gyro_correction_rw_var = gyro_correction_rw_var;
+        }
+    }
+
+    /// Sets specific-force correction random-walk process variance.
+    pub fn set_accel_correction_rw_var(&mut self, accel_correction_rw_var: f32) {
+        if accel_correction_rw_var.is_finite() && accel_correction_rw_var >= 0.0 {
+            self.cfg.noise.ekf.accel_correction_rw_var = accel_correction_rw_var;
+            self.ekf.raw_mut().noise.accel_correction_rw_var = accel_correction_rw_var;
         }
     }
 
@@ -416,6 +405,8 @@ impl SensorFusion {
         self.pending_ekf_gnss = None;
         self.last_ekf_nhc_t_s = None;
         self.reset_interval_summary();
+        self.align_prev_gnss = None;
+        self.gravity_seed.reset();
         self.update(false, false)
     }
 
@@ -431,21 +422,22 @@ impl SensorFusion {
                 self.stationary_sleep_expected = false;
             }
         }
+        if self.internal_align_enabled {
+            // Coarse alignment consumes raw samples independently of the
+            // runtime EKF's supported propagation-step duration.
+            self.accumulate_interval_imu(sample);
+        }
         let prev_sample = self.last_imu_sample.replace(sample);
         let Some(last_t) = self.last_imu_t_s.replace(sample.t_s) else {
-            self.try_tilt_init_align(sample.accel_mps2, sample.gyro_radps);
+            self.try_gravity_init_align(sample);
             return self.update(false, false);
         };
         let dt = sample.t_s - last_t;
         let prev_sample = prev_sample.unwrap_or(sample);
 
-        if self.internal_align_enabled {
-            self.accumulate_interval_imu(sample);
-        }
+        self.try_gravity_init_align(sample);
 
-        self.try_tilt_init_align(sample.accel_mps2, sample.gyro_radps);
-
-        if !self.ekf_initialized || !self.mount_ready {
+        if !self.ekf_initialized {
             return self.update(false, false);
         }
         if self.awaiting_gnss_reseed() {
@@ -472,7 +464,7 @@ impl SensorFusion {
             nominal.ve += coriolis_delta_v_n[1];
             nominal.vd += coriolis_delta_v_n[2];
         }
-        self.clamp_ekf_biases();
+        self.clamp_ekf_corrections();
         if self.diagnostics.state() == FusionState::DegradedDeadReckoning
             && !self.nav_covariance_usable()
         {
@@ -480,7 +472,7 @@ impl SensorFusion {
             return self.update(false, false);
         }
 
-        if self.cfg.r_body_vel_y > 0.0 || self.cfg.r_body_vel_z > 0.0 {
+        if self.cfg.r_car_vel_y > 0.0 || self.cfg.r_car_vel_z > 0.0 {
             if self.runtime_zero_velocity_active(sample.accel_mps2, sample.gyro_radps) {
                 let (_used_nhc, events) = self.fuse_pending_gnss_at_imu(sample.t_s, None);
                 gnss_event_mask |= events;
@@ -488,27 +480,27 @@ impl SensorFusion {
                     self.ekf.fuse_zero_vel(self.cfg.r_zero_vel);
                 }
             } else {
-                let gyro_vehicle = self.current_vehicle_vector_from_body(sample.gyro_radps);
-                let accel_vehicle = self.current_vehicle_vector_from_body(sample.accel_mps2);
-                let nhc = self.imu_epoch_nhc_variances(sample.t_s, dt, accel_vehicle, gyro_vehicle);
+                let gyro_car = self.current_car_vector_from_sensor(sample.gyro_radps);
+                let specific_force_car = self.current_car_vector_from_sensor(sample.accel_mps2);
+                let nhc =
+                    self.imu_epoch_nhc_variances(sample.t_s, dt, specific_force_car, gyro_car);
                 let (used_nhc_with_gnss, events) =
                     self.fuse_pending_gnss_at_imu(sample.t_s, nhc.map(NhcEpoch::variances));
                 gnss_event_mask |= events;
                 if let Some(nhc) = nhc
                     && !used_nhc_with_gnss
                 {
-                    self.ekf
-                        .fuse_body_vel_yz(nhc.r_body_vel_y, nhc.r_body_vel_z);
+                    self.ekf.fuse_car_vel_yz(nhc.r_car_vel_y, nhc.r_car_vel_z);
                 }
                 if let Some(nhc) = nhc
-                    && self.cfg.r_vehicle_roll_prior > 0.0
-                    && self.cfg.r_vehicle_roll_prior.is_finite()
+                    && self.cfg.r_car_roll_prior > 0.0
+                    && self.cfg.r_car_roll_prior.is_finite()
                 {
                     self.ekf
-                        .fuse_vehicle_roll_prior(self.cfg.r_vehicle_roll_prior * nhc.r_scale);
+                        .fuse_car_roll_prior(self.cfg.r_car_roll_prior * nhc.r_scale);
                 }
             }
-            self.clamp_ekf_biases();
+            self.clamp_ekf_corrections();
         } else {
             let (_used_nhc, events) = self.fuse_pending_gnss_at_imu(sample.t_s, None);
             gnss_event_mask |= events;
@@ -541,28 +533,30 @@ impl SensorFusion {
         self.diagnostics.record_gnss(local.t_s, local.vel_ned_mps);
         self.last_gnss = Some(local);
 
-        let prev_mount_ready = self.mount_ready;
-        self.update_tilt_init_gnss_hints(local);
+        let prev_mount_ready = self.mount_ready();
+        let mut handoff_ready = self.mount_ready();
 
         if self.internal_align_enabled {
             if self.align_initialized
                 && let Some(prev) = self.align_prev_gnss
-                && let Some(summary) = self.take_interval_summary(prev, local)
+                && let Some(summary) = self.interval_summary(prev, local)
             {
                 let (_score, trace) = self.align.update_window_with_trace(&summary);
                 self.last_align_window = Some(summary);
                 self.last_align_trace = Some(trace);
-                self.mount_q_bv = Some(self.align.q_bv);
-                self.mount_ready =
-                    self.align_handoff_ready(trace.coarse_alignment_ready, local.t_s);
+                if !self.ekf_initialized {
+                    handoff_ready =
+                        self.align_handoff_ready(trace.coarse_alignment_ready, local.t_s);
+                }
             }
             self.align_prev_gnss = Some(local);
-        } else {
-            self.reset_interval_summary();
         }
+        // IMU means and GNSS velocity differences must cover the same interval,
+        // including intervals before gravity initialization has completed.
+        self.reset_interval_summary();
 
-        if !self.mount_ready {
-            return self.update(prev_mount_ready != self.mount_ready, false);
+        if !handoff_ready {
+            return self.update(false, false);
         }
 
         if self.awaiting_gnss_reseed() {
@@ -570,22 +564,21 @@ impl SensorFusion {
                 && !self.preserve_attitude_on_reseed
                 && !self.gnss_can_seed_yaw(local)
             {
-                return self.update(prev_mount_ready != self.mount_ready, false);
+                return self.update(false, false);
             }
             let preserve_attitude = self.preserve_attitude_on_reseed;
             self.reseed_navigation_from_gnss_preserving_calibration(local, preserve_attitude);
             self.ekf_initialized = true;
             self.preserve_attitude_on_reseed = false;
-            return self.update(prev_mount_ready != self.mount_ready, true);
+            return self.update(prev_mount_ready != self.mount_ready(), true);
         }
 
         if !self.ekf_initialized && self.manual_mount_mode() && !self.gnss_can_seed_yaw(local) {
-            return self.update(prev_mount_ready != self.mount_ready, false);
+            return self.update(false, false);
         }
         self.stationary_sleep_expected = false;
 
         let navigation_started = if !self.ekf_initialized {
-            self.ekf_mount_q_bv = self.mount_q_bv;
             self.initialize_ekf_from_gnss(local);
             self.ekf_initialized = true;
             true
@@ -594,12 +587,12 @@ impl SensorFusion {
             false
         };
 
-        self.update(prev_mount_ready != self.mount_ready, navigation_started)
+        self.update(prev_mount_ready != self.mount_ready(), navigation_started)
     }
 
     /// Processes one vehicle-speed sample and returns updated runtime status.
     pub fn process_vehicle_speed(&mut self, speed: VehicleSpeedSample) -> Update {
-        if !self.ekf_initialized || !self.mount_ready {
+        if !self.ekf_initialized {
             return self.update(false, false);
         }
         if speed.speed_mps < 0.0 || !speed.speed_mps.is_finite() {
@@ -608,18 +601,18 @@ impl SensorFusion {
 
         match speed.direction {
             VehicleSpeedDirection::Forward => {
-                self.fuse_signed_body_speed(speed.speed_mps);
+                self.fuse_signed_car_speed(speed.speed_mps);
             }
             VehicleSpeedDirection::Reverse => {
-                self.fuse_signed_body_speed(-speed.speed_mps);
+                self.fuse_signed_car_speed(-speed.speed_mps);
             }
             VehicleSpeedDirection::Unknown => {
                 if speed.speed_mps <= CAN_SPEED_ZERO_MPS {
                     self.ekf.fuse_zero_vel(self.cfg.r_vehicle_speed);
                 } else {
-                    let predicted = body_speed_x_estimate(self.ekf.raw());
+                    let predicted = car_speed_x_estimate(self.ekf.raw());
                     if predicted.abs() >= CAN_SPEED_SIGN_INFER_MIN_MPS {
-                        self.fuse_signed_body_speed(speed.speed_mps.copysign(predicted));
+                        self.fuse_signed_car_speed(speed.speed_mps.copysign(predicted));
                     }
                 }
             }
@@ -635,24 +628,26 @@ impl SensorFusion {
     /// Returns runtime health and convergence diagnostics for the fusion state.
     pub fn health(&self) -> FusionHealth {
         self.diagnostics.health(
-            self.mount_ready,
+            self.mount_ready(),
             self.ekf_initialized,
             self.ekf_initialized.then_some(self.ekf.raw()),
         )
     }
 
-    /// Returns the latest physical vehicle-to-body mount quaternion, if ready.
+    /// Returns the mount estimate from its current owner, when available.
     ///
-    /// The quaternion satisfies `R(q_bv) = C_bv`, `x_b = C_bv x_v`.
-    pub fn mount_q_bv(&self) -> Option<[f32; 4]> {
-        self.mount_q_bv
-    }
-
-    /// Returns the mount quaternion currently used by the EKF propagation model.
-    ///
-    /// The quaternion satisfies `R(q_bv) = C_bv`, `x_b = C_bv x_v`.
-    pub fn ekf_mount_q_bv(&self) -> Option<[f32; 4]> {
-        self.ekf_mount_q_bv
+    /// The quaternion satisfies `R(q_cs) = C_cs`, `x_c = C_cs x_s`.
+    /// Before automatic handoff this is the coarse estimate, which may not yet
+    /// be ready. After handoff this is the evolving EKF mount, including while
+    /// navigation waits for a GNSS reseed. Manual mode exposes its supplied
+    /// seed until EKF initialization. Use [`Self::align`] for coarse diagnostics.
+    pub fn mount_q_cs(&self) -> Option<[f32; 4]> {
+        if self.ekf_initialized || self.manual_mount_mode() {
+            let n = &self.ekf.raw().nominal;
+            Some([n.q_cs0, n.q_cs1, n.q_cs2, n.q_cs3])
+        } else {
+            self.align().map(Align::mount_quaternion)
+        }
     }
 
     /// Returns the current local-origin anchor `[lat_deg, lon_deg, height_m]` for diagnostics.
@@ -674,9 +669,10 @@ impl SensorFusion {
         self.last_reanchor
     }
 
-    /// Reports whether a mount estimate is ready.
+    /// Reports whether a manual seed is available or automatic handoff has
+    /// initialized navigation. Later coarse diagnostics cannot revoke handoff.
     pub fn mount_ready(&self) -> bool {
-        self.mount_ready
+        self.ekf_initialized || self.manual_mount_mode()
     }
 
     /// Returns the current EKF position as `[lat_deg, lon_deg, height_m]`.
@@ -715,9 +711,10 @@ impl SensorFusion {
         Some(ecef_to_lla_f64(ecef))
     }
 
-    /// Returns the internal align filter after stationary tilt initialization.
+    /// Returns the standalone alignment filter after gravity initialization in
+    /// automatic mode. It remains available for diagnostics after EKF handoff.
     pub fn align(&self) -> Option<&Align> {
-        self.align_initialized.then_some(&self.align)
+        (self.internal_align_enabled && self.align_initialized).then_some(&self.align)
     }
 
     /// Returns the latest internal alignment debug information.
@@ -729,17 +726,17 @@ impl SensorFusion {
     }
 
     /// Diagnostic hook that directly sets the EKF mount quaternion.
-    pub fn analysis_set_ekf_mount_quat(&mut self, q_bv: [f32; 4]) {
+    pub fn analysis_set_ekf_mount_quat(&mut self, q_cs: [f32; 4]) {
         if !self.ekf_initialized {
             return;
         }
-        let mut q = q_bv;
+        let mut q = q_cs;
         normalize_quat_f32(&mut q);
         let n = &mut self.ekf.raw_mut().nominal;
-        n.q_bv0 = q[0];
-        n.q_bv1 = q[1];
-        n.q_bv2 = q[2];
-        n.q_bv3 = q[3];
+        n.q_cs0 = q[0];
+        n.q_cs1 = q[1];
+        n.q_cs2 = q[2];
+        n.q_cs3 = q[3];
     }
 
     /// Diagnostic hook that directly sets residual-mount covariance.
@@ -748,7 +745,7 @@ impl SensorFusion {
             return;
         }
         let var = sigma_rad * sigma_rad;
-        for i in 15..18 {
+        for i in IDX_PSI_C..IDX_PSI_C + 3 {
             if zero_cross {
                 for j in 0..18 {
                     self.ekf.raw_mut().p[i][j] = 0.0;
@@ -780,18 +777,22 @@ impl SensorFusion {
             sigma_rad[2] * sigma_rad[2],
         ];
         let raw = self.ekf.raw_mut();
-        set_covariance_axis_block(&mut raw.p, 15, variances, zero_cross);
+        set_covariance_axis_block(&mut raw.p, IDX_PSI_C, variances, zero_cross);
     }
 
-    /// Diagnostic hook that directly sets residual attitude roll/pitch covariance.
+    /// Diagnostic hook that reseeds the car attitude prior with new tilt variance.
+    ///
+    /// The current yaw variance and calibration covariance are retained. The
+    /// new car attitude prior is independent of navigation and calibration;
+    /// sensor-attitude/calibration cross terms follow `q_ns = q_nc * q_cs`.
     pub fn analysis_set_ekf_attitude_roll_pitch_covariance(&mut self, sigma_rad: f32) {
         if !self.ekf_initialized || !sigma_rad.is_finite() || sigma_rad < 0.0 {
             return;
         }
         let var = sigma_rad * sigma_rad;
         let raw = self.ekf.raw_mut();
-        raw.p[0][0] = var;
-        raw.p[1][1] = var;
+        let yaw_var = raw.car_attitude_covariance()[2][2].max(0.0);
+        seed_sensor_attitude_covariance(raw, [var, var, yaw_var]);
     }
 
     /// Diagnostic hook that scales direct mount correction from GNSS velocity rows.
@@ -817,7 +818,7 @@ impl SensorFusion {
     fn handle_imu_stream_gap(&mut self, gap_s: f32) {
         let stationary_sleep_expected = self.stationary_sleep_expected;
         self.stationary_sleep_expected = false;
-        self.clear_stream_coupling_after_gap();
+        self.clear_stream_coupling_after_gap(gap_s);
         if !gap_s.is_finite() || gap_s < 0.0 {
             self.enter_navigation_reseed_mode();
             return;
@@ -849,15 +850,23 @@ impl SensorFusion {
         self.enter_navigation_reseed_mode();
     }
 
-    fn clear_stream_coupling_after_gap(&mut self) {
+    fn clear_stream_coupling_after_gap(&mut self, gap_s: f32) {
         self.last_imu_t_s = None;
         self.last_imu_sample = None;
+        self.zero_velocity_gyro_ema = Ema::default();
+        self.zero_velocity_accel_err_ema = Ema::default();
         self.pending_ekf_gnss = None;
         self.last_ekf_nhc_t_s = None;
-        self.reset_interval_summary();
-        if !self.ekf_initialized {
+        // A slower IMU is still usable for coarse gravity/motion means. Reset
+        // those windows when a whole gravity-observation period is missing,
+        // rather than imposing the runtime propagation's 50 ms limit on them.
+        if !gap_s.is_finite() || gap_s < 0.0 || gap_s > GRAVITY_SEED_WINDOW_S {
+            self.gravity_seed.reset();
+            self.reset_interval_summary();
             self.align_prev_gnss = None;
-            self.align_ready_since_t_s = None;
+            if !self.ekf_initialized {
+                self.align_ready_since_t_s = None;
+            }
         }
     }
 
@@ -879,19 +888,19 @@ impl SensorFusion {
         let raw = self.ekf.raw_mut();
         // Sleep means the device is stationary. Age confidence for stale
         // sensors and thermal drift, but do not model unobserved vehicle travel.
-        add_covariance_sigma(&mut raw.p, 6, 2.0 * scale);
-        add_covariance_sigma(&mut raw.p, 7, 2.0 * scale);
-        add_covariance_sigma(&mut raw.p, 8, 1.0 * scale);
-        for i in 3..6 {
+        add_covariance_sigma(&mut raw.p, IDX_POS_N, 2.0 * scale);
+        add_covariance_sigma(&mut raw.p, IDX_POS_N + 1, 2.0 * scale);
+        add_covariance_sigma(&mut raw.p, IDX_POS_N + 2, 1.0 * scale);
+        for i in IDX_VEL_N..IDX_VEL_N + 3 {
             add_covariance_sigma(&mut raw.p, i, 0.25 * scale);
         }
-        add_covariance_sigma(&mut raw.p, 0, 0.25_f32.to_radians() * scale);
-        add_covariance_sigma(&mut raw.p, 1, 0.25_f32.to_radians() * scale);
-        add_covariance_sigma(&mut raw.p, 2, 1.0_f32.to_radians() * scale);
-        for i in 9..12 {
+        add_covariance_sigma(&mut raw.p, IDX_PSI_N, 0.25_f32.to_radians() * scale);
+        add_covariance_sigma(&mut raw.p, IDX_PSI_N + 1, 0.25_f32.to_radians() * scale);
+        add_covariance_sigma(&mut raw.p, IDX_PSI_N + 2, 1.0_f32.to_radians() * scale);
+        for i in IDX_B_W..IDX_B_W + 3 {
             add_covariance_sigma(&mut raw.p, i, 0.002_f32.to_radians() * scale);
         }
-        for i in 12..15 {
+        for i in IDX_B_F..IDX_B_F + 3 {
             add_covariance_sigma(&mut raw.p, i, 0.01 * scale);
         }
     }
@@ -904,23 +913,27 @@ impl SensorFusion {
         );
         let raw = self.ekf.raw_mut();
         let pos_h_sigma_m = 2.0 + 6.0 * scale;
-        add_covariance_sigma(&mut raw.p, 6, pos_h_sigma_m);
-        add_covariance_sigma(&mut raw.p, 7, pos_h_sigma_m);
-        add_covariance_sigma(&mut raw.p, 8, 1.0 + 3.0 * scale);
+        add_covariance_sigma(&mut raw.p, IDX_POS_N, pos_h_sigma_m);
+        add_covariance_sigma(&mut raw.p, IDX_POS_N + 1, pos_h_sigma_m);
+        add_covariance_sigma(&mut raw.p, IDX_POS_N + 2, 1.0 + 3.0 * scale);
 
         let vel_sigma_mps = 0.25 + 0.50 * scale;
-        for i in 3..6 {
+        for i in IDX_VEL_N..IDX_VEL_N + 3 {
             add_covariance_sigma(&mut raw.p, i, vel_sigma_mps);
         }
 
-        add_covariance_sigma(&mut raw.p, 0, (0.25 + 0.75 * scale).to_radians());
-        add_covariance_sigma(&mut raw.p, 1, (0.25 + 0.75 * scale).to_radians());
-        add_covariance_sigma(&mut raw.p, 2, (1.0 + 4.0 * scale).to_radians());
+        add_covariance_sigma(&mut raw.p, IDX_PSI_N, (0.25 + 0.75 * scale).to_radians());
+        add_covariance_sigma(
+            &mut raw.p,
+            IDX_PSI_N + 1,
+            (0.25 + 0.75 * scale).to_radians(),
+        );
+        add_covariance_sigma(&mut raw.p, IDX_PSI_N + 2, (1.0 + 4.0 * scale).to_radians());
 
-        for i in 9..12 {
+        for i in IDX_B_W..IDX_B_W + 3 {
             add_covariance_sigma(&mut raw.p, i, (0.002 + 0.008 * scale).to_radians());
         }
-        for i in 12..15 {
+        for i in IDX_B_F..IDX_B_F + 3 {
             add_covariance_sigma(&mut raw.p, i, 0.01 + 0.02 * scale);
         }
     }
@@ -930,10 +943,19 @@ impl SensorFusion {
             return false;
         }
         let p = &self.ekf.raw().p;
-        let pos_h_sigma_m = sqrt_f32(p[6][6].max(0.0).max(p[7][7].max(0.0)));
-        let vel_h_sigma_mps = sqrt_f32(p[3][3].max(0.0).max(p[4][4].max(0.0)));
-        let yaw_sigma_rad = sqrt_f32(p[2][2].max(0.0));
-        let roll_pitch_sigma_rad = sqrt_f32(p[0][0].max(0.0).max(p[1][1].max(0.0)));
+        let car_p = self.ekf.raw().car_attitude_covariance();
+        let pos_h_sigma_m = sqrt_f32(
+            p[IDX_POS_N][IDX_POS_N]
+                .max(0.0)
+                .max(p[IDX_POS_N + 1][IDX_POS_N + 1].max(0.0)),
+        );
+        let vel_h_sigma_mps = sqrt_f32(
+            p[IDX_VEL_N][IDX_VEL_N]
+                .max(0.0)
+                .max(p[IDX_VEL_N + 1][IDX_VEL_N + 1].max(0.0)),
+        );
+        let yaw_sigma_rad = sqrt_f32(car_p[2][2].max(0.0));
+        let roll_pitch_sigma_rad = sqrt_f32(car_p[0][0].max(0.0).max(car_p[1][1].max(0.0)));
         pos_h_sigma_m <= NAV_USABLE_HORIZONTAL_POS_SIGMA_M
             && vel_h_sigma_mps <= NAV_USABLE_HORIZONTAL_VEL_SIGMA_MPS
             && yaw_sigma_rad <= NAV_USABLE_YAW_SIGMA_RAD
@@ -949,45 +971,65 @@ impl SensorFusion {
         let prev_p = self.ekf.raw().p;
         let preserve_attitude =
             preserve_attitude_when_yaw_unobservable && !self.gnss_can_seed_yaw(gnss);
-        let q_prev = [prev.q0, prev.q1, prev.q2, prev.q3];
-        let q_bv = [prev.q_bv0, prev.q_bv1, prev.q_bv2, prev.q_bv3];
-        let bg = [prev.bgx, prev.bgy, prev.bgz];
-        let ba = [prev.bax, prev.bay, prev.baz];
-        self.mount_q_bv = Some(q_bv);
-        self.ekf_mount_q_bv = Some(q_bv);
         self.initialize_ekf_from_gnss(gnss);
-        {
-            let raw = self.ekf.raw_mut();
-            raw.nominal.bgx = bg[0];
-            raw.nominal.bgy = bg[1];
-            raw.nominal.bgz = bg[2];
-            raw.nominal.bax = ba[0];
-            raw.nominal.bay = ba[1];
-            raw.nominal.baz = ba[2];
-            if preserve_attitude {
-                raw.nominal.q0 = q_prev[0];
-                raw.nominal.q1 = q_prev[1];
-                raw.nominal.q2 = q_prev[2];
-                raw.nominal.q3 = q_prev[3];
-                raw.p[0][0] = raw.p[0][0].max(prev_p[0][0]);
-                raw.p[1][1] = raw.p[1][1].max(prev_p[1][1]);
-                raw.p[2][2] = raw.p[2][2]
-                    .max(prev_p[2][2])
-                    .max(sq_f32(SLEEP_GAP_UNOBSERVED_YAW_SIGMA_RAD));
+        let raw = self.ekf.raw_mut();
+        raw.nominal.b_wx = prev.b_wx;
+        raw.nominal.b_wy = prev.b_wy;
+        raw.nominal.b_wz = prev.b_wz;
+        raw.nominal.b_fx = prev.b_fx;
+        raw.nominal.b_fy = prev.b_fy;
+        raw.nominal.b_fz = prev.b_fz;
+        let initial_p = raw.p;
+        // Keep the complete calibration block, including correction/mount
+        // correlations. A navigation-only reseed must not replace it with
+        // the independent coarse alignment diagnostics.
+        let retained_base = if preserve_attitude {
+            IDX_PSI_N
+        } else {
+            IDX_B_F
+        };
+        for i in retained_base..18 {
+            for j in retained_base..18 {
+                raw.p[i][j] = prev_p[i][j];
             }
-
-            let gyro_floor_var = sq_f32(0.03_f32.to_radians());
-            let accel_floor_var = sq_f32(0.05);
-            let mount_floor_var = sq_f32(0.50_f32.to_radians());
-            for i in 9..12 {
-                raw.p[i][i] = raw.p[i][i].max(prev_p[i][i]).max(gyro_floor_var);
+        }
+        for i in IDX_B_W..IDX_B_W + 3 {
+            raw.p[i][i] = raw.p[i][i]
+                .max(initial_p[i][i])
+                .max(sq_f32(0.03_f32.to_radians()));
+        }
+        for i in IDX_B_F..IDX_B_F + 3 {
+            raw.p[i][i] = raw.p[i][i].max(initial_p[i][i]).max(sq_f32(0.05));
+        }
+        for i in IDX_PSI_C..IDX_PSI_C + 3 {
+            raw.p[i][i] = raw.p[i][i].max(sq_f32(0.50_f32.to_radians()));
+        }
+        let mut car_variances = [
+            sq_f32(self.cfg.attitude_roll_init_sigma_rad),
+            sq_f32(self.cfg.attitude_pitch_init_sigma_rad),
+            sq_f32(self.cfg.yaw_init_sigma_rad),
+        ];
+        if preserve_attitude {
+            raw.nominal.q_ns0 = prev.q_ns0;
+            raw.nominal.q_ns1 = prev.q_ns1;
+            raw.nominal.q_ns2 = prev.q_ns2;
+            raw.nominal.q_ns3 = prev.q_ns3;
+            car_variances[2] = car_variances[2].max(sq_f32(SLEEP_GAP_UNOBSERVED_YAW_SIGMA_RAD));
+            // Add independent attitude uncertainty without discarding the
+            // retained sensor-attitude/calibration correlations.
+            let current = raw.car_attitude_covariance();
+            let c_nc = quat_to_dcm_f32(raw.nominal.car_attitude_quaternion());
+            for axis in 0..3 {
+                let extra = (car_variances[axis] - current[axis][axis]).max(0.0);
+                for i in 0..3 {
+                    for j in 0..3 {
+                        raw.p[IDX_PSI_N + i][IDX_PSI_N + j] +=
+                            c_nc[i][axis] * extra * c_nc[j][axis];
+                    }
+                }
             }
-            for i in 12..15 {
-                raw.p[i][i] = raw.p[i][i].max(prev_p[i][i]).max(accel_floor_var);
-            }
-            for i in 15..18 {
-                raw.p[i][i] = raw.p[i][i].max(prev_p[i][i]).max(mount_floor_var);
-            }
+        } else {
+            seed_sensor_attitude_covariance(raw, car_variances);
         }
         self.diagnostics.mark_running();
     }
@@ -1005,16 +1047,19 @@ impl SensorFusion {
         let health = self.health();
         Update {
             state: health.state,
-            mount_ready: self.mount_ready,
+            mount_ready: self.mount_ready(),
             mount_ready_changed,
             navigation_usable: health.navigation_usable,
             navigation_started,
-            mount_q_bv: self.mount_q_bv,
+            mount_q_cs: self.mount_q_cs(),
             gnss_event_mask,
         }
     }
 
     fn initialize_ekf_from_gnss(&mut self, gnss: crate::ekf::GnssSample) {
+        // Capture the active owner's mount before replacing the navigation state.
+        // This also preserves the current EKF calibration during a GNSS reseed.
+        let mount_q_cs = self.mount_q_cs();
         self.ekf = crate::ekf::Filter::new(self.cfg.noise.ekf);
         self.ekf
             .analysis_set_gnss_velocity_mount_gain_scale(self.gnss_velocity_mount_gain_scale);
@@ -1023,8 +1068,9 @@ impl SensorFusion {
         }
         self.ekf.set_freeze_misalignment_states(false);
         let manual_mount_mode = self.manual_mount_mode();
-        let use_align_mount_covariance =
-            self.cfg.use_align_mount_covariance_on_seed && self.internal_align_enabled;
+        let use_align_mount_covariance = self.cfg.use_align_mount_covariance_on_seed
+            && self.internal_align_enabled
+            && !self.ekf_initialized;
         let speed_h = sqrt_f32(
             gnss.vel_ned_mps[0] * gnss.vel_ned_mps[0] + gnss.vel_ned_mps[1] * gnss.vel_ned_mps[1],
         );
@@ -1035,34 +1081,50 @@ impl SensorFusion {
                 0.0
             }
         });
-        self.ekf
-            .init_nominal_from_gnss(quat_from_yaw_f32(yaw), gnss);
+        let q_cs = mount_q_cs.unwrap_or([1.0, 0.0, 0.0, 0.0]);
+        let q_ns = quat_multiply_f32(quat_from_yaw_f32(yaw), q_cs);
+        self.ekf.init_nominal_from_gnss(q_ns, gnss);
         let raw = self.ekf.raw_mut();
-        if let Some(q_bv) = self.ekf_mount_q_bv.or(self.mount_q_bv) {
-            raw.nominal.q_bv0 = q_bv[0];
-            raw.nominal.q_bv1 = q_bv[1];
-            raw.nominal.q_bv2 = q_bv[2];
-            raw.nominal.q_bv3 = q_bv[3];
-        }
-        raw.p[9][9] = sq_f32(self.cfg.gyro_bias_init_sigma_radps);
-        raw.p[10][10] = raw.p[9][9];
-        raw.p[11][11] = raw.p[9][9];
-        raw.p[12][12] = sq_f32(self.cfg.accel_bias_init_sigma_mps2);
-        raw.p[13][13] = raw.p[12][12];
-        raw.p[14][14] = raw.p[12][12];
-        raw.p[0][0] = sq_f32(self.cfg.attitude_roll_init_sigma_rad);
-        raw.p[1][1] = sq_f32(self.cfg.attitude_pitch_init_sigma_rad);
-        raw.p[2][2] = sq_f32(self.cfg.yaw_init_sigma_rad);
-        let mount_var = sq_f32(self.cfg.mount_init_sigma_rad);
-        raw.p[15][15] = sq_f32(self.cfg.mount_roll_init_sigma_rad);
-        raw.p[16][16] = sq_f32(self.cfg.mount_pitch_init_sigma_rad);
-        raw.p[17][17] = mount_var;
+        raw.nominal.q_cs0 = q_cs[0];
+        raw.nominal.q_cs1 = q_cs[1];
+        raw.nominal.q_cs2 = q_cs[2];
+        raw.nominal.q_cs3 = q_cs[3];
+        set_covariance_axis_block(
+            &mut raw.p,
+            IDX_B_W,
+            [sq_f32(self.cfg.gyro_correction_init_sigma_radps); 3],
+            true,
+        );
+        set_covariance_axis_block(
+            &mut raw.p,
+            IDX_B_F,
+            [sq_f32(self.cfg.accel_correction_init_sigma_mps2); 3],
+            true,
+        );
+        set_covariance_axis_block(
+            &mut raw.p,
+            IDX_PSI_C,
+            [
+                sq_f32(self.cfg.mount_roll_init_sigma_rad),
+                sq_f32(self.cfg.mount_pitch_init_sigma_rad),
+                sq_f32(self.cfg.mount_init_sigma_rad),
+            ],
+            true,
+        );
         if manual_mount_mode {
             let mount_seed_var = sq_f32(MANUAL_MOUNT_SEED_SIGMA_RAD);
-            set_covariance_axis_block(&mut raw.p, 15, [mount_seed_var; 3], true);
+            set_covariance_axis_block(&mut raw.p, IDX_PSI_C, [mount_seed_var; 3], true);
         } else if use_align_mount_covariance {
-            copy_mount_covariance_block(&mut raw.p, self.align.P);
+            copy_mount_covariance_block(&mut raw.p, self.align.covariance_car());
         }
+        seed_sensor_attitude_covariance(
+            raw,
+            [
+                sq_f32(self.cfg.attitude_roll_init_sigma_rad),
+                sq_f32(self.cfg.attitude_pitch_init_sigma_rad),
+                sq_f32(self.cfg.yaw_init_sigma_rad),
+            ],
+        );
         self.last_ekf_gnss_fuse_t_s = Some(gnss.t_s);
         self.last_ekf_nhc_t_s = None;
         self.diagnostics.mark_initialized(gnss.t_s);
@@ -1089,15 +1151,15 @@ impl SensorFusion {
         t_s - ready_since >= self.cfg.align_handoff_delay_s
     }
 
-    fn fuse_signed_body_speed(&mut self, signed_speed_mps: f32) {
+    fn fuse_signed_car_speed(&mut self, signed_speed_mps: f32) {
         self.ekf
-            .fuse_body_speed_x(signed_speed_mps, self.cfg.r_vehicle_speed);
+            .fuse_car_speed_x(signed_speed_mps, self.cfg.r_vehicle_speed);
     }
 
-    fn current_vehicle_vector_from_body(&self, vector_b: [f32; 3]) -> [f32; 3] {
+    fn current_car_vector_from_sensor(&self, vector_s: [f32; 3]) -> [f32; 3] {
         let n = &self.ekf.raw().nominal;
-        let c_bv = quat_to_dcm_f32([n.q_bv0, n.q_bv1, n.q_bv2, n.q_bv3]);
-        mat_vec3_f32(transpose3_f32(c_bv), vector_b)
+        let c_cs = quat_to_dcm_f32([n.q_cs0, n.q_cs1, n.q_cs2, n.q_cs3]);
+        mat_vec3_f32(c_cs, vector_s)
     }
 
     fn accumulate_interval_imu(&mut self, sample: ImuSample) {
@@ -1110,20 +1172,14 @@ impl SensorFusion {
         self.interval_imu_count += 1;
     }
 
-    fn try_tilt_init_align(&mut self, accel_b: [f32; 3], gyro_radps: [f32; 3]) {
+    fn try_gravity_init_align(&mut self, sample: ImuSample) {
         if !self.internal_align_enabled || self.align_initialized {
             return;
         }
-        if self.update_tilt_init(accel_b, gyro_radps) {
-            let mean = [
-                self.tilt_init_accel_sum[0] / self.tilt_init_sample_count as f32,
-                self.tilt_init_accel_sum[1] / self.tilt_init_sample_count as f32,
-                self.tilt_init_accel_sum[2] / self.tilt_init_sample_count as f32,
-            ];
-            if self.align.initialize_from_stationary(&[mean]).is_ok() {
-                self.align_initialized = true;
-                self.mount_q_bv = Some(self.align.q_bv);
-            }
+        if let Some(mean) = self.gravity_seed.update(sample.t_s, sample.accel_mps2)
+            && self.align.initialize_from_gravity(mean).is_ok()
+        {
+            self.align_initialized = true;
         }
     }
 
@@ -1200,17 +1256,17 @@ impl SensorFusion {
 
             let q_n1_n0 = dcm_to_quat_f32(r_n1_n0);
             let q_old = [
-                raw.nominal.q0,
-                raw.nominal.q1,
-                raw.nominal.q2,
-                raw.nominal.q3,
+                raw.nominal.q_ns0,
+                raw.nominal.q_ns1,
+                raw.nominal.q_ns2,
+                raw.nominal.q_ns3,
             ];
             let mut q_new = quat_multiply_f32(q_n1_n0, q_old);
             normalize_quat_f32(&mut q_new);
-            raw.nominal.q0 = q_new[0];
-            raw.nominal.q1 = q_new[1];
-            raw.nominal.q2 = q_new[2];
-            raw.nominal.q3 = q_new[3];
+            raw.nominal.q_ns0 = q_new[0];
+            raw.nominal.q_ns1 = q_new[1];
+            raw.nominal.q_ns2 = q_new[2];
+            raw.nominal.q_ns3 = q_new[3];
             rotate_ekf_covariance_nav_blocks(&mut raw.p, r_n1_n0);
         }
 
@@ -1243,76 +1299,24 @@ impl SensorFusion {
         }
     }
 
-    fn update_tilt_init_gnss_hints(&mut self, sample: crate::ekf::GnssSample) {
-        let speed = horiz_speed(sample.vel_ned_mps);
-        self.tilt_init_speed_ema
-            .update(speed, self.cfg.tilt_init.ema_alpha);
-        let Some(prev) = self.align_prev_gnss else {
-            return;
-        };
-        let dt = sample.t_s - prev.t_s;
-        if dt <= 1.0e-3 {
-            return;
-        }
-        let prev_speed = horiz_speed(prev.vel_ned_mps);
-        let speed_rate = (speed - prev_speed) / dt;
-        let course_prev = atan2_f32(prev.vel_ned_mps[1], prev.vel_ned_mps[0]);
-        let course_curr = atan2_f32(sample.vel_ned_mps[1], sample.vel_ned_mps[0]);
-        let course_rate = wrap_pi(course_curr - course_prev) / dt;
-        self.tilt_init_speed_rate_ema
-            .update(speed_rate.abs(), self.cfg.tilt_init.ema_alpha);
-        self.tilt_init_course_rate_ema
-            .update(course_rate.abs(), self.cfg.tilt_init.ema_alpha);
-    }
-
-    fn update_tilt_init(&mut self, accel_b: [f32; 3], gyro_radps: [f32; 3]) -> bool {
-        let gyro_norm = vec_norm3_f32(gyro_radps);
-        let accel_err = (vec_norm3_f32(accel_b) - GRAVITY_MPS2).abs();
-        let gyro_ema = self
-            .tilt_init_gyro_ema
-            .update(gyro_norm, self.cfg.tilt_init.ema_alpha);
-        let accel_ema = self
-            .tilt_init_accel_err_ema
-            .update(accel_err, self.cfg.tilt_init.ema_alpha);
-        let low_dynamic = gyro_ema <= self.cfg.tilt_init.max_gyro_radps
-            && accel_ema <= self.cfg.tilt_init.max_accel_norm_err_mps2;
-        let low_speed = !self.tilt_init_speed_ema.valid
-            || self.tilt_init_speed_ema.value <= self.cfg.tilt_init.max_speed_mps;
-        let steady_motion = self.tilt_init_speed_rate_ema.valid
-            && self.tilt_init_course_rate_ema.valid
-            && self.tilt_init_speed_rate_ema.value <= self.cfg.tilt_init.max_speed_rate_mps2
-            && self.tilt_init_course_rate_ema.value <= self.cfg.tilt_init.max_course_rate_radps;
-        if low_dynamic && (low_speed || steady_motion) {
-            if self.tilt_init_sample_count < 400 {
-                for (sum, sample) in self.tilt_init_accel_sum.iter_mut().zip(accel_b) {
-                    *sum += sample;
-                }
-                self.tilt_init_sample_count += 1;
-            }
-        } else {
-            self.tilt_init_sample_count = 0;
-            self.tilt_init_accel_sum = [0.0; 3];
-        }
-        self.tilt_init_sample_count >= self.cfg.tilt_init.stationary_samples
-    }
-
-    fn take_interval_summary(
-        &mut self,
+    fn interval_summary(
+        &self,
         prev_gnss: crate::ekf::GnssSample,
         curr_gnss: crate::ekf::GnssSample,
     ) -> Option<AlignWindowSummary> {
-        if self.interval_imu_count == 0 {
+        let dt = curr_gnss.t_s - prev_gnss.t_s;
+        if self.interval_imu_count == 0 || !dt.is_finite() || dt <= 0.0 {
             return None;
         }
         let inv = 1.0 / self.interval_imu_count as f32;
         let summary = AlignWindowSummary {
-            dt: (curr_gnss.t_s - prev_gnss.t_s).max(1.0e-3),
-            mean_gyro_b: [
+            dt,
+            mean_gyro_s: [
                 self.interval_imu_sum_gyro[0] * inv,
                 self.interval_imu_sum_gyro[1] * inv,
                 self.interval_imu_sum_gyro[2] * inv,
             ],
-            mean_accel_b: [
+            mean_specific_force_s: [
                 self.interval_imu_sum_accel[0] * inv,
                 self.interval_imu_sum_accel[1] * inv,
                 self.interval_imu_sum_accel[2] * inv,
@@ -1323,7 +1327,6 @@ impl SensorFusion {
             gnss_vel_curr_std_mps: curr_gnss.vel_std_mps,
             imu_sample_count: self.interval_imu_count,
         };
-        self.reset_interval_summary();
         Some(summary)
     }
 
@@ -1333,16 +1336,20 @@ impl SensorFusion {
         self.interval_imu_count = 0;
     }
 
-    fn runtime_zero_velocity_active(&mut self, accel_b: [f32; 3], gyro_radps: [f32; 3]) -> bool {
+    fn runtime_zero_velocity_active(
+        &mut self,
+        specific_force_s: [f32; 3],
+        gyro_radps: [f32; 3],
+    ) -> bool {
         let gyro_ema = self
-            .tilt_init_gyro_ema
-            .update(vec_norm3_f32(gyro_radps), self.cfg.tilt_init.ema_alpha);
-        let accel_ema = self.tilt_init_accel_err_ema.update(
-            (vec_norm3_f32(accel_b) - GRAVITY_MPS2).abs(),
-            self.cfg.tilt_init.ema_alpha,
+            .zero_velocity_gyro_ema
+            .update(vec_norm3_f32(gyro_radps), RUNTIME_ZERO_EMA_ALPHA);
+        let accel_ema = self.zero_velocity_accel_err_ema.update(
+            (vec_norm3_f32(specific_force_s) - GRAVITY_MPS2).abs(),
+            RUNTIME_ZERO_EMA_ALPHA,
         );
-        let low_dynamic = gyro_ema <= self.cfg.tilt_init.max_gyro_radps
-            && accel_ema <= self.cfg.tilt_init.max_accel_norm_err_mps2;
+        let low_dynamic =
+            gyro_ema <= RUNTIME_ZERO_GYRO_RADPS && accel_ema <= RUNTIME_ZERO_ACCEL_NORM_ERR_MPS2;
         let low_speed = if self.ekf_initialized {
             self.ekf_speed_estimate_mps() <= RUNTIME_ZERO_SPEED_MPS
         } else {
@@ -1355,19 +1362,19 @@ impl SensorFusion {
         &mut self,
         t_s: f32,
         dt: f32,
-        accel_vehicle: [f32; 3],
-        gyro_vehicle: [f32; 3],
+        specific_force_car: [f32; 3],
+        gyro_car: [f32; 3],
     ) -> Option<NhcEpoch> {
         let speed_allows_nhc = nhc_speed_allows_update(self.ekf_speed_estimate_mps());
-        let nhc_active = runtime_nhc_active(accel_vehicle, gyro_vehicle) && speed_allows_nhc;
+        let nhc_active = runtime_nhc_active(specific_force_car, gyro_car) && speed_allows_nhc;
         let (obs_dt, last_t_s) =
             self.nhc_observation_interval(self.last_ekf_nhc_t_s, t_s, dt, nhc_active);
         self.last_ekf_nhc_t_s = last_t_s;
         let obs_dt = obs_dt?;
         let r_scale = nhc_observation_r_scale(obs_dt);
         Some(NhcEpoch {
-            r_body_vel_y: self.cfg.r_body_vel_y * r_scale,
-            r_body_vel_z: self.cfg.r_body_vel_z * r_scale,
+            r_car_vel_y: self.cfg.r_car_vel_y * r_scale,
+            r_car_vel_z: self.cfg.r_car_vel_z * r_scale,
             r_scale,
         })
     }
@@ -1434,16 +1441,16 @@ impl SensorFusion {
         gnss
     }
 
-    fn clamp_ekf_biases(&mut self) {
+    fn clamp_ekf_corrections(&mut self) {
         let n = &mut self.ekf.raw_mut().nominal;
         let max_gyro = 1.5_f32.to_radians();
         let max_accel = 1.5;
-        n.bgx = n.bgx.clamp(-max_gyro, max_gyro);
-        n.bgy = n.bgy.clamp(-max_gyro, max_gyro);
-        n.bgz = n.bgz.clamp(-max_gyro, max_gyro);
-        n.bax = n.bax.clamp(-max_accel, max_accel);
-        n.bay = n.bay.clamp(-max_accel, max_accel);
-        n.baz = n.baz.clamp(-max_accel, max_accel);
+        n.b_wx = n.b_wx.clamp(-max_gyro, max_gyro);
+        n.b_wy = n.b_wy.clamp(-max_gyro, max_gyro);
+        n.b_wz = n.b_wz.clamp(-max_gyro, max_gyro);
+        n.b_fx = n.b_fx.clamp(-max_accel, max_accel);
+        n.b_fy = n.b_fy.clamp(-max_accel, max_accel);
+        n.b_fz = n.b_fz.clamp(-max_accel, max_accel);
     }
 
     fn ekf_speed_estimate_mps(&self) -> f32 {
@@ -1453,14 +1460,14 @@ impl SensorFusion {
 
     fn ekf_navigation_rate_corrections(
         &self,
-        gyro_body: [f32; 3],
+        gyro_sensor: [f32; 3],
         dt: f32,
     ) -> ([f32; 3], [f32; 3]) {
         if !self.anchor.valid || dt <= 0.0 {
-            return (gyro_body, [0.0; 3]);
+            return (gyro_sensor, [0.0; 3]);
         }
         let Some(ekf) = self.ekf() else {
-            return (gyro_body, [0.0; 3]);
+            return (gyro_sensor, [0.0; 3]);
         };
         let nominal = &ekf.nominal;
         // Propagation only needs latitude/height for Earth-rate and transport-rate
@@ -1472,17 +1479,14 @@ impl SensorFusion {
         let (omega_ie_n, omega_en_n) =
             navigation_rates_ned_f32(lat_deg, height_m, [nominal.vn, nominal.ve, nominal.vd]);
         // The generated EKF propagation is a local-level NED model. The IMU
-        // gyro measures body rate relative to inertial space, so subtract the
-        // navigation frame's inertial rate before applying the flat local
-        // quaternion update, and apply the matching Coriolis/transport velocity
-        // term in NED. Propagation now consumes raw body-frame IMU, so the
-        // navigation rate is converted back through the current mount.
+        // gyro measures sensor rate relative to inertial space. Subtract the
+        // navigation frame's inertial rate, resolved directly in sensor axes,
+        // before the local quaternion update. Apply the matching Coriolis and
+        // transport velocity term in NED.
         let omega_in_n = add3_f32(omega_ie_n, omega_en_n);
-        let c_nv = quat_to_dcm_f32([nominal.q0, nominal.q1, nominal.q2, nominal.q3]);
-        let omega_in_v = mat_vec3_f32(transpose3_f32(c_nv), omega_in_n);
-        let c_bv = quat_to_dcm_f32([nominal.q_bv0, nominal.q_bv1, nominal.q_bv2, nominal.q_bv3]);
-        let omega_in_b = mat_vec3_f32(c_bv, omega_in_v);
-        let gyro_predict = sub3_f32(gyro_body, omega_in_b);
+        let c_ns = quat_to_dcm_f32([nominal.q_ns0, nominal.q_ns1, nominal.q_ns2, nominal.q_ns3]);
+        let omega_in_s = mat_vec3_f32(transpose3_f32(c_ns), omega_in_n);
+        let gyro_predict = sub3_f32(gyro_sensor, omega_in_s);
         let coriolis_rate = cross3_f32(
             add3_f32(scale3_f32(omega_ie_n, 2.0), omega_en_n),
             [nominal.vn, nominal.ve, nominal.vd],
@@ -1530,16 +1534,15 @@ fn nhc_observation_r_scale(dt_s: f32) -> f32 {
     1.0 / dt_obs
 }
 
-fn runtime_nhc_active(accel_v: [f32; 3], gyro_v: [f32; 3]) -> bool {
-    vec_norm3_f32(gyro_v) < RUNTIME_NHC_MAX_GYRO_NORM_RADPS
-        && (vec_norm3_f32(accel_v) - GRAVITY_MPS2).abs() < RUNTIME_NHC_MAX_ACCEL_NORM_ERR_MPS2
+fn runtime_nhc_active(f_c: [f32; 3], omega_c: [f32; 3]) -> bool {
+    vec_norm3_f32(omega_c) < RUNTIME_NHC_MAX_GYRO_NORM_RADPS
+        && (vec_norm3_f32(f_c) - GRAVITY_MPS2).abs() < RUNTIME_NHC_MAX_ACCEL_NORM_ERR_MPS2
 }
 
-fn body_speed_x_estimate(ekf: &crate::ekf::State) -> f32 {
+fn car_speed_x_estimate(ekf: &crate::ekf::State) -> f32 {
     let n = &ekf.nominal;
-    (1.0 - 2.0 * n.q2 * n.q2 - 2.0 * n.q3 * n.q3) * n.vn
-        + 2.0 * (n.q1 * n.q2 + n.q0 * n.q3) * n.ve
-        + 2.0 * (n.q1 * n.q3 - n.q0 * n.q2) * n.vd
+    let c_cn = transpose3_f32(quat_to_dcm_f32(n.car_attitude_quaternion()));
+    mat_vec3_f32(c_cn, [n.vn, n.ve, n.vd])[0]
 }
 
 fn anchor_from_lla(lat_deg: f64, lon_deg: f64, height_m: f64) -> Anchor {
@@ -1589,18 +1592,13 @@ fn heading_local_to_anchor(
     atan2_f32(forward_anchor[1], forward_anchor[0])
 }
 
-fn horiz_speed(vel_ned_mps: [f32; 3]) -> f32 {
-    sqrt_f32(vel_ned_mps[0] * vel_ned_mps[0] + vel_ned_mps[1] * vel_ned_mps[1])
-}
-
 #[allow(clippy::needless_range_loop)]
 fn rotate_ekf_covariance_nav_blocks(p: &mut [[f32; 18]; 18], r_n1_n0: [[f32; 3]; 3]) {
     let mut t = [[0.0; 18]; 18];
     for i in 0..18 {
         t[i][i] = 1.0;
     }
-    for block in 0..3 {
-        let base = block * 3;
+    for base in [IDX_POS_N, IDX_VEL_N, IDX_PSI_N] {
         for i in 0..3 {
             for j in 0..3 {
                 t[base + i][base + j] = r_n1_n0[i][j];
@@ -1665,22 +1663,44 @@ fn sleep_gap_scale(gap_s: f32, max_gap_s: f32) -> f32 {
     sqrt_f32((gap_s.max(0.0) / max_gap_s).min(1.0))
 }
 
-fn copy_mount_covariance_block<const N: usize>(p: &mut [[f32; N]; N], align_p: [[f32; 3]; 3]) {
+/// Seed an independent car-attitude prior into the sensor-attitude state.
+/// `psi_n = C_nc (psi_car_c + psi_c)`. Calibration cross-covariances must be
+/// carried through this map; otherwise mounting uncertainty is counted twice
+/// when deriving car attitude, or lost from the sensor attitude.
+fn seed_sensor_attitude_covariance(state: &mut crate::ekf::State, car_variances: [f32; 3]) {
+    let c_nc = quat_to_dcm_f32(state.nominal.car_attitude_quaternion());
+    let mut combined = [[0.0; 3]; 3];
     for i in 0..3 {
         for j in 0..3 {
-            p[15 + i][15 + j] = align_p[i][j];
+            combined[i][j] = state.p[IDX_PSI_C + i][IDX_PSI_C + j];
+        }
+        combined[i][i] += car_variances[i];
+    }
+    let attitude_p = mat_mul3_f32(mat_mul3_f32(c_nc, combined), transpose3_f32(c_nc));
+    for i in 0..3 {
+        for j in 0..18 {
+            state.p[IDX_PSI_N + i][j] = 0.0;
+            state.p[j][IDX_PSI_N + i] = 0.0;
+        }
+    }
+    for i in 0..3 {
+        for j in 0..3 {
+            state.p[IDX_PSI_N + i][IDX_PSI_N + j] = attitude_p[i][j];
+        }
+        for j in IDX_B_F..18 {
+            let cross = (0..3).map(|k| c_nc[i][k] * state.p[IDX_PSI_C + k][j]).sum();
+            state.p[IDX_PSI_N + i][j] = cross;
+            state.p[j][IDX_PSI_N + i] = cross;
         }
     }
 }
 
-fn wrap_pi(mut rad: f32) -> f32 {
-    while rad <= -core::f32::consts::PI {
-        rad += 2.0 * core::f32::consts::PI;
+fn copy_mount_covariance_block<const N: usize>(p: &mut [[f32; N]; N], align_p: [[f32; 3]; 3]) {
+    for i in 0..3 {
+        for j in 0..3 {
+            p[IDX_PSI_C + i][IDX_PSI_C + j] = align_p[i][j];
+        }
     }
-    while rad > core::f32::consts::PI {
-        rad -= 2.0 * core::f32::consts::PI;
-    }
-    rad
 }
 
 #[cfg(test)]
@@ -1702,31 +1722,125 @@ mod tests {
     fn ekf_seed_can_copy_align_mount_covariance() {
         let mut fusion = SensorFusion::new();
         fusion.set_use_align_mount_covariance_on_seed(true);
-        fusion.align.P = [
-            [0.11, 0.012, -0.013],
-            [0.012, 0.22, 0.023],
-            [-0.013, 0.023, 0.33],
-        ];
+        fusion
+            .align
+            .initialize_from_gravity([0.0, 0.0, -GRAVITY_MPS2])
+            .unwrap();
+        fusion.align_initialized = true;
+        let expected = fusion.align.covariance_car();
 
         fusion.initialize_ekf_from_gnss(ekf_gnss_sample());
 
         let p = &fusion.ekf.raw().p;
-        for i in 0..3 {
-            for j in 0..3 {
-                assert_eq!(p[15 + i][15 + j], fusion.align.P[i][j]);
+        for (i, row) in expected.iter().enumerate() {
+            for (j, value) in row.iter().enumerate() {
+                assert_eq!(p[15 + i][15 + j], *value);
             }
         }
+    }
+
+    #[test]
+    fn ekf_seed_preserves_car_prior_and_correlates_sensor_attitude_with_mount() {
+        let mut fusion = SensorFusion::new();
+        fusion
+            .align
+            .initialize_from_gravity([-1.0, 0.0, -1.0])
+            .unwrap();
+        fusion.align_initialized = true;
+        let mount_p = fusion.align.covariance_car();
+        let q_cs = fusion.align.mount_quaternion();
+        let yaw = 0.7;
+        fusion.initialize_ekf_from_gnss(crate::ekf::GnssSample {
+            heading_rad: Some(yaw),
+            ..ekf_gnss_sample()
+        });
+
+        let raw = fusion.ekf.raw();
+        let q_nc = quat_from_yaw_f32(yaw);
+        let expected_sensor = quat_multiply_f32(q_nc, q_cs);
+        for (actual, expected) in raw
+            .nominal
+            .sensor_attitude_quaternion()
+            .into_iter()
+            .zip(expected_sensor)
+        {
+            assert!((actual - expected).abs() < 1.0e-6);
+        }
+        for (actual, expected) in raw.nominal.car_attitude_quaternion().into_iter().zip(q_nc) {
+            assert!((actual - expected).abs() < 1.0e-6);
+        }
+        let c_nc = quat_to_dcm_f32(q_nc);
+        let expected_cross = mat_mul3_f32(c_nc, mount_p);
+        let car_p = raw.car_attitude_covariance();
+        let car_variances = [
+            sq_f32(fusion.cfg.attitude_roll_init_sigma_rad),
+            sq_f32(fusion.cfg.attitude_pitch_init_sigma_rad),
+            sq_f32(fusion.cfg.yaw_init_sigma_rad),
+        ];
+        for i in 0..3 {
+            for j in 0..3 {
+                assert_eq!(raw.p[IDX_PSI_C + i][IDX_PSI_C + j], mount_p[i][j]);
+                assert!(
+                    (raw.p[IDX_PSI_N + i][IDX_PSI_C + j] - expected_cross[i][j]).abs() < 1.0e-6
+                );
+                let expected_car = if i == j { car_variances[i] } else { 0.0 };
+                assert!((car_p[i][j] - expected_car).abs() < 1.0e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn first_alignment_window_contains_only_its_gnss_interval() {
+        let mut fusion = SensorFusion::new();
+        for i in 0..=100 {
+            let t_s = i as f32 * 0.02;
+            fusion.process_imu(ImuSample {
+                t_s,
+                gyro_radps: [0.0; 3],
+                accel_mps2: [if i > 75 { 0.2 } else { 0.1 }, 0.0, -GRAVITY_MPS2],
+            });
+            if i % 25 == 0 {
+                fusion.process_gnss(GnssSample {
+                    t_s,
+                    lat_deg: 43.0,
+                    lon_deg: -79.0,
+                    height_m: 100.0,
+                    vel_ned_mps: [0.0; 3],
+                    pos_std_m: [1.0; 3],
+                    vel_std_mps: [0.1; 3],
+                    heading_rad: None,
+                });
+            }
+        }
+        let window = fusion
+            .align_debug()
+            .expect("gravity initialization completed")
+            .window;
+        assert_eq!(window.imu_sample_count, 25);
+        assert_eq!(window.dt, 0.5);
+        assert!((window.mean_specific_force_s[0] - 0.2).abs() < 1.0e-6);
+
+        // Reconfiguration must also discard a partially accumulated interval.
+        fusion.process_imu(ImuSample {
+            t_s: 2.02,
+            gyro_radps: [0.0; 3],
+            accel_mps2: [0.3, 0.0, -GRAVITY_MPS2],
+        });
+        fusion.set_align_config(AlignConfig::default());
+        assert_eq!(fusion.interval_imu_count, 0);
+        assert_eq!(fusion.interval_imu_sum_accel, [0.0; 3]);
+        assert!(fusion.align_debug().is_none());
     }
 
     #[test]
     fn ekf_seed_uses_configured_mount_covariance_when_align_covariance_handoff_is_disabled() {
         let mut fusion = SensorFusion::new();
         fusion.set_use_align_mount_covariance_on_seed(false);
-        fusion.align.P = [
-            [0.11, 0.012, -0.013],
-            [0.012, 0.22, 0.023],
-            [-0.013, 0.023, 0.33],
-        ];
+        fusion
+            .align
+            .initialize_from_gravity([-1.0, 0.0, -1.0])
+            .unwrap();
+        fusion.align_initialized = true;
 
         fusion.initialize_ekf_from_gnss(ekf_gnss_sample());
 
@@ -1737,5 +1851,57 @@ mod tests {
         assert_eq!(p[15][16], 0.0);
         assert_eq!(p[15][17], 0.0);
         assert_eq!(p[16][17], 0.0);
+    }
+
+    #[test]
+    fn navigation_reseed_preserves_active_mount_and_covariance() {
+        let mut fusion = SensorFusion::new();
+        fusion
+            .align
+            .initialize_from_gravity([0.0, 0.0, -GRAVITY_MPS2])
+            .unwrap();
+        fusion.align_initialized = true;
+        fusion.initialize_ekf_from_gnss(ekf_gnss_sample());
+        fusion.ekf_initialized = true;
+        let active_mount = [0.5; 4];
+        fusion.analysis_set_ekf_mount_quat(active_mount);
+        let active_covariance = [
+            [0.11, 0.012, -0.013],
+            [0.012, 0.22, 0.023],
+            [-0.013, 0.023, 0.33],
+        ];
+        {
+            let raw = fusion.ekf.raw_mut();
+            for i in IDX_B_F..18 {
+                for j in IDX_B_F..18 {
+                    raw.p[i][j] = if i == j { 0.1 } else { 0.0 };
+                }
+            }
+            copy_mount_covariance_block(&mut raw.p, active_covariance);
+            raw.p[IDX_B_F][IDX_PSI_C + 1] = 0.004;
+            raw.p[IDX_PSI_C + 1][IDX_B_F] = 0.004;
+            raw.p[IDX_B_W + 2][IDX_B_F + 1] = -0.002;
+            raw.p[IDX_B_F + 1][IDX_B_W + 2] = -0.002;
+            raw.nominal.b_wx = -0.003;
+            raw.nominal.b_fx = 0.06;
+        }
+        let calibration_before = fusion.ekf.raw().p;
+
+        // The coarse filter may be independently reset after handoff.
+        fusion.set_align_config(AlignConfig::default());
+        fusion.reseed_navigation_from_gnss_preserving_calibration(ekf_gnss_sample(), false);
+
+        assert_eq!(fusion.mount_q_cs(), Some(active_mount));
+        let raw = fusion.ekf.raw();
+        for i in IDX_B_F..18 {
+            for j in IDX_B_F..18 {
+                assert_eq!(raw.p[i][j], calibration_before[i][j]);
+            }
+        }
+        assert_eq!(raw.nominal.b_wx, -0.003);
+        assert_eq!(raw.nominal.b_fx, 0.06);
+        // Heading zero gives C_nc=I, so the sensor-attitude/correction
+        // correlation equals the retained mount/correction correlation.
+        assert!((raw.p[IDX_PSI_N + 1][IDX_B_F] - 0.004).abs() < 1.0e-6);
     }
 }

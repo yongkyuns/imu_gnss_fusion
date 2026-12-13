@@ -6,7 +6,7 @@ use fusion_tools::datasets::generic_replay::{GenericGnssSample, GenericImuSample
 use fusion_tools::datasets::synthetic_replay::{
     load_gnss_samples as load_dataset_gnss_samples, load_imu_samples as load_dataset_imu_samples,
 };
-use fusion_tools::eval::gnss_ins::{SignalSource, quat_from_rpy_alg_deg, quat_rotate};
+use fusion_tools::eval::gnss_ins::{SignalSource, quat_conj, quat_from_rpy_alg_deg, quat_rotate};
 
 #[derive(Parser, Debug)]
 #[command(name = "export_synthetic_replay_generic")]
@@ -20,10 +20,13 @@ struct Args {
     #[arg(long, default_value_t = 0)]
     data_key: usize,
     #[arg(long, default_value_t = 0.0)]
+    /// Sensor-to-car FRD mount roll, in degrees.
     mount_roll_deg: f64,
     #[arg(long, default_value_t = 0.0)]
+    /// Sensor-to-car FRD mount pitch, in degrees.
     mount_pitch_deg: f64,
     #[arg(long, default_value_t = 0.0)]
+    /// Sensor-to-car FRD mount yaw, in degrees.
     mount_yaw_deg: f64,
     #[arg(long, default_value_t = 0.5)]
     gnss_pos_std_m: f32,
@@ -55,8 +58,8 @@ fn main() -> Result<()> {
         .iter()
         .map(|s| GenericImuSample {
             t_s: s.t_s,
-            gyro_radps: quat_rotate(q_truth, s.gyro_vehicle_radps),
-            accel_mps2: quat_rotate(q_truth, s.accel_vehicle_mps2),
+            gyro_radps: quat_rotate(quat_conj(q_truth), s.gyro_car_radps),
+            accel_mps2: quat_rotate(quat_conj(q_truth), s.accel_car_mps2),
         })
         .collect::<Vec<_>>();
     let gnss_samples = gnss

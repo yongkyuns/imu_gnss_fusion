@@ -330,7 +330,7 @@ impl Plugin for TrackOverlay<'_> {
                     if segment.len() >= 2 {
                         painter.add(egui::epaint::PathShape::line(
                             segment,
-                            egui::Stroke::new(2.2, color),
+                            egui::Stroke::new(2.2_f32, color),
                         ));
                     }
                     segment = Vec::new();
@@ -367,7 +367,7 @@ impl Plugin for TrackOverlay<'_> {
             if segment.len() >= 2 {
                 painter.add(egui::epaint::PathShape::line(
                     segment,
-                    egui::Stroke::new(2.2, color),
+                    egui::Stroke::new(2.2_f32, color),
                 ));
             }
         }
@@ -409,7 +409,7 @@ impl Plugin for TrackOverlay<'_> {
                 let to = projection.project(tip_lon, tip_lat);
                 painter.line_segment(
                     [from, to],
-                    egui::Stroke::new(1.8, map_heading_color(&visuals)),
+                    egui::Stroke::new(1.8_f32, map_heading_color(&visuals)),
                 );
             }
         }
@@ -563,7 +563,10 @@ fn draw_colorized_segment(
     if let Some((previous_pos, previous_t_s)) = *previous {
         let color_t_s = 0.5 * (previous_t_s + current_t_s);
         let color = map_color_at(color_series, color_t_s);
-        painter.line_segment([previous_pos, current_pos], egui::Stroke::new(2.6, color));
+        painter.line_segment(
+            [previous_pos, current_pos],
+            egui::Stroke::new(2.6_f32, color),
+        );
     }
     *previous = Some((current_pos, current_t_s));
 }
@@ -716,7 +719,7 @@ fn draw_map_color_hover_tooltip(
     painter.circle_stroke(
         pos,
         4.0,
-        egui::Stroke::new(1.2, marker_outline_color(&visuals)),
+        egui::Stroke::new(1.2_f32, marker_outline_color(&visuals)),
     );
     draw_map_color_window_markers(
         painter,
@@ -782,8 +785,8 @@ fn draw_map_color_window_markers(
     color: egui::Color32,
     visuals: &egui::Visuals,
 ) {
-    let stroke = egui::Stroke::new(1.4, color);
-    let outline = egui::Stroke::new(1.2, marker_outline_color(visuals));
+    let stroke = egui::Stroke::new(1.4_f32, color);
+    let outline = egui::Stroke::new(1.2_f32, marker_outline_color(visuals));
     for t_s in [center_t_s - half_window_s, center_t_s + half_window_s] {
         let Some(sample) = sample_colorized_map_cursor_at(cursor_samples, t_s, 2.0) else {
             continue;
@@ -999,7 +1002,7 @@ fn draw_road_event_markers(
     events: &[&RoadEventSample],
     visuals: &egui::Visuals,
 ) {
-    let stroke = egui::Stroke::new(1.4, marker_outline_color(visuals));
+    let stroke = egui::Stroke::new(1.4_f32, marker_outline_color(visuals));
     let hover_pos = painter.ctx().input(|input| input.pointer.hover_pos());
     for event in events {
         if !projection.contains(event.lon_deg, event.lat_deg) {
@@ -1098,7 +1101,7 @@ fn draw_road_segment_overlays(
             if let Some(previous) = previous {
                 painter.line_segment(
                     [previous, current],
-                    egui::Stroke::new(5.0, color.linear_multiply(0.72)),
+                    egui::Stroke::new(5.0_f32, color.linear_multiply(0.72)),
                 );
             }
             previous = Some(current);
@@ -1118,7 +1121,7 @@ fn draw_road_segment_overlays(
             painter.circle_stroke(
                 pos,
                 5.5,
-                egui::Stroke::new(1.2, marker_outline_color(visuals)),
+                egui::Stroke::new(1.2_f32, marker_outline_color(visuals)),
             );
         }
         if let Some(pos) = end_pos {
@@ -1130,7 +1133,7 @@ fn draw_road_segment_overlays(
             painter.rect_stroke(
                 egui::Rect::from_center_size(pos, egui::vec2(10.0, 10.0)),
                 2.0,
-                egui::Stroke::new(1.2, marker_outline_color(visuals)),
+                egui::Stroke::new(1.2_f32, marker_outline_color(visuals)),
                 egui::StrokeKind::Outside,
             );
         }
@@ -1453,7 +1456,7 @@ fn show_trigger_legend(ui: &mut egui::Ui, traces: &[Trace], visuals: &egui::Visu
                     egui::pos2(rect.left(), rect.center().y),
                     egui::pos2(rect.right(), rect.center().y),
                 ],
-                egui::Stroke::new(2.0, color),
+                egui::Stroke::new(2.0_f32, color),
             );
             ui.label(
                 egui::RichText::new(trace.name.as_str())
@@ -1650,7 +1653,7 @@ fn draw_map_cursor_markers(
         }
         let origin = projection.project(sample.lon_deg, sample.lat_deg);
         let color = map_marker_color(trace.name.as_str(), visuals);
-        let stroke = egui::Stroke::new(1.2, marker_outline_color(visuals));
+        let stroke = egui::Stroke::new(1.2_f32, marker_outline_color(visuals));
         painter.circle_filled(origin, 5.0, color);
         painter.circle_stroke(origin, 5.0, stroke);
         if let Some(yaw_deg) = sample.yaw_deg {
@@ -1658,7 +1661,7 @@ fn draw_map_cursor_markers(
             let dir = egui::vec2(yaw.sin(), -yaw.cos());
             let tip = origin + dir * 25.0;
             let side = egui::vec2(-dir.y, dir.x);
-            painter.line_segment([origin, tip], egui::Stroke::new(2.4, color));
+            painter.line_segment([origin, tip], egui::Stroke::new(2.4_f32, color));
             painter.add(egui::Shape::convex_polygon(
                 vec![
                     tip,

@@ -2,7 +2,7 @@
 
 The runtime has two filter layers:
 
-- `align`: a reduced mount estimator used to produce an initial $q_{bv}$ seed in automatic mount mode.
+- `align`: a reduced mount estimator used to produce an initial $q_{cs}$ seed in automatic mount mode.
 - `ekf`: the runtime vehicle-state filter used after GNSS and mount readiness.
 
 ```{figure} _static/diagrams/estimator-runtime-orthogonal.svg
@@ -14,7 +14,18 @@ The facade owns readiness and dispatch. Align only seeds automatic mount mode; t
 
 ## Align
 
-Align estimates the physical vehicle-to-body mount quaternion $q_{bv}$. It uses static accelerometer tilt samples for roll/pitch initialization/refinement, GNSS-derived horizontal acceleration for yaw, and planar turn gyro windows for roll/pitch refinement. It is not the NHC runtime filter.
+Align estimates the sensor-to-car mount quaternion $q_{cs}$.
+The first one-second time-weighted mean of raw specific force initializes a
+tilt hypothesis once. After this seed, only the
+planar turn-gyro nonholonomic constraint refines tilt. GNSS-derived horizontal
+acceleration supplies a separate scalar yaw observation. The angular-rate
+constraint used by align is distinct from the runtime EKF's velocity NHC.
+
+Both align observations use car-local, left-multiplied mount errors.
+Their gains constrain acceleration updates to yaw and gyro updates to tilt;
+the full three-state covariance retains correlations between those errors.
+At EKF handoff, mounting covariance transfers directly into the matching
+left car-frame error block.
 
 See [](algorithms/align.md) for the full reduced-estimator formulation.
 
@@ -28,11 +39,18 @@ $$
 \end{aligned}
 $$
 
-Stationary tilt initialization seeds roll/pitch/yaw covariance at about $[10, 10, 60]^\circ$; yaw remains broad because gravity does not observe yaw. A fresh `Align::new` starts with about $[20, 20, 60]^\circ$.
+Gravity initialization seeds car-tangent one-sigma uncertainties at
+$[10,10,60]^\circ$; yaw remains broad because gravity does not observe yaw.
+A fresh `Align::new` starts with $[20,20,60]^\circ$. These are rotation-vector
+uncertainties, not general Euler-angle standard deviations. Readiness is
+derived from the current state and can be lost when covariance grows.
 
 ## EKF Runtime
 
-The EKF state includes vehicle attitude $q_{nv}$, local velocity/position, IMU biases, and residual mount states. Prediction consumes raw body-frame IMU deltas, rotates them through the current $C_{vb}$, and propagates the vehicle navigation state.
+The EKF stores local position/velocity, sensor attitude $q_{ns}$, added sensor
+correction offsets, and sensor-to-car mounting $q_{cs}$. Prediction consumes
+sensor-frame IMU increments directly. Car attitude $q_{nc}=q_{ns}*q_{cs}^{-1}$
+and car velocity are derived outputs.
 
 See [](algorithms/runtime-ekf.md) for the implemented EKF state ordering, generated Jacobians, scalar and sequential-batch update algebra, GNSS gating, NHC scheduling, and injection/reset behavior.
 
@@ -49,17 +67,18 @@ OpenIMU, and PX4 EKF2 formulations, see [](reference/prior-work.md).
 
 ## Mount States And AHRS Boundaries
 
-The runtime estimates mount because $q_{bv}$ is part of IMU mechanization. A
-mount error rotates gyro and accelerometer increments into the wrong vehicle
-axes before attitude, velocity, and position are propagated. Automatic mode uses
-align to obtain the initial mount seed; the EKF then estimates residual mount
-states.
+The mounting rotation enters car-frame NHC, optional speed, and the car-roll
+prior. These observations have direct mounting Jacobian columns. Sensor
+attitude propagates independently of mounting. Automatic mode uses coarse
+alignment to initialize the mount, then the EKF estimates residual errors.
 
 The separation is also a local-linearity boundary. Align is a reduced estimator
-with a wider practical capture range for stationary tilt, horizontal-acceleration
+with a wider practical capture range for initial tilt, horizontal-acceleration
 yaw, and planar turn cues. The EKF is a local error-state filter; after
 initialization it expects small attitude and mount corrections around the
-current nominal state.
+current nominal state. Coarse diagnostics remain available through
+`SensorFusion::align()`; the facade's mount output follows the active EKF
+mount after initialization.
 
 Mahony-, Madgwick-, and other AHRS-style filters estimate attitude from gyro
 integration plus accelerometer leveling, and sometimes magnetometer heading.
@@ -75,7 +94,7 @@ mount/vehicle-roll ambiguity, bias states, and omitted scale/lever-arm terms.
 
 ## Runtime Persistence
 
-The runtime EKF is persistent as long as the caller keeps the same `SensorFusion` object. That context includes nominal navigation state, covariance, mount, raw-body IMU biases, and diagnostics. A normal pause does not require a new alignment cycle.
+The runtime EKF is persistent as long as the caller keeps the same `SensorFusion` object. That context includes nominal navigation state, covariance, mount, sensor correction offsets, and diagnostics. A normal pause does not require a new alignment cycle.
 
 ```{figure} _static/diagrams/ekf-persistence-lifecycle-elk.svg
 :alt: EKF persistence lifecycle across fresh initialization, running, stream pause, sleep gaps, degraded dead reckoning, and GNSS reseed.
@@ -106,10 +125,10 @@ See [](algorithms/observability.md) for the distinction between direct NHC sensi
 
 ## Vehicle-Roll Prior
 
-`set_r_vehicle_roll_prior` configures a soft flat-road prior:
+`set_r_car_roll_prior` configures a soft flat-road prior:
 
 $$
-\operatorname{roll}(q_{nv}) \approx 0.
+\operatorname{roll}(q_{nc}) \approx 0.
 $$
 
 $0$ disables the prior. Positive values are interpreted as a variance density and scaled at the same eligible epochs as NHC. The default runtime value is $0.1$.

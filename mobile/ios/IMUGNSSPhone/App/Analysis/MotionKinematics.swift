@@ -66,17 +66,17 @@ enum MotionKinematics {
         )
     }
 
-    /// Converts navigation-frame NED velocity into vehicle-frame FRD velocity.
+    /// Converts navigation-frame NED velocity into car-frame FRD velocity.
     ///
-    /// `qNV` is the scalar-first quaternion that rotates vehicle-frame vectors
+    /// `qNC` is the scalar-first quaternion that rotates car-frame vectors
     /// into navigation frame. The inverse rotation maps NED velocity into
     /// forward/right/down vehicle display axes.
-    static func vehicleFRDVelocity(
-        qNV: Quaternion,
+    static func carFRDVelocity(
+        qNC: Quaternion,
         nedVelocityMps: NavigationVectorNED
     ) -> VehicleVectorFRD {
-        let qVN = qNV.normalized.conjugated
-        let vehicle = qVN.rotated(nedVelocityMps)
+        let qCN = qNC.normalized.conjugated
+        let vehicle = qCN.rotated(nedVelocityMps)
         return VehicleVectorFRD(
             forward: vehicle.north,
             right: vehicle.east,
@@ -84,18 +84,18 @@ enum MotionKinematics {
         )
     }
 
-    /// Converts body-frame angular rate into vehicle-frame FRD angular rate.
+    /// Adds the OAN sensor correction offset and rotates angular rate into car axes.
     ///
-    /// `qBV` rotates vehicle-frame vectors into body frame. The inverse
-    /// rotation maps body-frame gyroscope readings into vehicle axes.
-    static func vehicleFRDGyro(
-        qBV: Quaternion,
-        bodyGyroRadps: (x: Double, y: Double, z: Double)
+    /// `qCS` maps sensor vectors directly into car FRD coordinates.
+    static func carFRDGyro(
+        qCS: Quaternion,
+        sensorGyroRadps: (x: Double, y: Double, z: Double),
+        correctionRadps: (x: Double, y: Double, z: Double) = (0.0, 0.0, 0.0)
     ) -> VehicleVectorFRD {
-        let vehicle = qBV.normalized.conjugated.rotated(
-            x: bodyGyroRadps.x,
-            y: bodyGyroRadps.y,
-            z: bodyGyroRadps.z
+        let vehicle = qCS.normalized.rotated(
+            x: sensorGyroRadps.x + correctionRadps.x,
+            y: sensorGyroRadps.y + correctionRadps.y,
+            z: sensorGyroRadps.z + correctionRadps.z
         )
         return VehicleVectorFRD(
             forward: vehicle.x,
@@ -104,20 +104,35 @@ enum MotionKinematics {
         )
     }
 
-    /// Converts body-frame specific force into vehicle-frame FRD axes.
-    static func vehicleFRDAcceleration(
-        qBV: Quaternion,
-        bodyAccelMps2: (x: Double, y: Double, z: Double)
+    /// Adds the OAN sensor correction offset and rotates specific force into car axes.
+    static func carFRDSpecificForce(
+        qCS: Quaternion,
+        sensorSpecificForceMps2: (x: Double, y: Double, z: Double),
+        correctionMps2: (x: Double, y: Double, z: Double) = (0.0, 0.0, 0.0)
     ) -> VehicleVectorFRD {
-        let vehicle = qBV.normalized.conjugated.rotated(
-            x: bodyAccelMps2.x,
-            y: bodyAccelMps2.y,
-            z: bodyAccelMps2.z
+        let vehicle = qCS.normalized.rotated(
+            x: sensorSpecificForceMps2.x + correctionMps2.x,
+            y: sensorSpecificForceMps2.y + correctionMps2.y,
+            z: sensorSpecificForceMps2.z + correctionMps2.z
         )
         return VehicleVectorFRD(
             forward: vehicle.x,
             right: vehicle.y,
             down: vehicle.z
+        )
+    }
+
+    /// Converts corrected car-frame specific force to kinematic acceleration.
+    /// In NED, gravity is positive down: a_c = f_c + C_cn [0, 0, g].
+    static func carFRDLinearAcceleration(
+        qNC: Quaternion,
+        carSpecificForceMps2: VehicleVectorFRD
+    ) -> VehicleVectorFRD {
+        let gravityCar = qNC.normalized.conjugated.rotated(x: 0.0, y: 0.0, z: 9.80665)
+        return VehicleVectorFRD(
+            forward: carSpecificForceMps2.forward + gravityCar.x,
+            right: carSpecificForceMps2.right + gravityCar.y,
+            down: carSpecificForceMps2.down + gravityCar.z
         )
     }
 

@@ -8,8 +8,8 @@
 //!
 //! The generated model implements the augmented EKF documented in
 //! `docs/algorithms/ekf.md`: 18 error states
-//! `[dtheta_v, dv_n, dp_n, dbg, dba, dpsi_bv]` and 15 process-noise states
-//! `[gyro, accel, gyro_bias_rw, accel_bias_rw, mount_rw]`.
+//! `[dp_n, dv_n, psi_n, db_f, db_w, psi_c]` and 15 process-noise states
+//! `[accel, gyro, b_f_rw, b_w_rw, mount_rw]`.
 
 #![allow(non_snake_case)]
 #![allow(unused_variables)]
@@ -18,6 +18,7 @@
 #![allow(clippy::neg_multiply)]
 
 use crate::ekf::{ImuDelta, NominalState};
+use crate::math::normalize_quat_f32;
 
 /// Number of EKF error-state components.
 pub const ERROR_STATES: usize = 18;
@@ -46,26 +47,26 @@ pub fn predict_nominal(nominal: &mut NominalState, imu: ImuDelta) {
 
 /// Applies the generated nominal-state prediction with a caller-supplied local gravity magnitude.
 pub fn predict_nominal_with_gravity(nominal: &mut NominalState, imu: ImuDelta, gravity_mss: f32) {
-    let q0 = nominal.q0;
-    let q1 = nominal.q1;
-    let q2 = nominal.q2;
-    let q3 = nominal.q3;
+    let q_ns0 = nominal.q_ns0;
+    let q_ns1 = nominal.q_ns1;
+    let q_ns2 = nominal.q_ns2;
+    let q_ns3 = nominal.q_ns3;
     let vn = nominal.vn;
     let ve = nominal.ve;
     let vd = nominal.vd;
     let pn = nominal.pn;
     let pe = nominal.pe;
     let pd = nominal.pd;
-    let bgx = nominal.bgx;
-    let bgy = nominal.bgy;
-    let bgz = nominal.bgz;
-    let bax = nominal.bax;
-    let bay = nominal.bay;
-    let baz = nominal.baz;
-    let q_bv0 = nominal.q_bv0;
-    let q_bv1 = nominal.q_bv1;
-    let q_bv2 = nominal.q_bv2;
-    let q_bv3 = nominal.q_bv3;
+    let b_wx = nominal.b_wx;
+    let b_wy = nominal.b_wy;
+    let b_wz = nominal.b_wz;
+    let b_fx = nominal.b_fx;
+    let b_fy = nominal.b_fy;
+    let b_fz = nominal.b_fz;
+    let q_cs0 = nominal.q_cs0;
+    let q_cs1 = nominal.q_cs1;
+    let q_cs2 = nominal.q_cs2;
+    let q_cs3 = nominal.q_cs3;
     let dax = imu.dax;
     let day = imu.day;
     let daz = imu.daz;
@@ -76,6 +77,9 @@ pub fn predict_nominal_with_gravity(nominal: &mut NominalState, imu: ImuDelta, g
     let g = gravity_mss;
 
     include!("generated/nominal_prediction_generated.rs");
+    let mut q = nominal.sensor_attitude_quaternion();
+    normalize_quat_f32(&mut q);
+    [nominal.q_ns0, nominal.q_ns1, nominal.q_ns2, nominal.q_ns3] = q;
 }
 
 /// Returns the generated error-state transition and noise-input matrices.
@@ -103,26 +107,26 @@ pub fn error_transition_with_gravity(
     let F = &mut f;
     let G = &mut noise_input;
 
-    let q0 = nominal.q0;
-    let q1 = nominal.q1;
-    let q2 = nominal.q2;
-    let q3 = nominal.q3;
+    let q_ns0 = nominal.q_ns0;
+    let q_ns1 = nominal.q_ns1;
+    let q_ns2 = nominal.q_ns2;
+    let q_ns3 = nominal.q_ns3;
     let vn = nominal.vn;
     let ve = nominal.ve;
     let vd = nominal.vd;
     let pn = nominal.pn;
     let pe = nominal.pe;
     let pd = nominal.pd;
-    let bgx = nominal.bgx;
-    let bgy = nominal.bgy;
-    let bgz = nominal.bgz;
-    let bax = nominal.bax;
-    let bay = nominal.bay;
-    let baz = nominal.baz;
-    let q_bv0 = nominal.q_bv0;
-    let q_bv1 = nominal.q_bv1;
-    let q_bv2 = nominal.q_bv2;
-    let q_bv3 = nominal.q_bv3;
+    let b_wx = nominal.b_wx;
+    let b_wy = nominal.b_wy;
+    let b_wz = nominal.b_wz;
+    let b_fx = nominal.b_fx;
+    let b_fy = nominal.b_fy;
+    let b_fz = nominal.b_fz;
+    let q_cs0 = nominal.q_cs0;
+    let q_cs1 = nominal.q_cs1;
+    let q_cs2 = nominal.q_cs2;
+    let q_cs3 = nominal.q_cs3;
     let dax = imu.dax;
     let day = imu.day;
     let daz = imu.daz;
@@ -139,15 +143,15 @@ pub fn error_transition_with_gravity(
 }
 
 /// Returns the generated first-order attitude reset Jacobian block.
-pub fn attitude_reset_jacobian(dtheta: [f32; 3]) -> [[f32; 3]; 3] {
-    let mut G_reset_theta = [[0.0; 3]; 3];
-    let dtheta_x = dtheta[0];
-    let dtheta_y = dtheta[1];
-    let dtheta_z = dtheta[2];
+pub fn attitude_reset_jacobian(psi: [f32; 3]) -> [[f32; 3]; 3] {
+    let mut G_reset_psi = [[0.0; 3]; 3];
+    let psi_nx = psi[0];
+    let psi_ny = psi[1];
+    let psi_nz = psi[2];
 
     include!("generated/attitude_reset_jacobian_generated.rs");
 
-    G_reset_theta
+    G_reset_psi
 }
 
 /// Builds the generated GNSS north-position scalar observation.
@@ -234,22 +238,22 @@ pub fn gps_vel_d_observation(
     ScalarObservation { h: H, k: K, s: S }
 }
 
-/// Builds the generated vehicle-frame forward-velocity scalar observation.
-pub fn body_vel_x_observation(
+/// Builds the generated car-frame forward-velocity scalar observation.
+pub fn car_vel_x_observation(
     nominal: &NominalState,
     p: &[[f32; ERROR_STATES]; ERROR_STATES],
-    r_body_vel: f32,
+    r_car_vel: f32,
 ) -> ScalarObservation {
     let P = p;
-    let R_BODY_VEL = r_body_vel;
-    let q0 = nominal.q0;
-    let q1 = nominal.q1;
-    let q2 = nominal.q2;
-    let q3 = nominal.q3;
-    let q_bv0 = nominal.q_bv0;
-    let q_bv1 = nominal.q_bv1;
-    let q_bv2 = nominal.q_bv2;
-    let q_bv3 = nominal.q_bv3;
+    let R_CAR_VEL = r_car_vel;
+    let q_ns0 = nominal.q_ns0;
+    let q_ns1 = nominal.q_ns1;
+    let q_ns2 = nominal.q_ns2;
+    let q_ns3 = nominal.q_ns3;
+    let q_cs0 = nominal.q_cs0;
+    let q_cs1 = nominal.q_cs1;
+    let q_cs2 = nominal.q_cs2;
+    let q_cs3 = nominal.q_cs3;
     let vn = nominal.vn;
     let ve = nominal.ve;
     let vd = nominal.vd;
@@ -257,27 +261,27 @@ pub fn body_vel_x_observation(
     let mut K = [0.0; ERROR_STATES];
     let mut S = 0.0;
 
-    include!("generated/body_vel_x_generated.rs");
+    include!("generated/car_vel_x_generated.rs");
 
     ScalarObservation { h: H, k: K, s: S }
 }
 
-/// Builds the generated vehicle-frame lateral-velocity scalar observation.
-pub fn body_vel_y_observation(
+/// Builds the generated car-frame lateral-velocity scalar observation.
+pub fn car_vel_y_observation(
     nominal: &NominalState,
     p: &[[f32; ERROR_STATES]; ERROR_STATES],
-    r_body_vel: f32,
+    r_car_vel: f32,
 ) -> ScalarObservation {
     let P = p;
-    let R_BODY_VEL = r_body_vel;
-    let q0 = nominal.q0;
-    let q1 = nominal.q1;
-    let q2 = nominal.q2;
-    let q3 = nominal.q3;
-    let q_bv0 = nominal.q_bv0;
-    let q_bv1 = nominal.q_bv1;
-    let q_bv2 = nominal.q_bv2;
-    let q_bv3 = nominal.q_bv3;
+    let R_CAR_VEL = r_car_vel;
+    let q_ns0 = nominal.q_ns0;
+    let q_ns1 = nominal.q_ns1;
+    let q_ns2 = nominal.q_ns2;
+    let q_ns3 = nominal.q_ns3;
+    let q_cs0 = nominal.q_cs0;
+    let q_cs1 = nominal.q_cs1;
+    let q_cs2 = nominal.q_cs2;
+    let q_cs3 = nominal.q_cs3;
     let vn = nominal.vn;
     let ve = nominal.ve;
     let vd = nominal.vd;
@@ -285,27 +289,27 @@ pub fn body_vel_y_observation(
     let mut K = [0.0; ERROR_STATES];
     let mut S = 0.0;
 
-    include!("generated/body_vel_y_generated.rs");
+    include!("generated/car_vel_y_generated.rs");
 
     ScalarObservation { h: H, k: K, s: S }
 }
 
-/// Builds the generated vehicle-frame vertical-velocity scalar observation.
-pub fn body_vel_z_observation(
+/// Builds the generated car-frame vertical-velocity scalar observation.
+pub fn car_vel_z_observation(
     nominal: &NominalState,
     p: &[[f32; ERROR_STATES]; ERROR_STATES],
-    r_body_vel: f32,
+    r_car_vel: f32,
 ) -> ScalarObservation {
     let P = p;
-    let R_BODY_VEL = r_body_vel;
-    let q0 = nominal.q0;
-    let q1 = nominal.q1;
-    let q2 = nominal.q2;
-    let q3 = nominal.q3;
-    let q_bv0 = nominal.q_bv0;
-    let q_bv1 = nominal.q_bv1;
-    let q_bv2 = nominal.q_bv2;
-    let q_bv3 = nominal.q_bv3;
+    let R_CAR_VEL = r_car_vel;
+    let q_ns0 = nominal.q_ns0;
+    let q_ns1 = nominal.q_ns1;
+    let q_ns2 = nominal.q_ns2;
+    let q_ns3 = nominal.q_ns3;
+    let q_cs0 = nominal.q_cs0;
+    let q_cs1 = nominal.q_cs1;
+    let q_cs2 = nominal.q_cs2;
+    let q_cs3 = nominal.q_cs3;
     let vn = nominal.vn;
     let ve = nominal.ve;
     let vd = nominal.vd;
@@ -313,28 +317,32 @@ pub fn body_vel_z_observation(
     let mut K = [0.0; ERROR_STATES];
     let mut S = 0.0;
 
-    include!("generated/body_vel_z_generated.rs");
+    include!("generated/car_vel_z_generated.rs");
 
     ScalarObservation { h: H, k: K, s: S }
 }
 
-/// Builds the generated vehicle-roll prior scalar observation.
-pub fn vehicle_roll_prior_observation(
+/// Builds the generated car-roll prior scalar observation.
+pub fn car_roll_prior_observation(
     nominal: &NominalState,
     p: &[[f32; ERROR_STATES]; ERROR_STATES],
-    r_vehicle_roll: f32,
+    r_car_roll: f32,
 ) -> ScalarObservation {
     let P = p;
-    let R_VEHICLE_ROLL = r_vehicle_roll;
-    let q0 = nominal.q0;
-    let q1 = nominal.q1;
-    let q2 = nominal.q2;
-    let q3 = nominal.q3;
+    let R_CAR_ROLL = r_car_roll;
+    let q_ns0 = nominal.q_ns0;
+    let q_ns1 = nominal.q_ns1;
+    let q_ns2 = nominal.q_ns2;
+    let q_ns3 = nominal.q_ns3;
+    let q_cs0 = nominal.q_cs0;
+    let q_cs1 = nominal.q_cs1;
+    let q_cs2 = nominal.q_cs2;
+    let q_cs3 = nominal.q_cs3;
     let mut H = [0.0; ERROR_STATES];
     let mut K = [0.0; ERROR_STATES];
     let mut S = 0.0;
 
-    include!("generated/vehicle_roll_prior_generated.rs");
+    include!("generated/car_roll_prior_generated.rs");
 
     ScalarObservation { h: H, k: K, s: S }
 }

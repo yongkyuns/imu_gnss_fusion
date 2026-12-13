@@ -173,7 +173,7 @@ struct GnssRouteSample: Equatable, Sendable {
 struct FusedRouteSample: Equatable, Sendable {
     var point: RoutePoint
     var velocityNEDMps: NavigationVectorNED
-    var attitudeQNV: Quaternion?
+    var carAttitudeQNC: Quaternion?
     var health: FusionHealth
 
     init(
@@ -181,7 +181,7 @@ struct FusedRouteSample: Equatable, Sendable {
         coordinate: GeographicCoordinate,
         positionNEDM: NavigationVectorNED? = nil,
         velocityNEDMps: NavigationVectorNED,
-        attitudeQNV: Quaternion? = nil,
+        carAttitudeQNC: Quaternion? = nil,
         health: FusionHealth
     ) {
         self.point = RoutePoint(
@@ -191,7 +191,7 @@ struct FusedRouteSample: Equatable, Sendable {
             positionNEDM: positionNEDM
         )
         self.velocityNEDMps = velocityNEDMps
-        self.attitudeQNV = attitudeQNV
+        self.carAttitudeQNC = carAttitudeQNC
         self.health = health
     }
 }

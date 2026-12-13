@@ -493,7 +493,7 @@ fn draw_event_markers(
         };
         let width = match marker.edge {
             PlotEventMarkerEdge::Point => 1.35,
-            PlotEventMarkerEdge::SegmentStart | PlotEventMarkerEdge::SegmentEnd => 1.15,
+            PlotEventMarkerEdge::SegmentStart | PlotEventMarkerEdge::SegmentEnd => 1.15_f32,
         };
         plot_ui.vline(
             VLine::new("event marker", marker.t_s)
@@ -722,7 +722,7 @@ where
                 Line::new(display_name.clone(), points)
                     .id(display_name)
                     .color(ghost_plot_color(color))
-                    .width(1.2)
+                    .width(1.2_f32)
                     .allow_hover(false),
             );
         }
@@ -906,7 +906,7 @@ where
                             let points: PlotPoints<'_> = ekf.into();
                             plot_ui.points(
                                 Points::new(display_filter_trace_name(&t.name), points)
-                                    .radius(4.0)
+                                    .radius(4.0_f32)
                                     .color(line_color),
                             );
                         } else {
@@ -923,7 +923,7 @@ where
                     if let Some((name, point, _)) = nearest_hover {
                         plot_ui.points(
                             Points::new("", vec![[point.x, point.y]])
-                                .radius(3.5)
+                                .radius(3.5_f32)
                                 .color(shared_cursor_color)
                                 .allow_hover(false),
                         );
