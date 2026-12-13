@@ -57,7 +57,9 @@ fn synthetic_result() -> Result<(PlotData, ReplayState)> {
         early_vel_bias_ned_mps: [0.0; 3],
         early_fault_window_s: None,
     };
-    let filter_cfg = FusionTuningConfig::default();
+    let mut filter_cfg = FusionTuningConfig::default();
+    // The synthetic definition supplies the initial car heading independently.
+    filter_cfg.initialization.heading_prior_rad = Some(0.0);
     let gnss_outages = GnssOutageConfig::default();
     let data = build_synthetic_plot_data(
         &synthetic,
@@ -65,6 +67,10 @@ fn synthetic_result() -> Result<(PlotData, ReplayState)> {
         filter_cfg,
         gnss_outages,
     )?;
+    anyhow::ensure!(
+        data.navigation_initialized,
+        "synthetic visual fixture must initialize from its independent heading prior"
+    );
     Ok((
         data,
         ReplayState {
@@ -101,17 +107,32 @@ fn recorded_result() -> Result<(PlotData, ReplayState)> {
         Some(&position),
         Some(&motion),
     )?;
-    let filter_cfg = FusionTuningConfig::default();
+    let mut filter_cfg = FusionTuningConfig::default();
+    // Recorded QA has an independent reference pose: use its heading and mount
+    // as the local startup prior, never the receiver course while stationary.
+    let heading = input
+        .reference_attitude
+        .first()
+        .context("reference heading")?;
+    filter_cfg.initialization.heading_prior_rad = Some(heading.yaw_deg.to_radians() as f32);
     let gnss_outages = GnssOutageConfig::default();
-    let data =
-        build_generic_replay_plot_data(&input, VisualizerMountMode::Auto, filter_cfg, gnss_outages);
+    let data = build_generic_replay_plot_data(
+        &input,
+        VisualizerMountMode::Manual,
+        filter_cfg,
+        gnss_outages,
+    )?;
+    anyhow::ensure!(
+        data.navigation_initialized,
+        "recorded visual fixture must initialize from its supplied reference heading and mount"
+    );
     Ok((
         data,
         ReplayState {
             bytes: imu.into_bytes(),
             synthetic: None,
             max_records: None,
-            misalignment: VisualizerMountMode::Auto,
+            misalignment: VisualizerMountMode::Manual,
             filter_cfg,
             gnss_outages,
         },
@@ -268,7 +289,8 @@ fn pinned_cursor_stays_fixed_while_hover_tooltip_inspects_another_time() -> Resu
     let before = cursor_columns(&output, color);
     assert_eq!(before.len(), 2, "both selected plots paint a shared cursor");
     let (target, pinned_x) = before[1];
-    let line_color = super::colors::trace_color("EKF mount pitch [deg]", &context.style().visuals);
+    let line_color =
+        super::colors::trace_color("Navigation mount pitch [deg]", &context.style().visuals);
     let mut candidates = Vec::new();
     for clipped in &output.shapes {
         if clipped.clip_rect != target {
@@ -697,9 +719,9 @@ fn first_geographic_frame_uses_the_requested_scaled_viewport_for_route_fit() -> 
 fn workspace_layouts_produce_finite_visible_geometry() -> Result<()> {
     let (data, replay) = synthetic_result()?;
     assert!(
-        data.ekf_cmp_att
+        data.navigation_cmp_att
             .iter()
-            .any(|trace| trace.name == "EKF yaw [deg]" && trace.points.len() > 10),
+            .any(|trace| trace.name == "Navigation yaw [deg]" && trace.points.len() > 10),
         "visual fixture must initialize navigation"
     );
     for theme in [UiTheme::Dark, UiTheme::Light] {

@@ -83,7 +83,7 @@ pub(super) fn create_app(
     cc.egui_ctx
         .options_mut(|options| options.zoom_factor = DEFAULT_UI_SCALE);
     super::super::theme::apply(&cc.egui_ctx, current_ui_density(), ui_theme);
-    let map_center = map_center_from_traces(&data.ekf_map);
+    let map_center = map_center_from_traces(&data.navigation_map);
     #[cfg(not(target_arch = "wasm32"))]
     let mapbox_access_token = std::env::var(MAPBOX_ACCESS_TOKEN_ENV).unwrap_or_default();
     #[cfg(target_arch = "wasm32")]
@@ -137,10 +137,9 @@ pub(super) fn create_app(
         map_memory,
         map_center,
         show_reference: true,
-        show_align: true,
         show_heading: false,
         show_gnss_map: true,
-        show_ekf: true,
+        show_navigation: true,
         show_events: true,
         map_color_source: super::maps::MapColorSource::None,
         event_visibility: super::state::EventVisibility::default(),
@@ -271,7 +270,7 @@ impl App {
             "input": input,
             "navigation": self.tuning_cfg,
             "gnssOutages": self.tuning_gnss_outages,
-            "mounting": if self.tuning_misalignment.uses_ref_mount() { "Reference-assisted mount initialization" } else { "Automatic coarse alignment" },
+            "mounting": if self.tuning_misalignment.uses_ref_mount() { "Reference-assisted mount initialization" } else { "Qualified stationary initialization" },
         })).expect("finite replay settings serialize")
     }
 
@@ -286,8 +285,7 @@ impl App {
     pub(super) fn trace_visibility(&self) -> TraceVisibility {
         TraceVisibility {
             show_reference: self.show_reference,
-            show_align: self.show_align,
-            show_ekf: self.show_ekf,
+            show_navigation: self.show_navigation,
         }
     }
 
@@ -327,10 +325,11 @@ impl App {
             match build_synthetic_plot_data(synthetic, misalignment, filter_cfg, gnss_outages) {
                 Ok(data) => {
                     self.replace_plot_data(data, Some(run_key));
-                    self.map_center = map_center_from_traces(&self.data.ekf_map);
+                    self.map_center = map_center_from_traces(&self.data.navigation_map);
                     self.has_itow = false;
                     self.data_origin = DataOrigin::Synthetic;
-                    self.replay_status = Some("Synthetic replay refreshed".to_string());
+                    self.replay_status =
+                        Some(super::state::replay_completion_status(&self.data).to_string());
                 }
                 Err(err) => {
                     self.workspace.pending = None;

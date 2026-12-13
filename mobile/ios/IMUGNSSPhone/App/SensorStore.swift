@@ -54,15 +54,15 @@ final class SensorStore: NSObject, ObservableObject {
     @Published var nedVelocityHistory: [TimedVec3Sample] = []
     @Published var imuAccelHistory: [TimedVec3Sample] = []
     @Published var imuGyroHistory: [TimedVec3Sample] = []
-    @Published var ekfVelocityHistory: [TimedVec3Sample] = []
-    @Published var ekfEulerHistory: [TimedVec3Sample] = []
-    @Published var ekfGyroCorrectionHistory: [TimedVec3Sample] = []
-    @Published var ekfAccelCorrectionHistory: [TimedVec3Sample] = []
+    @Published var navigationVelocityHistory: [TimedVec3Sample] = []
+    @Published var navigationEulerHistory: [TimedVec3Sample] = []
+    @Published var navigationGyroBiasHistory: [TimedVec3Sample] = []
+    @Published var navigationAccelBiasHistory: [TimedVec3Sample] = []
     @Published var fusedPositionHistory: [TimedVec3Sample] = []
     @Published var fusedRouteCoordinateHistory: [TimedCoordinateSample] = []
     @Published var vehicleMotionHistory: [TimedVec3Sample] = []
-    @Published var ekfInitialized: Bool = false
-    @Published var ekfMountReady: Bool = false
+    @Published var navigationInitialized: Bool = false
+    @Published var navigationMountReady: Bool = false
     @Published var fusedLatitude: Double?
     @Published var fusedLongitude: Double?
     @Published var fusedAltitudeM: Double?
@@ -89,6 +89,7 @@ final class SensorStore: NSObject, ObservableObject {
     @Published var harshBehaviorPreset: HarshBehaviorPreset = HarshBehaviorPresetDefaults.load()
     @Published var eventAudioSettings: EventAudioSettings = EventAudioSettingsDefaults.load()
     @Published var mountMemorySettings: MountMemorySettings = MountMemoryDefaults.load()
+    @Published var initialHeadingDegrees: Double?
     @Published var streamHealth: StreamHealth = .starting
     @Published var fusionProfiling: FusionProfilingSnapshot = .empty
     @Published var appResourceUsage: AppResourceUsageSnapshot = .empty
@@ -120,8 +121,9 @@ final class SensorStore: NSObject, ObservableObject {
     private var lastFusionUiPublishTS: TimeInterval?
     private var lastFusionProfilingPublishTS: TimeInterval?
     private var lastResourceUsagePublishTS: TimeInterval?
-    private var lastFusionSampleDate: Date?
     private var lastFusionImuSampleDate: Date?
+    private var lastRoadEventNavigationDate: Date?
+    private var fusionImuHistory: [(date: Date, sample: RawMotionInput)] = []
     private var lastStreamHealthPublishTS: TimeInterval?
     private var lastTripStatsPublishTS: TimeInterval?
     private var lastImuUiSampleDate: Date?
@@ -142,7 +144,7 @@ final class SensorStore: NSObject, ObservableObject {
     private var roadEventStreamStartTime: Date?
     private var isForegroundForEventAudio = true
     private var latestMountQCS: Quaternion?
-    private var fusionEkfInitializedAt: Date?
+    private var fusionNavigationInitializedAt: Date?
     private var lastMountMemoryStoreDate: Date?
     private var fusionEngineConfigured = false
     private var fusionProfiler = FusionLoopProfiler()
@@ -202,7 +204,7 @@ final class SensorStore: NSObject, ObservableObject {
         recordingQueue.qualityOfService = .utility
         recordingQueue.maxConcurrentOperationCount = 1
 
-        resetFusionEngineState(using: mountMemorySettings)
+        resetFusionEngineState(using: mountMemorySettings, headingPriorRad: initialHeadingDegrees.map { $0 * .pi / 180.0 })
         fusionEngineConfigured = true
         fusionEngine.setHarshBehaviorPreset(harshBehaviorPreset)
         settingsControls.bind(sensorStore: self)
@@ -216,7 +218,7 @@ final class SensorStore: NSObject, ObservableObject {
     }
 
     func start() {
-        start(resetFusion: false)
+        start(resetFusion: true)
     }
 
     private func start(resetFusion: Bool) {
@@ -255,15 +257,15 @@ final class SensorStore: NSObject, ObservableObject {
         nedVelocityHistory.removeAll(keepingCapacity: true)
         imuAccelHistory.removeAll(keepingCapacity: true)
         imuGyroHistory.removeAll(keepingCapacity: true)
-        ekfVelocityHistory.removeAll(keepingCapacity: true)
-        ekfEulerHistory.removeAll(keepingCapacity: true)
-        ekfGyroCorrectionHistory.removeAll(keepingCapacity: true)
-        ekfAccelCorrectionHistory.removeAll(keepingCapacity: true)
+        navigationVelocityHistory.removeAll(keepingCapacity: true)
+        navigationEulerHistory.removeAll(keepingCapacity: true)
+        navigationGyroBiasHistory.removeAll(keepingCapacity: true)
+        navigationAccelBiasHistory.removeAll(keepingCapacity: true)
         fusedPositionHistory.removeAll(keepingCapacity: true)
         fusedRouteCoordinateHistory.removeAll(keepingCapacity: true)
         vehicleMotionHistory.removeAll(keepingCapacity: true)
-        ekfInitialized = false
-        ekfMountReady = false
+        navigationInitialized = false
+        navigationMountReady = false
         fusedLatitude = nil
         fusedLongitude = nil
         fusedAltitudeM = nil
@@ -283,7 +285,7 @@ final class SensorStore: NSObject, ObservableObject {
         latestMotionEvent = nil
         tripStatsSummary = .empty
         latestMountQCS = nil
-        fusionEkfInitializedAt = nil
+        fusionNavigationInitializedAt = nil
         lastMountMemoryStoreDate = nil
         motionEventDetector.reset()
         eventAudioNotifier.reset()
@@ -293,9 +295,10 @@ final class SensorStore: NSObject, ObservableObject {
         if resetFusion || !fusionEngineConfigured {
             fusionEngineConfigured = true
             let mountSettings = mountMemorySettings
+            let headingPriorRad = initialHeadingDegrees.map { $0 * .pi / 180.0 }
             fusionQueue.addOperation { [weak self] in
                 guard let self, self.isCurrentGeneration(generation) else { return }
-                self.resetFusionEngineState(using: mountSettings)
+                self.resetFusionEngineState(using: mountSettings, headingPriorRad: headingPriorRad)
             }
         }
 
@@ -616,13 +619,19 @@ final class SensorStore: NSObject, ObservableObject {
         }
     }
 
+    func setInitialHeadingDegrees(_ degrees: Double?) {
+        if let degrees, !degrees.isFinite || !(0.0..<360.0).contains(degrees) { return }
+        initialHeadingDegrees = degrees
+        publishSettingsState()
+    }
+
     func setMountMemoryEnabled(_ isEnabled: Bool) {
         guard mountMemorySettings.isEnabled != isEnabled else { return }
         mountMemorySettings.isEnabled = isEnabled
         MountMemoryDefaults.saveEnabled(isEnabled)
         if isEnabled,
            let latestMountQCS,
-           MountMemoryPolicy.canStoreSettledMount(initializedAt: fusionEkfInitializedAt, sampleDate: Date()) {
+           MountMemoryPolicy.canStoreSettledMount(initializedAt: fusionNavigationInitializedAt, sampleDate: Date()) {
             storeRememberedMountIfNeeded(latestMountQCS)
         }
         publishSettingsState()
@@ -780,15 +789,15 @@ final class SensorStore: NSObject, ObservableObject {
         nedVelocityHistory.removeAll(keepingCapacity: true)
         imuAccelHistory.removeAll(keepingCapacity: true)
         imuGyroHistory.removeAll(keepingCapacity: true)
-        ekfVelocityHistory.removeAll(keepingCapacity: true)
-        ekfEulerHistory.removeAll(keepingCapacity: true)
-        ekfGyroCorrectionHistory.removeAll(keepingCapacity: true)
-        ekfAccelCorrectionHistory.removeAll(keepingCapacity: true)
+        navigationVelocityHistory.removeAll(keepingCapacity: true)
+        navigationEulerHistory.removeAll(keepingCapacity: true)
+        navigationGyroBiasHistory.removeAll(keepingCapacity: true)
+        navigationAccelBiasHistory.removeAll(keepingCapacity: true)
         fusedPositionHistory.removeAll(keepingCapacity: true)
         fusedRouteCoordinateHistory.removeAll(keepingCapacity: true)
         vehicleMotionHistory.removeAll(keepingCapacity: true)
-        ekfInitialized = false
-        ekfMountReady = false
+        navigationInitialized = false
+        navigationMountReady = false
         latitude = nil
         longitude = nil
         altitudeM = nil
@@ -822,7 +831,7 @@ final class SensorStore: NSObject, ObservableObject {
         latestMotionEvent = nil
         tripStatsSummary = .empty
         latestMountQCS = nil
-        fusionEkfInitializedAt = nil
+        fusionNavigationInitializedAt = nil
         lastMountMemoryStoreDate = nil
         motionEventDetector.reset()
         eventAudioNotifier.reset()
@@ -834,9 +843,10 @@ final class SensorStore: NSObject, ObservableObject {
             fusionEngineConfigured = true
             let generation = currentStreamGeneration()
             let mountSettings = mountMemorySettings
+            let headingPriorRad = initialHeadingDegrees.map { $0 * .pi / 180.0 }
             fusionQueue.addOperation { [weak self] in
                 guard let self, self.isCurrentGeneration(generation) else { return }
-                self.resetFusionEngineState(using: mountSettings)
+                self.resetFusionEngineState(using: mountSettings, headingPriorRad: headingPriorRad)
             }
         }
     }
@@ -867,7 +877,7 @@ final class SensorStore: NSObject, ObservableObject {
         )
 
         enqueueFusion(generation: generation, dropsWhenBacklogged: true) { store in
-            store.runEkfPredict(
+            store.runNavigationPredict(
                 sampleDate: sampleDate,
                 ax: ax,
                 ay: ay,
@@ -1032,7 +1042,7 @@ final class SensorStore: NSObject, ObservableObject {
                 return
             }
             enqueueFusion(generation: generation) { store in
-                store.runEkfPredict(
+                store.runNavigationPredict(
                     sampleDate: sampleDate,
                     ax: accel.x,
                     ay: accel.y,
@@ -1102,7 +1112,7 @@ final class SensorStore: NSObject, ObservableObject {
             let vAcc = sample.verticalAccuracyM ?? 50.0
 
             enqueueFusion(generation: generation) { store in
-                store.runEkfFuseGps(
+                store.runNavigationFuseGps(
                     sampleDate: sampleDate,
                     latitudeDeg: sample.latitudeDeg,
                     longitudeDeg: sample.longitudeDeg,
@@ -1323,6 +1333,7 @@ final class SensorStore: NSObject, ObservableObject {
                 harshBehaviorPreset: harshBehaviorPreset,
                 eventAudioSettings: eventAudioSettings,
                 mountMemorySettings: mountMemorySettings,
+                initialHeadingDegrees: initialHeadingDegrees,
                 isRecording: isRecording,
                 savedSessionCount: recordedSessions.count
             )
@@ -1506,7 +1517,7 @@ extension SensorStore: CLLocationManagerDelegate {
             velD: velD
         )
         enqueueFusion(generation: generation) { store in
-            store.runEkfFuseGps(
+            store.runNavigationFuseGps(
                 sampleDate: loc.timestamp,
                 latitudeDeg: latitudeDeg,
                 longitudeDeg: longitudeDeg,
@@ -1591,7 +1602,7 @@ extension SensorStore: CLLocationManagerDelegate {
         return (n, e, d)
     }
 
-    private func runEkfPredict(
+    private func runNavigationPredict(
         sampleDate: Date,
         ax: Double,
         ay: Double,
@@ -1601,14 +1612,10 @@ extension SensorStore: CLLocationManagerDelegate {
         gz: Double,
         generation: Int
     ) {
-        let processingDate = FusionTimingPolicy.processingDate(
-            for: sampleDate,
-            after: lastFusionSampleDate
-        )
         let fusionStartTS = ProcessInfo.processInfo.systemUptime
         let result = AppPerformanceSignposts.interval("Fusion IMU Update") {
             fusionEngine.processImu(
-                sampleDate: processingDate,
+                sampleDate: sampleDate,
                 accelMps2: (x: ax, y: ay, z: az),
                 gyroRadps: (x: gx, y: gy, z: gz)
             )
@@ -1618,29 +1625,30 @@ extension SensorStore: CLLocationManagerDelegate {
             durationSec: ProcessInfo.processInfo.systemUptime - fusionStartTS,
             generation: generation
         )
-        lastFusionSampleDate = processingDate
-        lastFusionImuSampleDate = sampleDate
-        if let snapshot = result?.snapshot {
+        if result?.status.inputError == false {
+            lastFusionImuSampleDate = sampleDate
+            fusionImuHistory.append((sampleDate, RawMotionInput(ax: ax, ay: ay, az: az, gx: gx, gy: gy, gz: gz)))
+            if fusionImuHistory.count > 128 {
+                fusionImuHistory.removeFirst(fusionImuHistory.count - 128)
+            }
+        }
+        if let snapshot = result?.snapshot,
+           let raw = matchingImuSample(for: snapshot.sampleDate),
+           snapshot.sampleDate != lastRoadEventNavigationDate,
+           result?.status.navigationUsable == true {
+            lastRoadEventNavigationDate = snapshot.sampleDate
             publishRoadEventsFromFusionSnapshot(
                 snapshot,
-                sampleDate: sampleDate,
-                ax: ax,
-                ay: ay,
-                az: az,
-                gx: gx,
-                gy: gy,
-                gz: gz,
+                sampleDate: snapshot.sampleDate,
+                ax: raw.ax, ay: raw.ay, az: raw.az,
+                gx: raw.gx, gy: raw.gy, gz: raw.gz,
                 generation: generation
             )
         }
-        publishFusionResult(
-            result,
-            sampleDate: sampleDate,
-            imuSample: RawMotionInput(ax: ax, ay: ay, az: az, gx: gx, gy: gy, gz: gz)
-        )
+        publishFusionResult(result, sampleDate: sampleDate)
     }
 
-    private func runEkfFuseGps(
+    private func runNavigationFuseGps(
         sampleDate: Date,
         latitudeDeg: Double,
         longitudeDeg: Double,
@@ -1673,23 +1681,17 @@ extension SensorStore: CLLocationManagerDelegate {
             altitudeM: altitudeM,
             velN: velN,
             velE: velE,
-            velD: velD,
             hAcc: hAcc,
             vAcc: vAcc,
-            courseDeg: courseDeg,
             speedAccuracyMps: speedAccuracyMps,
             courseAccuracyDeg: courseAccuracyDeg
         ) else {
             return
         }
-        let processingDate = FusionTimingPolicy.processingDate(
-            for: sampleDate,
-            after: lastFusionSampleDate
-        )
         let fusionStartTS = ProcessInfo.processInfo.systemUptime
         let result = AppPerformanceSignposts.interval("Fusion GNSS Update") {
             fusionEngine.processGnss(
-                sampleDate: processingDate,
+                sampleDate: sampleDate,
                 latitudeDeg: latitudeDeg,
                 longitudeDeg: longitudeDeg,
                 altitudeM: altitudeM,
@@ -1698,17 +1700,8 @@ extension SensorStore: CLLocationManagerDelegate {
                     e: input.positionStdM.east,
                     d: input.positionStdM.down
                 ),
-                velocityNedMps: (
-                    n: input.velocityNedMps.north,
-                    e: input.velocityNedMps.east,
-                    d: input.velocityNedMps.down
-                ),
-                velocityStdMps: (
-                    n: input.velocityStdMps.north,
-                    e: input.velocityStdMps.east,
-                    d: input.velocityStdMps.down
-                ),
-                headingRad: input.headingRad
+                velocityNedMps: input.velocityNedMps,
+                horizontalVelocityCovariance: input.horizontalVelocityCovariance
             )
         }
         recordFusionProfiling(
@@ -1716,33 +1709,38 @@ extension SensorStore: CLLocationManagerDelegate {
             durationSec: ProcessInfo.processInfo.systemUptime - fusionStartTS,
             generation: generation
         )
-        lastFusionSampleDate = processingDate
         publishFusionResult(result, sampleDate: sampleDate)
     }
 
-    private func resetFusionEngineState(using mountSettings: MountMemorySettings) {
-        lastFusionSampleDate = nil
+    private func resetFusionEngineState(using mountSettings: MountMemorySettings, headingPriorRad: Double?) {
         lastFusionImuSampleDate = nil
+        lastRoadEventNavigationDate = nil
+        fusionImuHistory.removeAll(keepingCapacity: true)
         lastFusionProfilingPublishTS = nil
         fusionProfiler.reset()
         if let savedMount = mountSettings.savedCalibration, mountSettings.isEnabled {
-            fusionEngine.resetEkfManual(qCS: savedMount.qCS)
+            fusionEngine.resetNavigationManual(qCS: savedMount.qCS, headingPriorRad: headingPriorRad)
         } else {
-            fusionEngine.resetEkfAuto()
+            fusionEngine.resetNavigationAuto(headingPriorRad: headingPriorRad)
         }
+    }
+
+    private func matchingImuSample(for date: Date) -> RawMotionInput? {
+        fusionImuHistory.last(where: { FusionTimingPolicy.isSamePhysicalEpoch($0.date, date) })?.sample
     }
 
     private func publishFusionResult(
         _ result: FusionResult?,
-        sampleDate: Date,
-        imuSample: RawMotionInput? = nil
+        sampleDate: Date
     ) {
         guard let result else { return }
         guard shouldPublishFusionUi(status: result.status) else { return }
+        let stateDate = result.snapshot?.sampleDate ?? sampleDate
+        let imuSample = result.snapshot.flatMap { matchingImuSample(for: $0.sampleDate) }
         recordResourceUsage { $0.recordFusionUiPublish(now: ProcessInfo.processInfo.systemUptime) }
         Task { @MainActor in
             AppPerformanceSignposts.interval("Publish Fusion UI") {
-                let tSec = self.relativeTimeSeconds(for: sampleDate)
+                let tSec = self.relativeTimeSeconds(for: stateDate)
                 let health = result.health.withContext(
                     initialized: result.status.navigationUsable,
                     mountReady: result.status.mountReady,
@@ -1753,7 +1751,7 @@ extension SensorStore: CLLocationManagerDelegate {
                 )
                 self.applyFusionStatus(result.status, alignProgressStatus: result.alignProgress, health: health)
                 if let snapshot = result.snapshot {
-                    self.appendEkfSamplesFromState(snapshot, tSec: tSec, sampleDate: sampleDate, imuSample: imuSample, health: health)
+                    self.appendNavigationSamplesFromState(snapshot, tSec: tSec, sampleDate: stateDate, imuSample: imuSample, health: health)
                 }
             }
         }
@@ -1828,8 +1826,8 @@ extension SensorStore: CLLocationManagerDelegate {
         alignProgressStatus: AlignProgressStatus,
         health: FusionHealth
     ) {
-        ekfInitialized = status.navigationUsable
-        ekfMountReady = status.mountReady
+        navigationInitialized = status.navigationUsable
+        navigationMountReady = status.mountReady
         if let mountQCS = status.mountQCS {
             latestMountQCS = mountQCS
         }
@@ -1850,7 +1848,7 @@ extension SensorStore: CLLocationManagerDelegate {
         guard let latestMountQCS,
               fusionHealth.stable,
               MountMemoryPolicy.canStoreSettledMount(
-                  initializedAt: fusionEkfInitializedAt,
+                  initializedAt: fusionNavigationInitializedAt,
                   sampleDate: sampleDate
               ),
               forceCadence || MountMemoryPolicy.canStorePeriodicMount(
@@ -1875,25 +1873,26 @@ extension SensorStore: CLLocationManagerDelegate {
     }
 
     @MainActor
-    private func appendEkfSamplesFromState(
+    private func appendNavigationSamplesFromState(
         _ snapshot: FusionSnapshot,
         tSec: Double,
         sampleDate: Date,
         imuSample: RawMotionInput?,
         health: FusionHealth
     ) {
-        ekfInitialized = snapshot.initialized
-        ekfMountReady = snapshot.mountReady
+        navigationInitialized = snapshot.initialized
+        navigationMountReady = snapshot.mountReady
+        if let previous = navigationVelocityHistory.last, tSec <= previous.tSec { return }
         if snapshot.initialized {
-            if fusionEkfInitializedAt == nil {
-                fusionEkfInitializedAt = sampleDate
+            if fusionNavigationInitializedAt == nil {
+                fusionNavigationInitializedAt = sampleDate
             }
             latestMountQCS = snapshot.mountQCS
             if snapshot.mountReady,
                health.stable,
                mountMemorySettings.isEnabled,
                MountMemoryPolicy.canStoreSettledMount(
-                   initializedAt: fusionEkfInitializedAt,
+                   initializedAt: fusionNavigationInitializedAt,
                    sampleDate: sampleDate
                ),
                MountMemoryPolicy.canStorePeriodicMount(
@@ -1929,10 +1928,10 @@ extension SensorStore: CLLocationManagerDelegate {
             MotionKinematics.carFRDSpecificForce(
                 qCS: snapshot.mountQCS,
                 sensorSpecificForceMps2: (x: $0.ax, y: $0.ay, z: $0.az),
-                correctionMps2: snapshot.accelCorrectionMps2
+                correctionMps2: snapshot.accelerometerCorrectionMps2
             )
         }
-        let carAcceleration = carSpecificForce.map {
+        let vehicleAccel = carSpecificForce.map {
             MotionKinematics.carFRDLinearAcceleration(
                 qNC: snapshot.carAttitudeQNC,
                 carSpecificForceMps2: $0
@@ -1942,8 +1941,8 @@ extension SensorStore: CLLocationManagerDelegate {
             nedVelocityMps: nedVelocity,
             carAttitudeQNC: snapshot.carAttitudeQNC,
             yawRateRadps: vehicleGyro?.down,
-            longitudinalAccelerationMps2: carAcceleration?.forward,
-            verticalAccelerationMps2: carAcceleration?.down,
+            longitudinalAccelerationMps2: vehicleAccel?.forward,
+            verticalAccelerationMps2: vehicleAccel?.down,
             health: health
         )
         vehicleForwardMps = motionDisplay.vehicleVelocityFRDMps.forward
@@ -1992,7 +1991,7 @@ extension SensorStore: CLLocationManagerDelegate {
             )
         }
         appendSample(
-            to: &ekfVelocityHistory,
+            to: &navigationVelocityHistory,
             sample: TimedVec3Sample(
                 tSec: tSec,
                 x: snapshot.velocityNedMps.n,
@@ -2002,7 +2001,7 @@ extension SensorStore: CLLocationManagerDelegate {
             maxCount: chartHistoryMaxCount
         )
         appendSample(
-            to: &ekfEulerHistory,
+            to: &navigationEulerHistory,
             sample: TimedVec3Sample(
                 tSec: tSec,
                 x: snapshot.eulerRad.roll * 180.0 / .pi,
@@ -2012,7 +2011,7 @@ extension SensorStore: CLLocationManagerDelegate {
             maxCount: chartHistoryMaxCount
         )
         appendSample(
-            to: &ekfGyroCorrectionHistory,
+            to: &navigationGyroBiasHistory,
             sample: TimedVec3Sample(
                 tSec: tSec,
                 x: snapshot.gyroCorrectionRadps.x,
@@ -2022,23 +2021,23 @@ extension SensorStore: CLLocationManagerDelegate {
             maxCount: chartHistoryMaxCount
         )
         appendSample(
-            to: &ekfAccelCorrectionHistory,
+            to: &navigationAccelBiasHistory,
             sample: TimedVec3Sample(
                 tSec: tSec,
-                x: snapshot.accelCorrectionMps2.x,
-                y: snapshot.accelCorrectionMps2.y,
-                z: snapshot.accelCorrectionMps2.z
+                x: snapshot.accelerometerCorrectionMps2.x,
+                y: snapshot.accelerometerCorrectionMps2.y,
+                z: snapshot.accelerometerCorrectionMps2.z
             ),
             maxCount: chartHistoryMaxCount
         )
         if snapshot.initialized,
-           let carAcceleration,
+           let vehicleAccel,
            let vehicleGyro {
             appendSample(
                 to: &vehicleMotionHistory,
                 sample: TimedVec3Sample(
                     tSec: tSec,
-                    x: carAcceleration.forward,
+                    x: vehicleAccel.forward,
                     y: vehicleGyro.down * 180.0 / .pi,
                     z: nil
                 ),
@@ -2280,9 +2279,9 @@ extension SensorStore: CLLocationManagerDelegate {
         let carSpecificForce = MotionKinematics.carFRDSpecificForce(
             qCS: snapshot.mountQCS,
             sensorSpecificForceMps2: (x: ax, y: ay, z: az),
-            correctionMps2: snapshot.accelCorrectionMps2
+            correctionMps2: snapshot.accelerometerCorrectionMps2
         )
-        let carAcceleration = MotionKinematics.carFRDLinearAcceleration(
+        let vehicleAccel = MotionKinematics.carFRDLinearAcceleration(
             qNC: snapshot.carAttitudeQNC,
             carSpecificForceMps2: carSpecificForce
         )
@@ -2291,11 +2290,11 @@ extension SensorStore: CLLocationManagerDelegate {
                 tSec: tSec,
                 forwardVelocityMps: vehicleVelocity.forward,
                 groundSpeedMps: MotionKinematics.groundSpeed(nedVelocity),
-                longitudinalAccelMps2: carAcceleration.forward,
+                longitudinalAccelMps2: vehicleAccel.forward,
                 yawRateRadps: vehicleGyro.down,
                 pitchDeg: snapshot.eulerRad.pitch * 180.0 / .pi,
                 lateralAccelMps2: carSpecificForce.right,
-                verticalAccelerationMps2: carAcceleration.down
+                verticalAccelerationMps2: vehicleAccel.down
             )
         }
         let events = detections.map { detection in

@@ -22,6 +22,34 @@ pub struct GenericGnssSample {
     pub pos_std_m: [f64; 3],
     pub vel_std_mps: [f64; 3],
     pub heading_rad: Option<f64>,
+    /// Optional full-covariance terms in NE,ND,ED order, in m²/s².
+    /// Legacy diagonal-covariance CSVs supply three zeros.
+    pub velocity_covariance_offdiag: [f64; 3],
+}
+
+impl GenericGnssSample {
+    pub fn from_numeric_row(row: &[f64]) -> Result<Self> {
+        if ![13, 14, 17].contains(&row.len()) {
+            bail!(
+                "GNSS rows require 13, 14, or 17 columns (the final 3 are velocity covariance off-diagonals)"
+            );
+        }
+        Ok(Self {
+            t_s: row[0],
+            lat_deg: row[1],
+            lon_deg: row[2],
+            height_m: row[3],
+            vel_ned_mps: [row[4], row[5], row[6]],
+            pos_std_m: [row[7], row[8], row[9]],
+            vel_std_mps: [row[10], row[11], row[12]],
+            heading_rad: row.get(13).copied().filter(|value| value.is_finite()),
+            velocity_covariance_offdiag: if row.len() == 17 {
+                [row[14], row[15], row[16]]
+            } else {
+                [0.0; 3]
+            },
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -62,24 +90,10 @@ pub fn load_imu_samples(dir: &Path) -> Result<Vec<GenericImuSample>> {
 }
 
 pub fn load_gnss_samples(dir: &Path) -> Result<Vec<GenericGnssSample>> {
-    let rows = read_rows(&dir.join("gnss.csv"), 14)?;
-    Ok(rows
-        .into_iter()
-        .map(|row| GenericGnssSample {
-            t_s: row[0],
-            lat_deg: row[1],
-            lon_deg: row[2],
-            height_m: row[3],
-            vel_ned_mps: [row[4], row[5], row[6]],
-            pos_std_m: [row[7], row[8], row[9]],
-            vel_std_mps: [row[10], row[11], row[12]],
-            heading_rad: if row[13].is_finite() {
-                Some(row[13])
-            } else {
-                None
-            },
-        })
-        .collect())
+    read_rows_allowed(&dir.join("gnss.csv"), &[13, 14, 17])?
+        .iter()
+        .map(|row| GenericGnssSample::from_numeric_row(row))
+        .collect()
 }
 
 pub fn load_reference_attitude_samples(dir: &Path) -> Result<Vec<GenericReferenceRpySample>> {
@@ -121,7 +135,7 @@ pub fn write_samples(
 
 pub fn fusion_imu_sample(sample: GenericImuSample) -> ImuSample {
     ImuSample {
-        t_s: sample.t_s as f32,
+        t_s: sample.t_s,
         gyro_radps: [
             sample.gyro_radps[0] as f32,
             sample.gyro_radps[1] as f32,
@@ -136,27 +150,61 @@ pub fn fusion_imu_sample(sample: GenericImuSample) -> ImuSample {
 }
 
 pub fn fusion_gnss_sample(sample: GenericGnssSample) -> GnssSample {
+    use sensor_fusion::VelocityMode;
+    let available = |dimension: usize| {
+        sample.vel_ned_mps[..dimension]
+            .iter()
+            .all(|x| x.is_finite())
+            && sample.vel_std_mps[..dimension]
+                .iter()
+                .all(|x| x.is_finite() && *x > 0.0)
+    };
+    let velocity_mode = if available(3)
+        && sample
+            .velocity_covariance_offdiag
+            .iter()
+            .all(|x| x.is_finite())
+    {
+        VelocityMode::ThreeDimensional
+    } else if available(2) && sample.velocity_covariance_offdiag[0].is_finite() {
+        VelocityMode::Horizontal
+    } else {
+        VelocityMode::Unavailable
+    };
+    let velocity_covariance_ned = if velocity_mode != VelocityMode::Unavailable
+        && sample.velocity_covariance_offdiag != [0.0; 3]
+    {
+        let [ne, nd, ed] = sample.velocity_covariance_offdiag.map(|x| x as f32);
+        let std = sample.vel_std_mps.map(|x| x as f32);
+        let mut covariance = [
+            [std[0] * std[0], ne, 0.0],
+            [ne, std[1] * std[1], 0.0],
+            [0.0; 3],
+        ];
+        if velocity_mode == VelocityMode::ThreeDimensional {
+            covariance[0][2] = nd;
+            covariance[2][0] = nd;
+            covariance[1][2] = ed;
+            covariance[2][1] = ed;
+            covariance[2][2] = std[2] * std[2];
+        }
+        Some(covariance)
+    } else {
+        None
+    };
     GnssSample {
-        t_s: sample.t_s as f32,
+        t_s: sample.t_s,
         lat_deg: sample.lat_deg,
         lon_deg: sample.lon_deg,
         height_m: sample.height_m,
-        vel_ned_mps: [
-            sample.vel_ned_mps[0] as f32,
-            sample.vel_ned_mps[1] as f32,
-            sample.vel_ned_mps[2] as f32,
-        ],
-        pos_std_m: [
-            sample.pos_std_m[0] as f32,
-            sample.pos_std_m[1] as f32,
-            sample.pos_std_m[2] as f32,
-        ],
-        vel_std_mps: [
-            sample.vel_std_mps[0] as f32,
-            sample.vel_std_mps[1] as f32,
-            sample.vel_std_mps[2] as f32,
-        ],
-        heading_rad: sample.heading_rad.map(|v| v as f32),
+        // Unknown speed remains NaN when no velocity rows are available; it
+        // must not become false evidence for stationary initialization.
+        vel_ned_mps: sample.vel_ned_mps.map(|x| x as f32),
+        pos_std_m: sample.pos_std_m.map(|x| x as f32),
+        vel_std_mps: sample.vel_std_mps.map(|x| x as f32),
+        heading_rad: sample.heading_rad.map(|x| x as f32),
+        velocity_mode,
+        velocity_covariance_ned,
     }
 }
 
@@ -280,13 +328,19 @@ fn write_gnss_csv(path: &Path, samples: &[GenericGnssSample]) -> Result<()> {
     let file =
         fs::File::create(path).with_context(|| format!("failed to create {}", path.display()))?;
     let mut w = BufWriter::new(file);
-    writeln!(
+    let full_covariance = samples
+        .iter()
+        .any(|s| s.velocity_covariance_offdiag != [0.0; 3]);
+    write!(
         w,
         "t_s,lat_deg,lon_deg,height_m,vn_mps,ve_mps,vd_mps,pos_std_n_m,pos_std_e_m,pos_std_d_m,vel_std_n_mps,vel_std_e_mps,vel_std_d_mps,heading_rad"
     )?;
+    if full_covariance {
+        write!(w, ",vel_cov_ne_m2ps2,vel_cov_nd_m2ps2,vel_cov_ed_m2ps2")?;
+    }
+    writeln!(w)?;
     for s in samples {
-        let heading = s.heading_rad.unwrap_or(f64::NAN);
-        writeln!(
+        write!(
             w,
             "{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             s.t_s,
@@ -302,13 +356,27 @@ fn write_gnss_csv(path: &Path, samples: &[GenericGnssSample]) -> Result<()> {
             s.vel_std_mps[0],
             s.vel_std_mps[1],
             s.vel_std_mps[2],
-            heading
+            s.heading_rad.unwrap_or(f64::NAN)
         )?;
+        if full_covariance {
+            write!(
+                w,
+                ",{},{},{}",
+                s.velocity_covariance_offdiag[0],
+                s.velocity_covariance_offdiag[1],
+                s.velocity_covariance_offdiag[2]
+            )?;
+        }
+        writeln!(w)?;
     }
     Ok(())
 }
 
 fn read_rows(path: &Path, cols: usize) -> Result<Vec<Vec<f64>>> {
+    read_rows_allowed(path, &[cols])
+}
+
+fn read_rows_allowed(path: &Path, columns: &[usize]) -> Result<Vec<Vec<f64>>> {
     let text =
         fs::read_to_string(path).with_context(|| format!("failed to read {}", path.display()))?;
     let mut out = Vec::new();
@@ -333,8 +401,11 @@ fn read_rows(path: &Path, cols: usize) -> Result<Vec<Vec<f64>>> {
                 }
             })
             .collect::<Result<Vec<_>>>()?;
-        if row.len() != cols {
-            bail!("{} expected {} columns per row", path.display(), cols);
+        if !columns.contains(&row.len()) {
+            bail!(
+                "{} expected one of {columns:?} columns per row",
+                path.display()
+            );
         }
         out.push(row);
     }
@@ -344,6 +415,62 @@ fn read_rows(path: &Path, cols: usize) -> Result<Vec<Vec<f64>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generic_receiver_schema_preserves_horizontal_covariance_and_missing_speed() {
+        let row = [
+            1.0,
+            37.0,
+            -122.0,
+            15.0,
+            3.0,
+            4.0,
+            f64::NAN,
+            1.0,
+            1.0,
+            2.0,
+            0.5,
+            0.7,
+            f64::NAN,
+            f64::NAN,
+            0.04,
+            0.0,
+            0.0,
+        ];
+        let sample = GenericGnssSample::from_numeric_row(&row).unwrap();
+        let receiver = fusion_gnss_sample(sample);
+        assert_eq!(
+            receiver.velocity_mode,
+            sensor_fusion::VelocityMode::Horizontal
+        );
+        assert!(receiver.vel_ned_mps[2].is_nan());
+        let covariance = receiver.velocity_covariance_ned.unwrap();
+        assert_eq!(covariance[0], [0.25, 0.04, 0.0]);
+        assert_eq!(covariance[1][0], 0.04);
+        assert_eq!(covariance[2], [0.0; 3]);
+        let path =
+            std::env::temp_dir().join(format!("navigation-covariance-{}.csv", std::process::id()));
+        write_gnss_csv(&path, &[sample]).unwrap();
+        let decoded = read_rows_allowed(&path, &[14, 17]).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let restored =
+            fusion_gnss_sample(GenericGnssSample::from_numeric_row(&decoded[0]).unwrap());
+        assert_eq!(restored.velocity_mode, receiver.velocity_mode);
+        assert_eq!(
+            restored.velocity_covariance_ned,
+            receiver.velocity_covariance_ned
+        );
+
+        let mut missing = sample;
+        missing.vel_ned_mps = [f64::NAN; 3];
+        missing.vel_std_mps = [f64::NAN; 3];
+        let receiver = fusion_gnss_sample(missing);
+        assert_eq!(
+            receiver.velocity_mode,
+            sensor_fusion::VelocityMode::Unavailable
+        );
+        assert!(receiver.vel_ned_mps[..2].iter().all(|value| value.is_nan()));
+    }
 
     #[test]
     fn reference_motion_all_zero_rows_are_missing_samples() {

@@ -15,6 +15,7 @@ const gunzipAsync = promisify(gunzip);
 const IMU_HEADER = "t_s,gx_radps,gy_radps,gz_radps,ax_mps2,ay_mps2,az_mps2";
 const GNSS_HEADER =
   "t_s,lat_deg,lon_deg,height_m,vn_mps,ve_mps,vd_mps,pos_std_n_m,pos_std_e_m,pos_std_d_m,vel_std_n_mps,vel_std_e_mps,vel_std_d_mps,heading_rad";
+const GNSS_COVARIANCE_COLUMNS = "vel_cov_ne_m2ps2,vel_cov_nd_m2ps2,vel_cov_ed_m2ps2";
 const REFERENCE_RPY_HEADER = "t_s,roll_deg,pitch_deg,yaw_deg";
 const REFERENCE_POSITION_HEADER = "t_s,lat_deg,lon_deg,height_m,vn_mps,ve_mps,vd_mps,heading_rad";
 const REFERENCE_MOTION_HEADER = "t_s,wx_radps,wy_radps,wz_radps,ax_mps2,ay_mps2,az_mps2";
@@ -321,16 +322,18 @@ async function readOptionalReplayCsv(replayDir, name) {
   return readReplayCsv(replayDir, name);
 }
 
-async function validateCsv(text, filePath, expectedHeader, allowHeadingNan) {
+export async function validateCsv(text, filePath, expectedHeader, allowHeadingNan) {
   const lines = text.trimEnd().split(/\r?\n/);
-  if (lines[0] !== expectedHeader) {
+  const isGnss = expectedHeader === GNSS_HEADER;
+  const extendedGnssHeader = `${GNSS_HEADER},${GNSS_COVARIANCE_COLUMNS}`;
+  if (lines[0] !== expectedHeader && !(isGnss && lines[0] === extendedGnssHeader)) {
     throw new Error(`${filePath} header mismatch`);
   }
   if (lines.length < 2) {
     throw new Error(`${filePath} must contain at least one data row`);
   }
 
-  const expectedCols = expectedHeader.split(",").length;
+  const expectedCols = lines[0].split(",").length;
   let prevTime = -Infinity;
   for (let i = 1; i < lines.length; i += 1) {
     if (!lines[i].trim()) continue;
@@ -340,7 +343,9 @@ async function validateCsv(text, filePath, expectedHeader, allowHeadingNan) {
     }
     for (let col = 0; col < cols.length; col += 1) {
       const value = cols[col].trim();
-      if (allowHeadingNan && col === cols.length - 1 && value.toLowerCase() === "nan") {
+      const optionalHeading = allowHeadingNan && col === (isGnss ? 13 : cols.length - 1);
+      const optionalVelocity = isGnss && [4, 5, 6, 10, 11, 12].includes(col);
+      if ((optionalHeading || optionalVelocity) && value.toLowerCase() === "nan") {
         continue;
       }
       const parsed = Number(value);
@@ -494,7 +499,9 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  console.error(error.message);
-  process.exit(1);
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((error) => {
+    console.error(error.message);
+    process.exit(1);
+  });
+}

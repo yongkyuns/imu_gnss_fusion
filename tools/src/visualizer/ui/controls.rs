@@ -21,7 +21,7 @@ impl App {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         self.draw_run_action(ui, ctx);
                         ui.menu_button("Configure", |ui| {
-                            for (panel, label) in [(TuningPanel::Ekf, "Navigation filter"), (TuningPanel::Align, "Coarse alignment"), (TuningPanel::RoadEvents, "Road events")] {
+                            for (panel, label) in [(TuningPanel::Navigation, "Navigation filter"), (TuningPanel::Initialization, "Initialization"), (TuningPanel::RoadEvents, "Road events")] {
                                 if ui.button(label).clicked() { self.tuning_panel = Some(panel); ui.close(); }
                             }
                         });
@@ -44,6 +44,15 @@ impl App {
                     #[cfg(target_arch = "wasm32")]
                     if self.web_datasets.loading_replay || self.web_datasets.loading_dataset { ui.spinner(); ui.weak(&self.web_status); }
                 });
+                if self.workspace.initialization_incomplete(&self.data) {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.colored_label(self.ui_theme.palette().warning, "Navigation did not initialize");
+                        if ui.button("Initialization").clicked() {
+                            self.tuning_panel = Some(TuningPanel::Initialization);
+                        }
+                    });
+                    ui.label("Automatic startup requires qualified stationary IMU samples and an independent initial heading. Raw and reference data remain available.");
+                }
                 ui.add_space(3.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.selectable_value(&mut self.page, Page::Overview, "Workspace");
@@ -158,7 +167,7 @@ impl App {
                     ui.weak(format!("Time span  {start:.1}–{end:.1} s"));
                 }
                 ui.collapsing("Reference availability", |ui| {
-                    for (label, traces) in [("Position", self.data.ekf_cmp_pos.as_slice()), ("Attitude", self.data.ekf_cmp_att.as_slice()), ("Mounting", self.data.ekf_misalignment.as_slice())] {
+                    for (label, traces) in [("Position", self.data.navigation_cmp_pos.as_slice()), ("Attitude", self.data.navigation_cmp_att.as_slice()), ("Mounting", self.data.navigation_misalignment.as_slice())] {
                         let available = traces.iter().any(|trace| super::state::is_reference_trace_name(&trace.name) && !trace.points.is_empty());
                         ui.label(format!("{label}: {}", if available { "provided" } else { "not provided" }));
                     }

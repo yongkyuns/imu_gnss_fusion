@@ -98,7 +98,7 @@ fn angle_samples_for_axis(
         OrthogonalViewKind::Vehicle => &[
             ("Reference", "Reference", SeriesColor::Reference),
             ("Synthetic truth", "Synthetic truth", SeriesColor::Reference),
-            ("EKF", "Navigation filter", SeriesColor::Ekf),
+            ("Navigation", "Navigation filter", SeriesColor::Navigation),
         ],
         OrthogonalViewKind::Mount => &[
             ("Reference mount", "Reference", SeriesColor::Reference),
@@ -107,8 +107,11 @@ fn angle_samples_for_axis(
                 "Synthetic truth",
                 SeriesColor::Reference,
             ),
-            ("Align", "Alignment", SeriesColor::Align),
-            ("EKF mount", "Navigation filter", SeriesColor::Ekf),
+            (
+                "Navigation mount",
+                "Navigation filter",
+                SeriesColor::Navigation,
+            ),
         ],
     };
     prefixes
@@ -152,7 +155,7 @@ fn find_angle_trace<'a>(
                 OrthogonalViewKind::Vehicle => {
                     !name.contains("mount") && !name.contains("residual")
                 }
-                OrthogonalViewKind::Mount => name.contains("mount") || name.starts_with("Align"),
+                OrthogonalViewKind::Mount => name.contains("mount"),
             }
     })
 }
@@ -433,13 +436,13 @@ mod tests {
     #[test]
     fn orthogonal_views_use_angles_for_each_axis_and_exclude_errors() {
         let names = [
-            "EKF roll error [deg]",
-            "EKF mount roll [deg]",
-            "EKF roll [deg]",
-            "EKF pitch [deg]",
-            "EKF yaw [deg]",
-            "EKF mount pitch [deg]",
-            "EKF mount yaw [deg]",
+            "Navigation roll error [deg]",
+            "Navigation mount roll [deg]",
+            "Navigation roll [deg]",
+            "Navigation pitch [deg]",
+            "Navigation yaw [deg]",
+            "Navigation mount pitch [deg]",
+            "Navigation mount yaw [deg]",
         ];
         let traces: Vec<Trace> = names
             .iter()

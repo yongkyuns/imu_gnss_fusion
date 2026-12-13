@@ -95,30 +95,6 @@ pub(super) fn rpy_series_from_samples(
     Some([roll, pitch, yaw])
 }
 
-pub(super) fn reference_rpy_at(
-    samples: &[GenericReferenceRpySample],
-    t_s: f64,
-) -> Option<[f64; 3]> {
-    if samples.is_empty() {
-        return None;
-    }
-    let idx = samples.partition_point(|sample| sample.t_s < t_s);
-    let nearest = match (idx.checked_sub(1), samples.get(idx)) {
-        (Some(prev_idx), Some(next)) => {
-            let prev = samples[prev_idx];
-            if (t_s - prev.t_s).abs() <= (next.t_s - t_s).abs() {
-                prev
-            } else {
-                *next
-            }
-        }
-        (Some(prev_idx), None) => samples[prev_idx],
-        (None, Some(next)) => *next,
-        (None, None) => return None,
-    };
-    Some([nearest.roll_deg, nearest.pitch_deg, nearest.yaw_deg])
-}
-
 fn quat_rpy_alg_deg(q: [f64; 4]) -> (f64, f64, f64) {
     let n = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
     let (w, x, y, z) = if n > 1.0e-12 {

@@ -24,7 +24,7 @@ Synthetic runs are for filter reasoning. They are useful when checking:
 
 - whether a motion pattern should make mount, attitude, velocity, or bias
   observable;
-- how coarse alignment and the navigation filter behave when the ground-truth trajectory is known;
+- how initialization and the navigation filter behave when the ground-truth trajectory is known;
 - how noise level, mount angle, acceleration, turns, stops, and GNSS outages
   affect convergence;
 - whether a proposed model change fixes the intended theoretical case without
@@ -59,7 +59,7 @@ https://yongkyuns.github.io/imu_gnss_fusion/
    identifies the displayed result.
 3. Start with the map, heading, and mount-pitch panels. Use **Plots** to search
    for additional signals and **Layout** to arrange them.
-4. Open **Configure** to edit the navigation filter, coarse alignment, or road
+4. Open **Configure** to edit the navigation filter, initialization, or road
    event settings. A changed-settings indicator means the controls differ from
    the displayed result. Select **Run with changes** to apply them.
 
@@ -149,11 +149,11 @@ to the same desktop layout.
 | **Layout** | Switches between plots beside map (default), map above plots, and map focus. Plot selection and order are retained. Plot columns, height, and map share are adjustable. |
 | **Arrange** | Moves, expands, or hides a panel. Dragging its title also reorders panels. |
 | **±3σ** | Toggles uncertainty bands for estimated states with matching modeled covariance. |
-| **Layers** | Controls navigation, coarse alignment, reference/truth, input GNSS, heading arrows, and road-event overlays. |
+| **Layers** | Controls navigation, reference/truth, input GNSS, heading arrows, and road-event overlays. |
 | **Previous run** | Overlays the previous completed run of the same input. Its applied configuration is available in Recording. |
 | **Inspect update** | Opens measurement residual/correction details near the inspected time. |
 | **Dark / Light** | Switches the entire UI, plots, and geographic tile style. Browser selection is remembered. |
-| **Configure** | Opens the selected estimator or road-event configuration. |
+| **Configure** | Opens navigation, initialization, or road-event configuration for the next run. |
 
 The plot catalog and time-series renderer are shared across workspace layouts.
 The detailed analysis pages use the same trace visibility, cursor, interval,
@@ -161,6 +161,26 @@ colors, uncertainty renderer, and baseline behavior.
 
 Changing layout, plots, layers, theme, or inspection time does not rerun the
 filter. Changing inputs or model settings requires a new evaluation.
+
+The configuration panels edit the same physical navigation profile used by
+`SensorFusion`: continuous IMU and correction-drift intensities, receiver
+covariance supplied with each fix, qualified vehicle constraints, geometry,
+timing, initialization, and health limits. A single navigation filter owns
+both initialization and running estimates. Initialization markers indicate
+lifecycle transitions; there is no separate alignment filter or
+measurement-specific gain mask. Automatic startup needs a qualified stationary
+gravity interval and an independent heading prior within a local initialization
+basin. A reference-assisted run must be interpreted as using that supplied prior.
+
+A completed run that never creates a navigation solution shows **Navigation did
+not initialize** persistently above the workspace. **Initialization** opens the
+startup configuration: automatic startup needs qualified stationary IMU samples
+and an independent initial heading supplied by the recording or an explicit
+prior. The visualizer does not substitute GNSS course or reference/truth angles
+for a missing heading. Raw inputs and supplied references remain inspectable,
+and previous-run overlays retain their usual meaning. The outcome is recorded
+before display trimming, so an empty navigation trace alone does not mean that
+initialization failed.
 
 ### Timeline And Inspection
 
@@ -188,11 +208,13 @@ The checkbox controls the bands in both workspace and detailed analysis views.
 These are covariance visualizations; they do not guarantee actual error bounds.
 
 Bands are available for navigation position and velocity in the displayed NED
-frame, car roll/pitch/heading, sensor-to-car mounting angles, coarse mounting
-alignment, and gyro/specific-force corrections. Euler-angle covariance is
-computed with the appropriate left- or right-rotation Jacobian and full
-covariance, including cross terms. Position and velocity covariance are rotated
-into the fixed display frame when the runtime local frame differs.
+frame, car roll/pitch/heading, sensor-to-car mounting angles, and additive
+gyro/specific-force corrections. Euler-angle covariance is projected from the
+full destination-frame left-error covariance, including cross terms. Car
+attitude covariance includes the sensor-attitude and mounting cross terms.
+Position and velocity covariance are rotated from ECEF into the fixed display
+NED frame. Mount tangent-axis standard deviations remain separate diagnostics;
+they are not used as Euler-angle bands.
 
 Missing or invalid covariance, Euler singularities, angle branch crossings,
 and gaps split or omit the band. The renderer does not extrapolate covariance
@@ -215,7 +237,7 @@ Open these through **Analysis views**; **Workspace** returns to the map layout.
 | **Sensor corrections** | Gyro and specific-force correction states and covariance diagnostics. |
 | **Input sensors** | Raw/calibrated IMU and GNSS signal strength. |
 | **Road events** | Detector signals, trip summary, event markers, and trigger traces. |
-| **Measurement diagnostics** | Alignment internals, navigation updates, residuals, and correction allocation. |
+| **Measurement diagnostics** | Physical-block innovation tests, navigation updates, residuals, and joint correction allocation. |
 
 ```{figure} ../_static/screenshots/eval-workspace-light.png
 :alt: Light workspace with trajectory and simultaneous analysis plots.

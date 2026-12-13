@@ -118,8 +118,7 @@ impl App {
     pub(super) fn draw_layer_picker(&mut self, ui: &mut egui::Ui) {
         settings_menu(ui, "Layers", |ui| {
             ui.strong("Estimates and reference");
-            ui.checkbox(&mut self.show_ekf, "Navigation filter");
-            ui.checkbox(&mut self.show_align, "Coarse alignment");
+            ui.checkbox(&mut self.show_navigation, "Navigation filter");
             ui.checkbox(&mut self.show_reference, "Reference / synthetic truth");
             ui.separator();
             ui.strong("Map overlays");

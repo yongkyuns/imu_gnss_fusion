@@ -39,12 +39,12 @@ GNSS_HEADER = [
     "vel_std_e_mps",
     "vel_std_d_mps",
     "heading_rad",
+    "vel_cov_ne_m2ps2",
+    "vel_cov_nd_m2ps2",
+    "vel_cov_ed_m2ps2",
 ]
 
-DEFAULT_HORIZONTAL_ACCURACY_M = 10.0
-DEFAULT_VERTICAL_ACCURACY_M = 15.0
-DEFAULT_SPEED_ACCURACY_MPS = 2.0
-MAX_COURSE_ACCURACY_FOR_HEADING_DEG = 45.0
+MAX_COURSE_ACCURACY_FOR_VELOCITY_DEG = 45.0
 STREAM_END_WARN_S = 1.0
 IMU_LARGE_GAP_MIN_S = 1.0
 GNSS_LARGE_GAP_MIN_S = 5.0
@@ -68,6 +68,7 @@ class GnssRow:
     velocity_ned_mps: tuple[float, float, float]
     pos_std_m: tuple[float, float, float]
     vel_std_mps: tuple[float, float, float]
+    velocity_covariance_offdiag: tuple[float, float, float]
     heading_rad: float
     had_explicit_velocity: bool
     derived_velocity: bool
@@ -79,7 +80,7 @@ class ExportResult:
     gnss_rows: list[GnssRow]
     source_event_count: int
     barometer_count: int
-    skipped_gnss_missing_velocity: int
+    skipped_gnss_invalid_position: int
     session_start_s: float
     session_end_s: float
     duration_s: float
@@ -132,7 +133,7 @@ def export_motionfusion(input_path: Path, output_dir: Path | None = None) -> Exp
         imu_rows,
         gnss_rows,
         barometer_count,
-        skipped_gnss_missing_velocity,
+        skipped_gnss_invalid_position,
         session_start_s,
         session_end_s,
     ) = extract_rows(log)
@@ -153,7 +154,7 @@ def export_motionfusion(input_path: Path, output_dir: Path | None = None) -> Exp
         output_dir=output_dir,
         source_event_count=len(log.get("events", [])),
         barometer_count=barometer_count,
-        skipped_gnss_missing_velocity=skipped_gnss_missing_velocity,
+        skipped_gnss_invalid_position=skipped_gnss_invalid_position,
         session_start_s=session_start_s,
         session_end_s=session_end_s,
         duration_s=duration_s,
@@ -167,7 +168,7 @@ def export_motionfusion(input_path: Path, output_dir: Path | None = None) -> Exp
         gnss_rows=gnss_rows,
         source_event_count=len(log.get("events", [])),
         barometer_count=barometer_count,
-        skipped_gnss_missing_velocity=skipped_gnss_missing_velocity,
+        skipped_gnss_invalid_position=skipped_gnss_invalid_position,
         session_start_s=session_start_s,
         session_end_s=session_end_s,
         duration_s=duration_s,
@@ -200,7 +201,7 @@ def extract_rows(
     imu_rows: list[ImuRow] = []
     gnss_rows: list[GnssRow] = []
     barometer_count = 0
-    skipped_gnss_missing_velocity = 0
+    skipped_gnss_invalid_position = 0
     all_times: list[float] = []
 
     for index, event in enumerate(events):
@@ -218,7 +219,7 @@ def extract_rows(
             payload = required_object(event, "gnss", f"events[{index}]")
             row = parse_gnss_row(t_s, payload, f"events[{index}].gnss")
             if row is None:
-                skipped_gnss_missing_velocity += 1
+                skipped_gnss_invalid_position += 1
             else:
                 gnss_rows.append(row)
         elif kind == "barometer":
@@ -230,7 +231,7 @@ def extract_rows(
         imu_rows,
         gnss_rows,
         barometer_count,
-        skipped_gnss_missing_velocity,
+        skipped_gnss_invalid_position,
         session_start_s,
         session_end_s,
     )
@@ -286,81 +287,80 @@ def parse_imu_row(t_s: float, payload: dict[str, Any], label: str) -> ImuRow:
 def parse_gnss_row(t_s: float, payload: dict[str, Any], label: str) -> GnssRow | None:
     horizontal_accuracy = positive_optional_float(payload, "horizontalAccuracyM", label)
     vertical_accuracy = positive_optional_float(payload, "verticalAccuracyM", label)
+    if horizontal_accuracy is None or vertical_accuracy is None:
+        return None
     speed_accuracy = positive_optional_float(payload, "speedAccuracyMps", label)
     course_accuracy = nonnegative_optional_float(payload, "courseAccuracyDeg", label)
     course_deg = optional_float(payload, "courseDeg", label)
     speed_mps = optional_float(payload, "speedMps", label)
-    pos_std_n = horizontal_accuracy or DEFAULT_HORIZONTAL_ACCURACY_M
-    pos_std_e = horizontal_accuracy or DEFAULT_HORIZONTAL_ACCURACY_M
-    pos_std_d = vertical_accuracy or DEFAULT_VERTICAL_ACCURACY_M
-
-    explicit_velocity = optional_vector(
-        payload,
-        ("velocityNorthMps", "velocityEastMps", "velocityDownMps"),
-        label,
-    )
+    north = optional_float(payload, "velocityNorthMps", label)
+    east = optional_float(payload, "velocityEastMps", label)
+    explicit_velocity = north is not None and east is not None
     derived_velocity = False
-    if explicit_velocity is not None:
-        velocity = explicit_velocity
-        horizontal_vel_std = horizontal_velocity_std_mps(speed_accuracy)
-        vel_std = (
-            horizontal_vel_std,
-            horizontal_vel_std,
-            speed_accuracy or DEFAULT_SPEED_ACCURACY_MPS,
-        )
-    else:
+    if not explicit_velocity:
+        north = east = math.nan
         if speed_mps is not None and 0.0 <= speed_mps <= STATIONARY_SPEED_THRESHOLD_MPS:
-            velocity = (0.0, 0.0, 0.0)
-            horizontal_vel_std = horizontal_velocity_std_mps(speed_accuracy)
-            vel_std = (
-                horizontal_vel_std,
-                horizontal_vel_std,
-                speed_accuracy or DEFAULT_SPEED_ACCURACY_MPS,
-            )
+            # Retain the known speed for stationary qualification only. No
+            # horizontal likelihood is created without a qualified direction.
+            north, east = speed_mps, 0.0
             derived_velocity = True
-        elif course_deg is not None and speed_mps is not None and speed_mps >= 0.0:
-            heading_rad = math.radians(course_deg)
-            velocity = (
-                speed_mps * math.cos(heading_rad),
-                speed_mps * math.sin(heading_rad),
-                0.0,
-            )
-            horizontal_vel_std = horizontal_velocity_std_mps(speed_accuracy)
-            vel_std = (
-                horizontal_vel_std,
-                horizontal_vel_std,
-                speed_accuracy or DEFAULT_SPEED_ACCURACY_MPS,
-            )
+        elif (
+            course_deg is not None
+            and course_deg >= 0.0
+            and speed_mps is not None
+            and speed_mps >= 0.0
+            and (course_accuracy is None or course_accuracy <= MAX_COURSE_ACCURACY_FOR_VELOCITY_DEG)
+        ):
+            course = math.radians(course_deg)
+            north, east = speed_mps * math.cos(course), speed_mps * math.sin(course)
             derived_velocity = True
-        else:
-            return None
-
-    heading_rad = math.nan
-    if course_deg is not None and heading_course_accuracy_is_usable(course_accuracy):
-        heading_rad = math.radians(course_deg)
+    assert north is not None and east is not None
+    covariance = horizontal_velocity_covariance(north, east, speed_accuracy, course_accuracy)
+    if covariance is None:
+        vel_std = (math.nan, math.nan, math.nan)
+        covariance_offdiag = (0.0, 0.0, 0.0)
+    else:
+        variance_n, covariance_ne, variance_e = covariance
+        vel_std = (math.sqrt(variance_n), math.sqrt(variance_e), math.nan)
+        covariance_offdiag = (covariance_ne, 0.0, 0.0)
 
     return GnssRow(
         t_s=t_s,
         lat_deg=required_float(payload, "latitudeDeg", label),
         lon_deg=required_float(payload, "longitudeDeg", label),
         height_m=required_float(payload, "altitudeM", label),
-        velocity_ned_mps=velocity,
-        pos_std_m=(pos_std_n, pos_std_e, pos_std_d),
+        # The phone's vertical estimate can include barometer-derived data; it
+        # is not an independent GNSS down-velocity observation.
+        velocity_ned_mps=(north, east, math.nan),
+        pos_std_m=(horizontal_accuracy, horizontal_accuracy, vertical_accuracy),
         vel_std_mps=vel_std,
-        heading_rad=heading_rad,
-        had_explicit_velocity=explicit_velocity is not None,
+        velocity_covariance_offdiag=covariance_offdiag,
+        # Core Location course is already used in velocity, never car heading.
+        heading_rad=math.nan,
+        had_explicit_velocity=explicit_velocity,
         derived_velocity=derived_velocity,
     )
 
 
-def horizontal_velocity_std_mps(speed_accuracy_mps: float | None) -> float:
-    return speed_accuracy_mps or DEFAULT_SPEED_ACCURACY_MPS
-
-
-def heading_course_accuracy_is_usable(course_accuracy_deg: float | None) -> bool:
+def horizontal_velocity_covariance(
+    north: float, east: float, speed_accuracy: float | None, course_accuracy: float | None
+) -> tuple[float, float, float] | None:
+    speed = math.hypot(north, east)
+    if (
+        not math.isfinite(speed)
+        or speed <= STATIONARY_SPEED_THRESHOLD_MPS
+        or speed_accuracy is None
+        or course_accuracy is None
+        or not 0.0 < course_accuracy <= MAX_COURSE_ACCURACY_FOR_VELOCITY_DEG
+    ):
+        return None
+    cosine, sine = north / speed, east / speed
+    speed_variance = speed_accuracy * speed_accuracy
+    transverse_variance = (speed * math.radians(course_accuracy)) ** 2
     return (
-        course_accuracy_deg is None
-        or course_accuracy_deg <= MAX_COURSE_ACCURACY_FOR_HEADING_DEG
+        cosine * cosine * speed_variance + sine * sine * transverse_variance,
+        cosine * sine * (speed_variance - transverse_variance),
+        sine * sine * speed_variance + cosine * cosine * transverse_variance,
     )
 
 
@@ -393,16 +393,17 @@ def write_gnss_csv(path: Path, rows: Iterable[GnssRow]) -> None:
                     csv_number(row.lat_deg),
                     csv_number(row.lon_deg),
                     csv_number(row.height_m),
-                    csv_number(row.velocity_ned_mps[0]),
-                    csv_number(row.velocity_ned_mps[1]),
-                    csv_number(row.velocity_ned_mps[2]),
+                    csv_optional_number(row.velocity_ned_mps[0]),
+                    csv_optional_number(row.velocity_ned_mps[1]),
+                    csv_optional_number(row.velocity_ned_mps[2]),
                     csv_number(row.pos_std_m[0]),
                     csv_number(row.pos_std_m[1]),
                     csv_number(row.pos_std_m[2]),
-                    csv_number(row.vel_std_mps[0]),
-                    csv_number(row.vel_std_mps[1]),
-                    csv_number(row.vel_std_mps[2]),
-                    "NaN" if math.isnan(row.heading_rad) else csv_number(row.heading_rad),
+                    csv_optional_number(row.vel_std_mps[0]),
+                    csv_optional_number(row.vel_std_mps[1]),
+                    csv_optional_number(row.vel_std_mps[2]),
+                    csv_optional_number(row.heading_rad),
+                    *(csv_number(value) for value in row.velocity_covariance_offdiag),
                 ]
             )
 
@@ -413,7 +414,7 @@ def format_summary(
     output_dir: Path,
     source_event_count: int,
     barometer_count: int,
-    skipped_gnss_missing_velocity: int,
+    skipped_gnss_invalid_position: int,
     session_start_s: float,
     session_end_s: float,
     duration_s: float,
@@ -422,6 +423,7 @@ def format_summary(
 ) -> str:
     missing_velocity_rows = sum(1 for row in gnss_rows if not row.had_explicit_velocity)
     derived_velocity_rows = sum(1 for row in gnss_rows if row.derived_velocity)
+    position_only_rows = sum(1 for row in gnss_rows if math.isnan(row.vel_std_mps[0]))
     accel_stats = magnitude_stats(row.accel for row in imu_rows)
     gyro_stats = magnitude_stats(row.gyro for row in imu_rows)
     imu_times = [row.t_s for row in imu_rows]
@@ -437,7 +439,7 @@ def format_summary(
         imu_to_session_end_s=imu_to_session_end_s,
         imu_gap_stats=imu_gap_stats,
         gnss_gap_stats=gnss_gap_stats,
-        skipped_gnss_missing_velocity=skipped_gnss_missing_velocity,
+        skipped_gnss_invalid_position=skipped_gnss_invalid_position,
     )
     health_status = "OK" if not health_flags else "WARN"
 
@@ -466,18 +468,15 @@ def format_summary(
         format_gap_summary("imu_large_gaps", imu_gap_stats),
         format_gap_summary("gnss_large_gaps", gnss_gap_stats),
         (
-            "missing_gnss_velocity_rows: "
-            f"{missing_velocity_rows} "
-            f"(derived_velocity={derived_velocity_rows}, "
-            f"skipped={skipped_gnss_missing_velocity}"
-            f"{warn_suffix(skipped_gnss_missing_velocity > 0)})"
-        ),
-        (
             "gnss_velocity_rows: "
             f"explicit={len(gnss_rows) - missing_velocity_rows} "
             f"derived_velocity={derived_velocity_rows} "
-            f"skipped_missing_velocity={skipped_gnss_missing_velocity}"
-            f"{warn_suffix(skipped_gnss_missing_velocity > 0)}"
+            f"position_only={position_only_rows}"
+        ),
+        (
+            "skipped_invalid_gnss_position_rows: "
+            f"{skipped_gnss_invalid_position}"
+            f"{warn_suffix(skipped_gnss_invalid_position > 0)}"
         ),
         f"stream_health: {health_status}{(': ' + ', '.join(health_flags)) if health_flags else ''}",
         (
@@ -576,7 +575,7 @@ def stream_health_flags(
     imu_to_session_end_s: float,
     imu_gap_stats: GapStats,
     gnss_gap_stats: GapStats,
-    skipped_gnss_missing_velocity: int,
+    skipped_gnss_invalid_position: int,
 ) -> list[str]:
     flags: list[str] = []
     if imu_to_gnss_end_s > STREAM_END_WARN_S:
@@ -587,8 +586,8 @@ def stream_health_flags(
         flags.append(f"imu_large_gaps_{imu_gap_stats.count}")
     if gnss_gap_stats.count > 0:
         flags.append(f"gnss_large_gaps_{gnss_gap_stats.count}")
-    if skipped_gnss_missing_velocity > 0:
-        flags.append(f"skipped_gnss_rows_{skipped_gnss_missing_velocity}")
+    if skipped_gnss_invalid_position > 0:
+        flags.append(f"skipped_gnss_rows_{skipped_gnss_invalid_position}")
     return flags
 
 
@@ -660,6 +659,10 @@ def csv_number(value: float) -> str:
     if not math.isfinite(value):
         raise ValueError(f"CSV value must be finite: {value}")
     return format(value, ".17g")
+
+
+def csv_optional_number(value: float) -> str:
+    return "NaN" if math.isnan(value) else csv_number(value)
 
 
 if __name__ == "__main__":

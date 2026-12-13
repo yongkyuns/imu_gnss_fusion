@@ -15,7 +15,7 @@ pub(super) fn trace_color(name: &str, visuals: &egui::Visuals) -> Color32 {
         return source.component_color(component, visuals);
     }
     if let Some(component) = component {
-        return SeriesColor::Ekf.component_color(Some(component), visuals);
+        return SeriesColor::Navigation.component_color(Some(component), visuals);
     }
     // Miscellaneous diagnostic quantities still get a deterministic identity.
     let key = name.split('[').next().unwrap_or(name).trim();
@@ -63,14 +63,8 @@ pub(super) fn series_source(name: &str) -> Option<SeriesColor> {
     } else if name.contains("GNSS outage") || name.contains("gnss outage") {
         // The outage path is a navigation result, not an input GNSS trace.
         Some(SeriesColor::Outage)
-    } else if name.starts_with("Align") || name.starts_with("coarse alignment") {
-        Some(SeriesColor::Align)
-    } else if name.starts_with("EKF")
-        || name.starts_with("ekf")
-        || name.starts_with("Navigation")
-        || name.starts_with("navigation")
-    {
-        Some(SeriesColor::Ekf)
+    } else if name.starts_with("Navigation") || name.starts_with("navigation") {
+        Some(SeriesColor::Navigation)
     } else if name.contains("GNSS") {
         Some(SeriesColor::Gnss)
     } else {
@@ -171,10 +165,8 @@ impl MapPalette {
         let [r, g, b] = match (source, self.dark_tiles) {
             (SeriesColor::Reference, false) => [67, 78, 96],
             (SeriesColor::Reference, true) => [218, 226, 238],
-            (SeriesColor::Ekf, false) => [29, 91, 181],
-            (SeriesColor::Ekf, true) => [111, 174, 250],
-            (SeriesColor::Align, false) => [163, 73, 32],
-            (SeriesColor::Align, true) => [240, 163, 110],
+            (SeriesColor::Navigation, false) => [29, 91, 181],
+            (SeriesColor::Navigation, true) => [111, 174, 250],
             (SeriesColor::Gnss, false) => [0, 112, 86],
             (SeriesColor::Gnss, true) => [80, 208, 166],
             (SeriesColor::Outage, false) => [174, 95, 0],
@@ -203,8 +195,7 @@ impl MapPalette {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SeriesColor {
     Reference,
-    Ekf,
-    Align,
+    Navigation,
     Gnss,
     Outage,
 }
@@ -219,10 +210,8 @@ impl SeriesColor {
         let colors = match (self, visuals.dark_mode) {
             (Self::Reference, true) => [[201, 219, 239], [210, 231, 215], [235, 213, 232]],
             (Self::Reference, false) => [[69, 88, 114], [67, 99, 79], [111, 79, 106]],
-            (Self::Ekf, true) => [[114, 172, 248], [84, 204, 181], [183, 157, 244]],
-            (Self::Ekf, false) => [[35, 94, 174], [11, 119, 103], [115, 75, 174]],
-            (Self::Align, true) => [[239, 161, 110], [220, 189, 99], [233, 137, 176]],
-            (Self::Align, false) => [[157, 76, 35], [131, 99, 16], [166, 58, 104]],
+            (Self::Navigation, true) => [[114, 172, 248], [84, 204, 181], [183, 157, 244]],
+            (Self::Navigation, false) => [[35, 94, 174], [11, 119, 103], [115, 75, 174]],
             (Self::Gnss, true) => [[95, 211, 171], [179, 204, 119], [88, 191, 219]],
             (Self::Gnss, false) => [[10, 116, 82], [91, 117, 37], [15, 111, 137]],
             (Self::Outage, true) => [[236, 183, 80]; 3],
@@ -260,8 +249,7 @@ mod tests {
             };
             for source in [
                 SeriesColor::Reference,
-                SeriesColor::Ekf,
-                SeriesColor::Align,
+                SeriesColor::Navigation,
                 SeriesColor::Gnss,
                 SeriesColor::Outage,
             ] {
@@ -276,13 +264,16 @@ mod tests {
     #[test]
     fn outage_route_is_distinct_from_gnss_input_and_navigation_route() {
         for visuals in [egui::Visuals::light(), egui::Visuals::dark()] {
-            let outage = map_trace_color("EKF path during GNSS outage (lon,lat)", &visuals);
+            let outage = map_trace_color("Navigation path during GNSS outage (lon,lat)", &visuals);
             assert_eq!(outage, SeriesColor::Outage.resolve(&visuals));
             assert_ne!(
                 outage,
                 map_trace_color("GNSS-only path (lon,lat)", &visuals)
             );
-            assert_ne!(outage, map_trace_color("EKF path (lon,lat)", &visuals));
+            assert_ne!(
+                outage,
+                map_trace_color("Navigation path (lon,lat)", &visuals)
+            );
         }
     }
 
@@ -290,28 +281,28 @@ mod tests {
     fn component_colors_survive_naming_variants_and_match_uncertainty() {
         for visuals in [egui::Visuals::light(), egui::Visuals::dark()] {
             assert_eq!(
-                trace_color("EKF velN [m/s]", &visuals),
-                trace_color("EKF vN [m/s]", &visuals)
+                trace_color("Navigation velN [m/s]", &visuals),
+                trace_color("Navigation vN [m/s]", &visuals)
             );
             assert_eq!(
-                trace_color("EKF gyro correction X [deg/s]", &visuals),
-                trace_color("EKF gyro correction sigma X [deg/s]", &visuals)
+                trace_color("Navigation gyro correction X [deg/s]", &visuals),
+                trace_color("Navigation gyro correction sigma X [deg/s]", &visuals)
             );
             assert_eq!(
-                trace_color("EKF mount roll [deg]", &visuals),
+                trace_color("Navigation mount roll [deg]", &visuals),
                 trace_color("Navigation filter mount roll [deg]", &visuals)
             );
             assert_ne!(
-                trace_color("EKF mount roll [deg]", &visuals),
-                trace_color("Align roll [deg]", &visuals)
+                trace_color("Navigation mount roll [deg]", &visuals),
+                trace_color("Reference mount roll [deg]", &visuals)
             );
             assert_ne!(
-                trace_color("EKF mount roll [deg]", &visuals),
-                trace_color("EKF mount pitch [deg]", &visuals)
+                trace_color("Navigation mount roll [deg]", &visuals),
+                trace_color("Navigation mount pitch [deg]", &visuals)
             );
             assert_ne!(
-                trace_color("EKF mount pitch [deg]", &visuals),
-                trace_color("EKF mount yaw [deg]", &visuals)
+                trace_color("Navigation mount pitch [deg]", &visuals),
+                trace_color("Navigation mount yaw [deg]", &visuals)
             );
             let reference_axes = [
                 "Reference velN [m/s]",

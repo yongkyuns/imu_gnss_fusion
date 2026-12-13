@@ -11,8 +11,9 @@ use crate::synthetic::gnss_ins_path::{
 use crate::visualizer::math::{ecef_to_ned, lla_to_ecef, quat_rpy_deg};
 use crate::visualizer::model::{PlotData, Trace, VisualizerMountMode};
 use crate::visualizer::pipeline::generic::{
-    GenericReplayInput, GenericReplayProgress, build_generic_replay_plot_data_with_ekf_mount_seed,
-    build_generic_replay_plot_data_with_progress_and_ekf_mount_seed, mount_rpy_to_q_cs,
+    GenericReplayInput, GenericReplayProgress,
+    build_generic_replay_plot_data_with_navigation_mount_seed,
+    build_generic_replay_plot_data_with_progress_and_navigation_mount_seed, mount_rpy_to_q_cs,
     q_cs_to_legacy_reference_mount_rpy, q_cs_to_mount_rpy,
 };
 use crate::visualizer::pipeline::{FusionTuningConfig, GnssOutageConfig};
@@ -47,7 +48,6 @@ pub struct SyntheticVisualizerConfig {
     pub disable_imu_noise: bool,
     pub disable_gnss_noise: bool,
     pub seed: u64,
-    /// Live sensor-to-car FRD mount RPY; recorded FLU reference adapters are separate.
     pub mount_rpy_deg: [f64; 3],
     pub imu_hz: f64,
     pub gnss_hz: f64,
@@ -122,6 +122,7 @@ pub fn build_synthetic_replay_input(
                 }
             }
             Some(GenericGnssSample {
+                velocity_covariance_offdiag: [0.0; 3],
                 t_s,
                 lat_deg: s.lat_deg,
                 lon_deg: s.lon_deg,
@@ -268,6 +269,7 @@ fn build_synthetic_plot_data_impl(
                 }
             }
             Some(GenericGnssSample {
+                velocity_covariance_offdiag: [0.0; 3],
                 t_s,
                 lat_deg: s.lat_deg,
                 lon_deg: s.lon_deg,
@@ -372,29 +374,29 @@ fn build_synthetic_plot_data_impl(
         reference_position: Vec::new(),
         reference_motion: synthetic_reference_motion(&measured.reference, 1.0 / synth_cfg.imu_hz),
     };
-    let ekf_mount_seed = mount_mode.uses_ref_mount().then_some([
+    let navigation_mount_seed = mount_mode.uses_ref_mount().then_some([
         q_truth_mount[0] as f32,
         q_truth_mount[1] as f32,
         q_truth_mount[2] as f32,
         q_truth_mount[3] as f32,
     ]);
     let mut data = match progress {
-        Some(progress) => build_generic_replay_plot_data_with_progress_and_ekf_mount_seed(
+        Some(progress) => build_generic_replay_plot_data_with_progress_and_navigation_mount_seed(
             &replay,
             mount_mode,
             filter_cfg,
             gnss_outages,
             progress,
-            ekf_mount_seed,
+            navigation_mount_seed,
         ),
-        None => build_generic_replay_plot_data_with_ekf_mount_seed(
+        None => build_generic_replay_plot_data_with_navigation_mount_seed(
             &replay,
             mount_mode,
             filter_cfg,
             gnss_outages,
-            ekf_mount_seed,
+            navigation_mount_seed,
         ),
-    };
+    }?;
     add_synthetic_overlays(
         &mut data,
         SyntheticOverlayTraces {
@@ -449,17 +451,33 @@ fn add_synthetic_overlays(data: &mut PlotData, traces: SyntheticOverlayTraces) {
     ];
     rename_trace_prefix(&mut data.imu_raw_gyro, "Raw IMU", "Synthetic raw IMU");
     rename_trace_prefix(&mut data.imu_raw_accel, "Raw IMU", "Synthetic raw IMU");
-    rename_trace(&mut data.ekf_cmp_vel, "EKF velN [m/s]", "EKF vN [m/s]");
-    rename_trace(&mut data.ekf_cmp_vel, "EKF velE [m/s]", "EKF vE [m/s]");
-    rename_trace(&mut data.ekf_cmp_vel, "EKF velD [m/s]", "EKF vD [m/s]");
-    rename_trace(&mut data.ekf_cmp_att, "ekf initialized", "EKF initialized");
     rename_trace(
-        &mut data.ekf_map,
+        &mut data.navigation_cmp_vel,
+        "Navigation velN [m/s]",
+        "Navigation vN [m/s]",
+    );
+    rename_trace(
+        &mut data.navigation_cmp_vel,
+        "Navigation velE [m/s]",
+        "Navigation vE [m/s]",
+    );
+    rename_trace(
+        &mut data.navigation_cmp_vel,
+        "Navigation velD [m/s]",
+        "Navigation vD [m/s]",
+    );
+    rename_trace(
+        &mut data.navigation_cmp_att,
+        "navigation initialized",
+        "Navigation initialized",
+    );
+    rename_trace(
+        &mut data.navigation_map,
         "GNSS-only path (lon,lat)",
         "Synthetic GNSS path (lon,lat)",
     );
     replace_trace_points(
-        &mut data.ekf_map,
+        &mut data.navigation_map,
         "Synthetic GNSS path (lon,lat)",
         traces.gnss_map,
     );
@@ -479,84 +497,88 @@ fn add_synthetic_overlays(data: &mut PlotData, traces: SyntheticOverlayTraces) {
         },
     ];
     insert_after_trace(
-        &mut data.ekf_cmp_pos,
-        "EKF posN [m]",
+        &mut data.navigation_cmp_pos,
+        "Navigation posN [m]",
         Trace {
             name: "Synthetic truth posN [m]".to_string(),
             points: traces.truth_pos_n,
         },
     );
     insert_after_trace(
-        &mut data.ekf_cmp_pos,
-        "EKF posE [m]",
+        &mut data.navigation_cmp_pos,
+        "Navigation posE [m]",
         Trace {
             name: "Synthetic truth posE [m]".to_string(),
             points: traces.truth_pos_e,
         },
     );
     insert_after_trace(
-        &mut data.ekf_cmp_pos,
-        "EKF posD [m]",
+        &mut data.navigation_cmp_pos,
+        "Navigation posD [m]",
         Trace {
             name: "Synthetic truth posD [m]".to_string(),
             points: traces.truth_pos_d,
         },
     );
     insert_after_trace(
-        &mut data.ekf_cmp_vel,
-        "EKF vN [m/s]",
+        &mut data.navigation_cmp_vel,
+        "Navigation vN [m/s]",
         Trace {
             name: "Synthetic truth vN [m/s]".to_string(),
             points: traces.truth_vel_n,
         },
     );
     insert_after_trace(
-        &mut data.ekf_cmp_vel,
-        "EKF vE [m/s]",
+        &mut data.navigation_cmp_vel,
+        "Navigation vE [m/s]",
         Trace {
             name: "Synthetic truth vE [m/s]".to_string(),
             points: traces.truth_vel_e,
         },
     );
     insert_after_trace(
-        &mut data.ekf_cmp_vel,
-        "EKF vD [m/s]",
+        &mut data.navigation_cmp_vel,
+        "Navigation vD [m/s]",
         Trace {
             name: "Synthetic truth vD [m/s]".to_string(),
             points: traces.truth_vel_d,
         },
     );
     insert_after_trace(
-        &mut data.ekf_cmp_att,
-        "EKF roll [deg]",
+        &mut data.navigation_cmp_att,
+        "Navigation roll [deg]",
         Trace {
             name: "Synthetic truth roll [deg]".to_string(),
             points: traces.truth_roll,
         },
     );
     insert_after_trace(
-        &mut data.ekf_cmp_att,
-        "EKF pitch [deg]",
+        &mut data.navigation_cmp_att,
+        "Navigation pitch [deg]",
         Trace {
             name: "Synthetic truth pitch [deg]".to_string(),
             points: traces.truth_pitch,
         },
     );
     insert_after_trace(
-        &mut data.ekf_cmp_att,
-        "EKF yaw [deg]",
+        &mut data.navigation_cmp_att,
+        "Navigation yaw [deg]",
         Trace {
             name: "Synthetic truth yaw [deg]".to_string(),
             points: traces.truth_yaw,
         },
     );
-    data.ekf_misalignment.push(Trace {
-        name: "EKF mount quaternion error [deg]".to_string(),
-        points: mount_error_points(&data.ekf_misalignment, "EKF", traces.q_truth_mount),
+    data.navigation_misalignment.push(Trace {
+        name: "Navigation mount quaternion error [deg]".to_string(),
+        points: mount_error_points(
+            &data.navigation_misalignment,
+            "Navigation",
+            traces.q_truth_mount,
+        ),
     });
-    data.ekf_misalignment
+    data.navigation_misalignment
         .extend(synthetic_mount_traces(traces.q_truth_mount, traces.end_t_s));
-    data.ekf_map.insert(
+    data.navigation_map.insert(
         0,
         Trace {
             name: "Synthetic truth path (lon,lat)".to_string(),
@@ -655,14 +677,15 @@ fn synthetic_reference_motion(
         .iter()
         .zip(reference.truth.iter())
         .map(|(imu, truth)| {
-            let gravity_car = quat_rotate(quat_conj(truth.q_nc), [0.0, 0.0, STANDARD_GRAVITY_MPS2]);
+            let gravity_vehicle =
+                quat_rotate(quat_conj(truth.q_nc), [0.0, 0.0, STANDARD_GRAVITY_MPS2]);
             GenericReferenceMotionSample {
                 t_s: imu.t_s + imu_dt_s,
                 gyro_car_radps: imu.gyro_car_radps,
                 accel_car_mps2: [
-                    imu.accel_car_mps2[0] + gravity_car[0],
-                    imu.accel_car_mps2[1] + gravity_car[1],
-                    imu.accel_car_mps2[2] + gravity_car[2],
+                    imu.accel_car_mps2[0] + gravity_vehicle[0],
+                    imu.accel_car_mps2[1] + gravity_vehicle[1],
+                    imu.accel_car_mps2[2] + gravity_vehicle[2],
                 ],
             }
         })
@@ -689,4 +712,87 @@ fn sample_trace_at(trace: &Trace, t_s: f64) -> Option<f64> {
     }
     let u = ((t_s - a[0]) / dt).clamp(0.0, 1.0);
     Some(a[1] + u * (b[1] - a[1]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::visualizer::replay_job::decimate_for_transport;
+
+    fn short_scenario(motion: &str) -> SyntheticVisualizerConfig {
+        SyntheticVisualizerConfig {
+            motion_def: None,
+            motion_label: "initialization-outcome.scenario".to_owned(),
+            motion_text: Some(format!(
+                "initial lat=32 lon=120 alt=20 speed=0 yaw=0 pitch=0 roll=0\n{motion}\n"
+            )),
+            noise_mode: SyntheticNoiseMode::Truth,
+            disable_imu_noise: false,
+            disable_gnss_noise: false,
+            seed: 7,
+            mount_rpy_deg: [0.0; 3],
+            imu_hz: 25.0,
+            gnss_hz: 2.0,
+            gnss_time_shift_ms: 0.0,
+            early_vel_bias_ned_mps: [0.0; 3],
+            early_fault_window_s: None,
+        }
+    }
+
+    #[test]
+    fn synthetic_replay_without_heading_preserves_raw_and_truth_inputs() -> Result<()> {
+        // Cover both retained stationary startup history and history cleared
+        // by subsequent motion. Neither is a completed navigation prior.
+        for motion in ["wait 3s", "wait 2s\naccelerate 1.0m/s^2 for 1s"] {
+            let mut data = build_synthetic_plot_data(
+                &short_scenario(motion),
+                VisualizerMountMode::Auto,
+                FusionTuningConfig::default(),
+                GnssOutageConfig::default(),
+            )?;
+            assert!(!data.navigation_initialized);
+            for name in [
+                "Synthetic raw IMU accel Z [m/s^2]",
+                "Synthetic GNSS horizontal speed [m/s]",
+                "Synthetic truth yaw [deg]",
+            ] {
+                let trace = data
+                    .trace_by_name(name)
+                    .expect("input trace remains available");
+                assert!(trace.points.len() > 1, "{name}");
+                assert!(trace.points.last().unwrap()[0] >= 2.5, "{name}");
+            }
+            assert!(data.trace_by_name("Navigation posN [m]").is_none());
+            decimate_for_transport(&mut data, 2);
+            assert!(!data.navigation_initialized);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn synthetic_replay_with_heading_reports_an_actual_flushed_solution() -> Result<()> {
+        let mut profile = FusionTuningConfig::default();
+        // The controlled scenario declares this known initial heading. The
+        // production builder must not infer it from the reference or course.
+        profile.initialization.heading_prior_rad = Some(0.0);
+        let mut data = build_synthetic_plot_data(
+            &short_scenario("wait 3s"),
+            VisualizerMountMode::Auto,
+            profile,
+            GnssOutageConfig::default(),
+        )?;
+        assert!(data.navigation_initialized);
+        let navigation = data.trace_by_name("Navigation posN [m]").unwrap();
+        let raw = data
+            .trace_by_name("Synthetic raw IMU accel Z [m/s^2]")
+            .unwrap();
+        assert!(navigation.points.len() > 1);
+        assert_eq!(
+            navigation.points.last().unwrap()[0],
+            raw.points.last().unwrap()[0]
+        );
+        decimate_for_transport(&mut data, 2);
+        assert!(data.navigation_initialized);
+        Ok(())
+    }
 }

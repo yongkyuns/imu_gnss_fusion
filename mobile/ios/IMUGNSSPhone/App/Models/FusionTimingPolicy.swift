@@ -2,7 +2,6 @@ import Foundation
 
 enum FusionTimingPolicy {
     static let maxGnssImuGapSec: TimeInterval = 1.0
-    static let timestampEpsilonSec: TimeInterval = 0.001
 
     static func hasFreshImu(
         for gnssSampleDate: Date,
@@ -13,13 +12,11 @@ enum FusionTimingPolicy {
         return abs(gnssSampleDate.timeIntervalSince(lastImuSampleDate)) <= maxGapSec
     }
 
-    static func processingDate(
-        for sampleDate: Date,
-        after lastProcessedDate: Date?,
-        epsilonSec: TimeInterval = timestampEpsilonSec
-    ) -> Date {
-        guard let lastProcessedDate else { return sampleDate }
-        guard sampleDate <= lastProcessedDate else { return sampleDate }
-        return lastProcessedDate.addingTimeInterval(epsilonSec)
+    // Date reconstruction can differ by an ULP when adding the stream epoch.
+    // This tolerance only matches display samples; acquisition times are never changed.
+    static func isSamePhysicalEpoch(_ first: Date, _ second: Date) -> Bool {
+        let a = first.timeIntervalSinceReferenceDate
+        let b = second.timeIntervalSinceReferenceDate
+        return abs(a - b) <= 2.0 * max(a.ulp, b.ulp)
     }
 }
