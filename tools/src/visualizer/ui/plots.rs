@@ -2,23 +2,42 @@
 
 use eframe::egui;
 use egui_plot::{
-    ColorConflictHandling, GridInput, GridMark, Legend, Line, LineStyle, Plot, PlotPoint,
-    PlotPoints, Points, VLine, log_grid_spacer,
+    AxisHints, ColorConflictHandling, GridInput, GridMark, Legend, LegendGrouping, Line, LineStyle,
+    Plot, PlotPoint, PlotPoints, Points, VLine, uniform_grid_spacer,
 };
 
 use crate::visualizer::model::{PlotData, Trace};
 
-use super::colors::{event_marker_color, shared_cursor_color};
+use super::colors::{event_marker_color, shared_cursor_color, trace_color, uncertainty_fill};
 use super::orthogonal::{OrthogonalViewKind, draw_orthogonal_views_popup};
-use super::state::{TraceVisibility, display_filter_trace_name};
+use super::state::{TraceVisibility, display_filter_trace_name, is_reference_trace_name};
 use super::trace_query::trace_time_range;
+use super::uncertainty::UncertaintyBand;
 
 const TIME_SERIES_PLOT_HEIGHT: f32 = 200.0;
 const PLOT_GRID_MIN_SPACING_PX: f32 = 14.0;
-const PLOT_GRID_MAX_SPACING_PX: f32 = 360.0;
-const PLOT_GRID_STRENGTH_SCALE: f64 = 0.45;
+const PLOT_GRID_MAX_SPACING_PX: f32 = 800.0;
+const PLOT_X_LABEL_SPACING: egui::emath::Rangef = egui::emath::Rangef {
+    min: 64.0,
+    max: 84.0,
+};
+const PLOT_Y_LABEL_SPACING: egui::emath::Rangef = egui::emath::Rangef {
+    min: 24.0,
+    max: 36.0,
+};
 #[cfg(target_arch = "wasm32")]
 const TIME_SERIES_PLOT_FRAME_PADDING: f32 = 26.0;
+
+#[derive(Clone, Copy)]
+pub(super) struct PlotRenderOptions<'a> {
+    pub(super) max_points_per_trace: usize,
+    pub(super) data_revision: u64,
+    pub(super) pinned_cursor_t_s: Option<f64>,
+    pub(super) uncertainty_data: Option<&'a PlotData>,
+    pub(super) time_range: Option<[f64; 2]>,
+    pub(super) time_range_revision: u64,
+    pub(super) plot_height: Option<f32>,
+}
 
 pub(super) struct PlotSpec<'a> {
     title: &'static str,
@@ -96,31 +115,47 @@ pub(super) fn plot_section<'a>(
     }
 }
 
-pub(super) fn overview_tile_height(width: f32) -> f32 {
-    #[cfg(not(target_arch = "wasm32"))]
-    let _ = width;
-    #[cfg(target_arch = "wasm32")]
-    {
-        responsive_plot_height(width)
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        TIME_SERIES_PLOT_HEIGHT
-    }
-}
-
 pub(super) fn subtle_plot_grid_spacing() -> egui::emath::Rangef {
     egui::emath::Rangef::new(PLOT_GRID_MIN_SPACING_PX, PLOT_GRID_MAX_SPACING_PX)
 }
 
 pub(super) fn subdued_plot_grid_marks(input: GridInput) -> Vec<GridMark> {
-    log_grid_spacer(10)(input)
-        .into_iter()
-        .map(|mut mark| {
-            mark.step_size *= PLOT_GRID_STRENGTH_SCALE;
-            mark
-        })
-        .collect()
+    if !input.base_step_size.is_finite()
+        || input.base_step_size <= 0.0
+        || !input.bounds.0.is_finite()
+        || !input.bounds.1.is_finite()
+        || input.bounds.0 >= input.bounds.1
+    {
+        return Vec::new();
+    }
+    let decade = 10.0_f64.powf(input.base_step_size.log10().floor());
+    let scaled_step = input.base_step_size / decade;
+    let steps = if scaled_step <= 1.0 {
+        [1.0, 2.0, 5.0]
+    } else if scaled_step <= 2.0 {
+        [2.0, 5.0, 10.0]
+    } else if scaled_step <= 5.0 {
+        [5.0, 10.0, 20.0]
+    } else {
+        [10.0, 20.0, 50.0]
+    }
+    .map(|step| step * decade);
+    if steps.iter().any(|step| !step.is_finite() || *step <= 0.0) {
+        return Vec::new();
+    }
+    // Axis labels also use step_size to decide visibility. Keep it truthful;
+    // soften grid lines through grid_spacing, independently of label spacing.
+    uniform_grid_spacer(move |_| steps)(input)
+}
+
+fn format_linear_axis_tick(mark: GridMark) -> String {
+    let precision = (-mark.step_size.log10().floor()).clamp(0.0, 12.0) as usize;
+    let value = if mark.value.abs() < mark.step_size * 1.0e-8 {
+        0.0
+    } else {
+        mark.value
+    };
+    format!("{value:.precision$}")
 }
 
 pub(super) fn plot_spec<'a>(
@@ -141,7 +176,7 @@ pub(super) fn plot_spec<'a>(
 pub(super) fn draw_plot_spec_with_cursor_time(
     ui: &mut egui::Ui,
     spec: &PlotSpec<'_>,
-    max_points_per_trace: usize,
+    render: PlotRenderOptions<'_>,
     cursor_t_s: Option<f64>,
     ghost_data: Option<&PlotData>,
     event_markers: &[PlotEventMarker],
@@ -149,7 +184,7 @@ pub(super) fn draw_plot_spec_with_cursor_time(
     draw_plot_spec_with_title_label(
         ui,
         spec,
-        max_points_per_trace,
+        render,
         cursor_t_s,
         true,
         ghost_data,
@@ -157,29 +192,24 @@ pub(super) fn draw_plot_spec_with_cursor_time(
     )
 }
 
-pub(super) fn draw_overview_plot_spec(
+/// Non-collapsible plot body for a workspace tile with its own title/actions.
+pub(super) fn draw_workspace_plot_spec(
     ui: &mut egui::Ui,
     spec: &PlotSpec<'_>,
-    max_points_per_trace: usize,
+    render: PlotRenderOptions<'_>,
     cursor_t_s: Option<f64>,
     ghost_data: Option<&PlotData>,
     event_markers: &[PlotEventMarker],
 ) -> Option<f64> {
-    let mut hovered_t_s = None;
-    egui::CollapsingHeader::new(spec.title)
-        .default_open(true)
-        .show(ui, |ui| {
-            hovered_t_s = draw_plot_spec_with_title_label(
-                ui,
-                spec,
-                max_points_per_trace,
-                cursor_t_s,
-                false,
-                ghost_data,
-                event_markers,
-            );
-        });
-    hovered_t_s
+    draw_plot_spec_with_title_label(
+        ui,
+        spec,
+        render,
+        cursor_t_s,
+        false,
+        ghost_data,
+        event_markers,
+    )
 }
 
 pub(super) fn page_header(ui: &mut egui::Ui, title: &str, _subtitle: &str) {
@@ -193,7 +223,7 @@ pub(super) fn draw_analysis_sections_page(
     title: &str,
     subtitle: &str,
     sections: Vec<PlotSection<'_>>,
-    max_points_per_trace: usize,
+    render: PlotRenderOptions<'_>,
     visibility: TraceVisibility,
     cursor_t_s: Option<f64>,
     ghost_data: Option<&PlotData>,
@@ -227,7 +257,7 @@ pub(super) fn draw_analysis_sections_page(
                                 if let Some(t_s) = draw_plot_grid(
                                     ui,
                                     section.plots,
-                                    max_points_per_trace,
+                                    render,
                                     hovered_t_s.or(cursor_t_s),
                                     ghost_data,
                                     event_markers,
@@ -240,7 +270,7 @@ pub(super) fn draw_analysis_sections_page(
                         if let Some(t_s) = draw_plot_grid(
                             ui,
                             section.plots,
-                            max_points_per_trace,
+                            render,
                             hovered_t_s.or(cursor_t_s),
                             ghost_data,
                             event_markers,
@@ -258,7 +288,7 @@ pub(super) fn draw_analysis_sections_page(
 fn draw_plot_spec_with_title_label(
     ui: &mut egui::Ui,
     spec: &PlotSpec<'_>,
-    max_points_per_trace: usize,
+    render: PlotRenderOptions<'_>,
     cursor_t_s: Option<f64>,
     show_title_label: bool,
     ghost_data: Option<&PlotData>,
@@ -273,7 +303,7 @@ fn draw_plot_spec_with_title_label(
         spec.show_legend,
         spec.y_axis,
         show_title_label,
-        max_points_per_trace,
+        render,
         cursor_t_s,
         event_markers,
     );
@@ -317,7 +347,7 @@ fn filter_visible_plots<'a>(
 fn draw_plot_grid(
     ui: &mut egui::Ui,
     plots: Vec<PlotSpec<'_>>,
-    max_points_per_trace: usize,
+    render: PlotRenderOptions<'_>,
     cursor_t_s: Option<f64>,
     ghost_data: Option<&PlotData>,
     event_markers: &[PlotEventMarker],
@@ -331,7 +361,7 @@ fn draw_plot_grid(
             if let Some(t_s) = draw_plot_spec_with_cursor_time(
                 &mut cols[column],
                 &spec,
-                max_points_per_trace,
+                render,
                 hovered_t_s.or(cursor_t_s),
                 ghost_data,
                 event_markers,
@@ -356,6 +386,82 @@ fn spec_ghost_traces<'a>(spec: &PlotSpec<'a>, ghost_data: Option<&'a PlotData>) 
         }
     }
     ghosts
+}
+
+fn compact_trace_parts(name: &str) -> (Option<&'static str>, &str) {
+    let name = name.rsplit_once(" [").map_or(name, |(label, _)| label);
+    for (prefix, source) in [
+        ("Synthetic truth ", "Synthetic truth"),
+        ("Synthetic raw IMU ", "IMU"),
+        ("Synthetic GNSS ", "GNSS"),
+        ("Reference ", "Reference"),
+        ("Raw IMU ", "IMU"),
+        ("EKF ", "Navigation"),
+        ("Align ", "Alignment"),
+        ("GNSS ", "GNSS"),
+        ("NAV ", "GNSS"),
+    ] {
+        if let Some(signal) = name.strip_prefix(prefix) {
+            return (Some(source), signal);
+        }
+    }
+    (None, name)
+}
+
+fn compact_signal_key(name: &str) -> Option<&'static str> {
+    let (_, signal) = compact_trace_parts(name);
+    Some(match signal {
+        "roll" | "mount roll" => "roll",
+        "pitch" | "mount pitch" => "pitch",
+        "yaw" | "mount yaw" => "yaw",
+        "posN" | "pN" => "position north",
+        "posE" | "pE" => "position east",
+        "posD" | "pD" => "position down",
+        "velN" | "vN" => "velocity north",
+        "velE" | "vE" => "velocity east",
+        "velD" | "vD" => "velocity down",
+        "horizontal speed" | "speed" => "speed",
+        _ => return None,
+    })
+}
+
+/// Workspace titles already identify a single signal and its units. Keep source
+/// names there, and retain component names when a panel contains multiple axes.
+fn workspace_trace_labels(traces: &[&Trace]) -> Vec<String> {
+    let signal = traces
+        .first()
+        .and_then(|trace| compact_signal_key(&trace.name));
+    let single_signal = signal.is_some()
+        && traces
+            .iter()
+            .all(|trace| compact_signal_key(&trace.name) == signal);
+    traces
+        .iter()
+        .map(|trace| {
+            let (source, signal) = compact_trace_parts(&trace.name);
+            let Some(source) = source else {
+                return display_filter_trace_name(signal);
+            };
+            if single_signal {
+                return source.to_owned();
+            }
+            let component = match signal {
+                "roll" | "mount roll" => "roll",
+                "pitch" | "mount pitch" => "pitch",
+                "yaw" | "mount yaw" => "yaw",
+                "posN" | "pN" | "velN" | "vN" => "north",
+                "posE" | "pE" | "velE" | "vE" => "east",
+                "posD" | "pD" | "velD" | "vD" => "down",
+                "gyro X" | "accel X" | "gyro correction X" | "accel correction X" => "X",
+                "gyro Y" | "accel Y" | "gyro correction Y" | "accel correction Y" => "Y",
+                "gyro Z" | "accel Z" | "gyro correction Z" | "accel correction Z" => "Z",
+                "NHC Y innovation" | "NHC Y NIS" => "Y",
+                "NHC Z innovation" | "NHC Z NIS" => "Z",
+                _ => signal,
+            };
+            format!("{source} {component}")
+        })
+        .collect()
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -457,11 +563,6 @@ fn time_in_range(t_s: f64, range: Option<(f64, f64)>) -> bool {
     t_s.is_finite() && t_s >= min_t && t_s <= max_t
 }
 
-fn auto_plot_color(index: usize) -> egui::Color32 {
-    let golden_ratio = (5.0_f32.sqrt() - 1.0) / 2.0;
-    egui::epaint::Hsva::new(index as f32 * golden_ratio, 0.85, 0.5, 1.0).into()
-}
-
 fn ghost_plot_color(color: egui::Color32) -> egui::Color32 {
     egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 82)
 }
@@ -515,7 +616,7 @@ fn draw_plot_with_cursor_time<'a, I>(
     show_legend: bool,
     y_axis: PlotYAxis,
     show_title_label: bool,
-    max_points_per_trace: usize,
+    render: PlotRenderOptions<'_>,
     cursor_t_s: Option<f64>,
     event_markers: &[PlotEventMarker],
 ) -> Option<f64>
@@ -707,13 +808,14 @@ where
     fn draw_trace_ghost_line(
         plot_ui: &mut egui_plot::PlotUi<'_>,
         trace: &Trace,
+        label: &str,
         color: egui::Color32,
         y_axis: PlotYAxis,
-        xmin: f64,
-        xmax: f64,
-        max_points_per_trace: usize,
+        visible: [f64; 2],
+        render: PlotRenderOptions<'_>,
     ) {
-        let points = visible_decimated(&trace.points, xmin, xmax, max_points_per_trace);
+        let [xmin, xmax] = visible;
+        let points = visible_decimated(&trace.points, xmin, xmax, render.max_points_per_trace);
         let points = transform_points_for_axis(points, y_axis);
         for segment in finite_line_segments(points) {
             let points: PlotPoints<'_> = segment.into();
@@ -721,8 +823,10 @@ where
             plot_ui.line(
                 Line::new(display_name.clone(), points)
                     .id(display_name)
+                    .name(label)
                     .color(ghost_plot_color(color))
                     .width(1.2_f32)
+                    .style(LineStyle::Dashed { length: 8.0 })
                     .allow_hover(false),
             );
         }
@@ -730,7 +834,10 @@ where
 
     #[cfg(target_arch = "wasm32")]
     {
-        let plot_height = responsive_plot_height(ui.available_width());
+        let plot_height = render
+            .plot_height
+            .unwrap_or_else(|| responsive_plot_height(ui.available_width()))
+            .max(120.0);
         let desired_size = egui::vec2(
             ui.available_width(),
             plot_height + TIME_SERIES_PLOT_FRAME_PADDING,
@@ -749,7 +856,7 @@ where
                     show_legend,
                     y_axis,
                     show_title_label,
-                    max_points_per_trace,
+                    render,
                     plot_height,
                     cursor_t_s,
                     event_markers,
@@ -770,8 +877,11 @@ where
                     show_legend,
                     y_axis,
                     show_title_label,
-                    max_points_per_trace,
-                    TIME_SERIES_PLOT_HEIGHT,
+                    render,
+                    render
+                        .plot_height
+                        .unwrap_or(TIME_SERIES_PLOT_HEIGHT)
+                        .max(120.0),
                     cursor_t_s,
                     event_markers,
                 )
@@ -788,7 +898,7 @@ where
         show_legend: bool,
         y_axis: PlotYAxis,
         show_title_label: bool,
-        max_points_per_trace: usize,
+        render: PlotRenderOptions<'_>,
         plot_height: f32,
         cursor_t_s: Option<f64>,
         event_markers: &[PlotEventMarker],
@@ -798,10 +908,23 @@ where
     {
         let traces: Vec<&Trace> = traces.into_iter().collect();
         let ghost_traces: Vec<&Trace> = ghost_traces.into_iter().collect();
-        egui::Frame::group(ui.style())
-            .fill(ui.visuals().window_fill)
-            .inner_margin(egui::Margin::same(8))
-            .corner_radius(egui::CornerRadius::same(8))
+        let labels = if show_title_label {
+            traces
+                .iter()
+                .map(|trace| display_filter_trace_name(&trace.name))
+                .collect()
+        } else {
+            workspace_trace_labels(&traces)
+        };
+        let frame = if show_title_label {
+            egui::Frame::group(ui.style())
+                .fill(ui.visuals().window_fill)
+                .inner_margin(egui::Margin::same(8))
+                .corner_radius(egui::CornerRadius::same(8))
+        } else {
+            egui::Frame::NONE
+        };
+        frame
             .show(ui, |ui| {
                 if show_title_label {
                     ui.label(egui::RichText::new(title).strong());
@@ -829,7 +952,17 @@ where
                     .link_axis("shared_x", egui::Vec2b::new(true, false))
                     .show_x(false)
                     .show_y(false)
-                    .x_axis_formatter(|mark, _range| format!("{:.1}", mark.value))
+                    .custom_x_axes(vec![
+                        AxisHints::new_x()
+                            .label("Time · s")
+                            .label_spacing(PLOT_X_LABEL_SPACING)
+                            .formatter(|mark, _| format_linear_axis_tick(mark)),
+                    ])
+                    .custom_y_axes(vec![
+                        AxisHints::new_y()
+                            .label_spacing(PLOT_Y_LABEL_SPACING)
+                            .formatter(|mark, _| format_linear_axis_tick(mark)),
+                    ])
                     .allow_drag(true)
                     .allow_zoom(true)
                     .allow_scroll(true)
@@ -847,16 +980,42 @@ where
                     plot = plot.include_y(range.0).include_y(range.1);
                 }
                 if show_legend {
-                    plot = plot.legend(
-                        Legend::default().color_conflict_handling(ColorConflictHandling::PickLast),
-                    );
+                    let mut legend = Legend::default()
+                        .grouping(LegendGrouping::ById)
+                        .color_conflict_handling(ColorConflictHandling::PickLast);
+                    if !show_title_label {
+                        legend = legend.text_style(egui::TextStyle::Small);
+                    }
+                    plot = plot.legend(legend);
                 }
                 let visuals = ui.visuals().clone();
                 let shared_cursor_color = shared_cursor_color(&visuals);
                 plot.show(ui, |plot_ui| {
                     let bounds = plot_ui.plot_bounds();
-                    let xmin = bounds.min()[0];
-                    let xmax = bounds.max()[0];
+                    let selection_id = plot_ui.response().id.with("selected-time-range");
+                    let old_revision = plot_ui
+                        .ctx()
+                        .data(|data| data.get_temp::<u64>(selection_id));
+                    let changed = old_revision != Some(render.time_range_revision);
+                    let requested_range = if changed {
+                        plot_ui.ctx().data_mut(|data| {
+                            data.insert_temp(selection_id, render.time_range_revision)
+                        });
+                        render.time_range.or_else(|| {
+                            (old_revision.is_some() || render.time_range_revision > 0)
+                                .then_some(data_time_range)
+                                .flatten()
+                                .map(|(a, b)| [a, b])
+                        })
+                    } else {
+                        None
+                    };
+                    let range = requested_range
+                        .filter(|r| r[0].is_finite() && r[1].is_finite() && r[0] < r[1]);
+                    if let Some([start, end]) = range {
+                        plot_ui.set_plot_bounds_x(start..=end);
+                    }
+                    let [xmin, xmax] = range.unwrap_or([bounds.min()[0], bounds.max()[0]]);
                     let pointer_pos = plot_ui
                         .response()
                         .hovered()
@@ -865,24 +1024,45 @@ where
                     let max_hover_dist_sq =
                         plot_ui.ctx().style().interaction.interact_radius.powi(2);
                     let mut nearest_hover: Option<(String, PlotPoint, f32)> = None;
-                    for (idx, t) in traces.iter().enumerate() {
+                    // Paint every translucent fill before the state/reference
+                    // curves so overlapping bands cannot wash out another line.
+                    if matches!(y_axis, PlotYAxis::Linear)
+                        && let Some(data) = render.uncertainty_data
+                    {
+                        for (t, label) in traces.iter().zip(&labels) {
+                            if let Some(band) = UncertaintyBand::for_trace(
+                                plot_ui.ctx(),
+                                t,
+                                data,
+                                [xmin, xmax],
+                                render.max_points_per_trace,
+                                render.data_revision,
+                                label.clone(),
+                                uncertainty_fill(trace_color(&t.name, &visuals), &visuals),
+                            ) {
+                                plot_ui.add(band);
+                            }
+                        }
+                    }
+                    for (t, label) in traces.iter().zip(&labels) {
                         if t.points.is_empty() {
                             continue;
                         }
-                        let line_color = auto_plot_color(idx);
+                        let line_color = trace_color(&t.name, &visuals);
                         if let Some(ghost) = ghost_traces.iter().find(|ghost| ghost.name == t.name)
                         {
                             draw_trace_ghost_line(
                                 plot_ui,
                                 ghost,
+                                label,
                                 line_color,
                                 y_axis,
-                                xmin,
-                                xmax,
-                                max_points_per_trace,
+                                [xmin, xmax],
+                                render,
                             );
                         }
-                        let ekf = visible_decimated(&t.points, xmin, xmax, max_points_per_trace);
+                        let ekf =
+                            visible_decimated(&t.points, xmin, xmax, render.max_points_per_trace);
                         let ekf = transform_points_for_axis(ekf, y_axis);
                         if ekf.is_empty() {
                             continue;
@@ -906,16 +1086,21 @@ where
                             let points: PlotPoints<'_> = ekf.into();
                             plot_ui.points(
                                 Points::new(display_filter_trace_name(&t.name), points)
+                                    .name(label)
                                     .radius(4.0_f32)
                                     .color(line_color),
                             );
                         } else {
                             for segment in finite_line_segments(ekf) {
                                 let points: PlotPoints<'_> = segment.into();
-                                plot_ui.line(
+                                let mut line =
                                     Line::new(display_filter_trace_name(&t.name), points)
-                                        .color(line_color),
-                                );
+                                        .name(label)
+                                        .color(line_color);
+                                if is_reference_trace_name(&t.name) {
+                                    line = line.style(LineStyle::Dashed { length: 8.0 });
+                                }
+                                plot_ui.line(line);
                             }
                         }
                     }
@@ -944,7 +1129,9 @@ where
                         .then(|| plot_ui.pointer_coordinate().map(|p| p.x))
                         .flatten()
                         .filter(|t| time_in_range(*t, data_time_range));
-                    if let Some(cursor_t_s) = hover_t_s
+                    if let Some(cursor_t_s) = render
+                        .pinned_cursor_t_s
+                        .or(hover_t_s)
                         .or(cursor_t_s)
                         .filter(|t| time_in_range(*t, data_time_range))
                     {
@@ -961,5 +1148,94 @@ where
                 .inner
             })
             .inner
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        PLOT_GRID_MIN_SPACING_PX, PLOT_X_LABEL_SPACING, PLOT_Y_LABEL_SPACING,
+        format_linear_axis_tick, subdued_plot_grid_marks, workspace_trace_labels,
+    };
+    use crate::visualizer::model::Trace;
+    use egui_plot::{GridInput, GridMark};
+
+    fn labels(names: &[&str]) -> Vec<String> {
+        let traces: Vec<Trace> = names
+            .iter()
+            .map(|name| Trace {
+                name: (*name).to_owned(),
+                points: vec![[0.0, 1.0]],
+            })
+            .collect();
+        workspace_trace_labels(&traces.iter().collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn workspace_legends_name_sources_for_one_signal_and_components_for_multiple_axes() {
+        assert_eq!(
+            labels(&[
+                "EKF mount pitch [deg]",
+                "Align pitch [deg]",
+                "Synthetic truth mount pitch [deg]",
+            ]),
+            ["Navigation", "Alignment", "Synthetic truth"]
+        );
+        assert_eq!(
+            labels(&["EKF velN [m/s]", "GNSS velN [m/s]", "Reference velN [m/s]"]),
+            ["Navigation", "GNSS", "Reference"]
+        );
+        assert_eq!(
+            labels(&["EKF roll [deg]", "EKF pitch [deg]", "EKF yaw [deg]"]),
+            ["Navigation roll", "Navigation pitch", "Navigation yaw"]
+        );
+        assert_eq!(
+            labels(&[
+                "EKF gyro correction X [deg/s]",
+                "EKF gyro correction Y [deg/s]"
+            ]),
+            ["Navigation X", "Navigation Y"]
+        );
+    }
+
+    #[test]
+    fn compact_axes_keep_useful_ticks_and_fractional_zoom_precision() {
+        let visible = |bounds: (f64, f64), pixels: f64, minimum_spacing: f32| {
+            let units_per_pixel = (bounds.1 - bounds.0) / pixels;
+            subdued_plot_grid_marks(GridInput {
+                bounds,
+                base_step_size: units_per_pixel * f64::from(PLOT_GRID_MIN_SPACING_PX),
+            })
+            .into_iter()
+            .filter(|mark| mark.step_size / units_per_pixel > f64::from(minimum_spacing))
+            .map(|mark| mark.value)
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            visible((0.0, 360.0), 170.0, PLOT_Y_LABEL_SPACING.min),
+            [0.0, 100.0, 200.0, 300.0]
+        );
+        assert_eq!(
+            visible((-16.0, 8.0), 170.0, PLOT_Y_LABEL_SPACING.min),
+            [-15.0, -10.0, -5.0, 0.0, 5.0]
+        );
+        assert_eq!(
+            visible((45.0, 105.0), 670.0, PLOT_X_LABEL_SPACING.min),
+            [50.0, 60.0, 70.0, 80.0, 90.0, 100.0]
+        );
+        assert_eq!(
+            format_linear_axis_tick(GridMark {
+                value: 0.5,
+                step_size: 0.5,
+            }),
+            "0.5"
+        );
+        assert_eq!(
+            format_linear_axis_tick(GridMark {
+                value: 0.025,
+                step_size: 0.005,
+            }),
+            "0.025"
+        );
     }
 }

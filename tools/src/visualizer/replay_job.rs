@@ -6,7 +6,7 @@ use std::sync::mpsc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::thread;
 
-use super::model::{PlotData, Trace, VisualizerMountMode};
+use super::model::{PlotData, Trace, VisualizerMountMode, trace_time_gap_limit};
 use super::pipeline::generic::{
     GenericReplayInput, GenericReplayProgress, build_generic_replay_plot_data,
     build_generic_replay_plot_data_with_progress, parse_generic_replay_csvs_with_optional_motion,
@@ -347,27 +347,27 @@ pub fn decimate_for_transport(data: &mut PlotData, max_points_per_trace: usize) 
     decimate_group(&mut data.other, max_points_per_trace);
     let detail_max_points = max_points_per_trace.max(WEB_TRANSPORT_DETAIL_POINTS_PER_TRACE);
 
-    decimate_group(&mut data.ekf_cmp_pos, detail_max_points);
-    decimate_group(&mut data.ekf_cmp_vel, detail_max_points);
-    decimate_group(&mut data.ekf_cmp_att, detail_max_points);
+    decimate_band_group(&mut data.ekf_cmp_pos, detail_max_points);
+    decimate_band_group(&mut data.ekf_cmp_vel, detail_max_points);
+    decimate_band_group(&mut data.ekf_cmp_att, detail_max_points);
     decimate_group(&mut data.ekf_meas_gyro, max_points_per_trace);
     decimate_group(&mut data.ekf_meas_accel, max_points_per_trace);
-    decimate_group(&mut data.ekf_correction_gyro, max_points_per_trace);
-    decimate_group(&mut data.ekf_correction_accel, max_points_per_trace);
-    decimate_group(&mut data.ekf_cov_correction, max_points_per_trace);
-    decimate_group(&mut data.ekf_cov_navigation, max_points_per_trace);
-    decimate_group(&mut data.ekf_mount_sigma, max_points_per_trace);
+    decimate_band_group(&mut data.ekf_correction_gyro, max_points_per_trace);
+    decimate_band_group(&mut data.ekf_correction_accel, max_points_per_trace);
+    decimate_band_group(&mut data.ekf_cov_correction, max_points_per_trace);
+    decimate_band_group(&mut data.ekf_cov_navigation, max_points_per_trace);
+    decimate_band_group(&mut data.ekf_mount_sigma, max_points_per_trace);
     decimate_group(&mut data.ekf_mount_dx, max_points_per_trace);
     decimate_group(&mut data.ekf_nhc_mount_dx, max_points_per_trace);
     decimate_group(&mut data.ekf_nhc_innovation, max_points_per_trace);
     decimate_group(&mut data.ekf_nhc_nis, max_points_per_trace);
     decimate_group(&mut data.ekf_nhc_h_mount_norm, max_points_per_trace);
-    decimate_group(&mut data.ekf_misalignment, detail_max_points);
+    decimate_band_group(&mut data.ekf_misalignment, detail_max_points);
     decimate_group(&mut data.ekf_bump_pitch_speed, max_points_per_trace);
     decimate_group(&mut data.ekf_bump_diag, max_points_per_trace);
     decimate_group(&mut data.ekf_road_roughness, max_points_per_trace);
     decimate_group(&mut data.ekf_road_event_motion, max_points_per_trace);
-    decimate_group(&mut data.align_cmp_att, max_points_per_trace);
+    decimate_band_group(&mut data.align_cmp_att, max_points_per_trace);
     decimate_group(&mut data.align_res_vel, max_points_per_trace);
     decimate_group(&mut data.align_axis_err, max_points_per_trace);
     decimate_group(&mut data.align_motion, max_points_per_trace);
@@ -375,8 +375,49 @@ pub fn decimate_for_transport(data: &mut PlotData, max_points_per_trace: usize) 
     decimate_group(&mut data.align_roll_contrib, max_points_per_trace);
     decimate_group(&mut data.align_pitch_contrib, max_points_per_trace);
     decimate_group(&mut data.align_yaw_contrib, max_points_per_trace);
-    decimate_group(&mut data.align_cov, max_points_per_trace);
+    decimate_band_group(&mut data.align_cov, max_points_per_trace);
     decimate_update_inspector(&mut data.update_inspector, max_points_per_trace.min(2000));
+}
+
+fn decimate_band_group(group: &mut [Trace], max_points: usize) {
+    for trace in group {
+        if trace.points.len() > max_points {
+            preserve_trace_time_gaps(trace);
+        }
+        decimate_trace(trace, max_points);
+    }
+}
+
+/// Mark original sampling gaps before a sparser transport cadence can hide them.
+/// Existing nonfinite boundaries are already preserved by `decimate_trace`.
+fn preserve_trace_time_gaps(trace: &mut Trace) {
+    let limit = trace_time_gap_limit(&trace.points);
+    if limit <= 0.0 {
+        return;
+    }
+    let boundaries: Vec<(usize, f64)> = trace
+        .points
+        .windows(2)
+        .enumerate()
+        .filter_map(|(index, pair)| {
+            let dt = pair[1][0] - pair[0][0];
+            (pair.iter().all(|p| p[0].is_finite() && p[1].is_finite()) && (dt <= 0.0 || dt > limit))
+                .then_some((index + 1, 0.5 * pair[0][0] + 0.5 * pair[1][0]))
+        })
+        .collect();
+    if boundaries.is_empty() {
+        return;
+    }
+    let points = std::mem::take(&mut trace.points);
+    trace.points = Vec::with_capacity(points.len() + boundaries.len());
+    let mut boundary = boundaries.into_iter().peekable();
+    for (index, point) in points.into_iter().enumerate() {
+        if boundary.peek().is_some_and(|(at, _)| *at == index) {
+            let (_, t_s) = boundary.next().unwrap();
+            trace.points.push([t_s, f64::NAN]);
+        }
+        trace.points.push(point);
+    }
 }
 
 fn decimate_group(group: &mut [Trace], max_points: usize) {
@@ -458,7 +499,11 @@ fn decimate_trace(trace: &mut Trace, max_points: usize) {
         segment_start = segment_end;
     }
 
-    if let Some(last) = trace.points.last().copied() {
+    // If the budget stopped us before a later segment, appending its endpoint
+    // could overwrite the last gap marker and draw a false connection.
+    if segment_start >= trace.points.len()
+        && let Some(last) = trace.points.last().copied()
+    {
         if decimated.len() < max_points {
             push_unique_point(&mut decimated, last);
         } else if decimated.last().copied() != Some(last) {
@@ -593,6 +638,47 @@ impl TraceBucket {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn band_transport_marks_original_time_holes_before_reducing_cadence() {
+        let mut group = vec![Trace {
+            name: "EKF roll [deg]".to_owned(),
+            points: (0..1000)
+                .map(|i| [i as f64 * 0.01 + if i >= 500 { 0.5 } else { 0.0 }, 0.0])
+                .collect(),
+        }];
+        decimate_band_group(&mut group, 50);
+        let points = &group[0].points;
+        assert!(points.len() <= 50);
+        let gap = points
+            .iter()
+            .position(|point| !point[1].is_finite())
+            .unwrap();
+        assert_eq!(points[gap - 1][0], 4.99);
+        assert_eq!(points[gap + 1][0], 5.5);
+        assert!(points.windows(2).all(|pair| pair[0][0] < pair[1][0]));
+    }
+
+    #[test]
+    fn transport_budget_exhaustion_does_not_replace_a_gap_with_a_distant_endpoint() {
+        let mut trace = Trace {
+            name: "EKF roll [deg]".to_owned(),
+            points: (0..20)
+                .flat_map(|i| {
+                    let t = i as f64 * 10.0;
+                    [[t, 0.0], [t + 1.0, 0.0], [t + 5.0, f64::NAN]]
+                })
+                .take(59)
+                .collect(),
+        };
+        decimate_trace(&mut trace, 9);
+        assert!(trace.points.len() <= 9);
+        for pair in trace.points.windows(2) {
+            if pair.iter().all(|p| p[1].is_finite()) {
+                assert!(pair[1][0] - pair[0][0] <= 1.0);
+            }
+        }
+    }
 
     #[test]
     fn transport_decimation_preserves_local_extrema_and_boundaries() {

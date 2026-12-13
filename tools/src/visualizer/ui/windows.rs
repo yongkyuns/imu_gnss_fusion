@@ -20,9 +20,9 @@ impl App {
         let mut open = true;
         let mut apply_replay = false;
         let title = match panel {
-            TuningPanel::Ekf => "EKF Tuning",
-            TuningPanel::Align => "Align Tuning",
-            TuningPanel::RoadEvents => "Road Event Tuning",
+            TuningPanel::Ekf => "Navigation filter configuration",
+            TuningPanel::Align => "Coarse alignment configuration",
+            TuningPanel::RoadEvents => "Road event configuration",
         };
         egui::Window::new(title)
             .open(&mut open)
@@ -82,7 +82,13 @@ impl App {
                             }
                         }
                     }
-                    if self.replay.is_some() && ui.button("Apply replay").clicked() {
+                    if ui
+                        .add_enabled(
+                            self.can_run_selected_input(),
+                            egui::Button::new("Run with changes"),
+                        )
+                        .clicked()
+                    {
                         apply_replay = true;
                     }
                 });
@@ -90,8 +96,9 @@ impl App {
         if !open {
             self.tuning_panel = None;
         }
+        self.update_settings_changed();
         if apply_replay {
-            self.refresh_from_replay();
+            self.run_selected_input(ctx);
         }
     }
 
@@ -108,7 +115,12 @@ impl App {
             .vscroll(true)
             .show(ctx, |ui| {
                 let Some(t_s) = self.update_inspector_cursor_t_s else {
-                    ui.label(egui::RichText::new("Hover a plot to inspect recent updates.").weak());
+                    ui.label(
+                        egui::RichText::new(
+                            "Pin a time on the timeline or hover a plot to inspect recent updates.",
+                        )
+                        .weak(),
+                    );
                     return;
                 };
                 let Some((samples, columns, max_abs)) =
@@ -138,7 +150,7 @@ impl App {
         let mut open = true;
         let mut changed = false;
         let mut clear = false;
-        egui::Window::new("Mapbox Token")
+        egui::Window::new("Map provider")
             .open(&mut open)
             .resizable(false)
             .collapsible(false)
@@ -146,7 +158,7 @@ impl App {
             .show(ctx, |ui| {
                 ui.label("Optional Mapbox access token");
                 ui.label(
-                    egui::RichText::new("Leave blank to use the OpenStreetMap/CARTO fallback.")
+                    egui::RichText::new("OpenStreetMap is the default and requires no token.")
                         .weak(),
                 );
                 ui.add_space(6.0);

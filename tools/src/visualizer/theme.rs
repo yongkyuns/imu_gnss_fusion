@@ -15,7 +15,73 @@ pub enum UiTheme {
     Dark,
 }
 
+/// Shared visual roles for the workspace, drawers, and ordinary egui widgets.
+#[derive(Clone, Copy)]
+pub struct UiPalette {
+    pub canvas: Color32,
+    pub surface: Color32,
+    pub raised: Color32,
+    pub hover: Color32,
+    pub text: Color32,
+    pub muted_text: Color32,
+    pub outline: Color32,
+    pub accent: Color32,
+    pub on_accent: Color32,
+    pub selection: Color32,
+    pub on_selection: Color32,
+    pub warning: Color32,
+    pub error: Color32,
+    pub link: Color32,
+}
+
+impl UiPalette {
+    pub fn from_visuals(visuals: &Visuals) -> Self {
+        if visuals.dark_mode {
+            UiTheme::Dark.palette()
+        } else {
+            UiTheme::Light.palette()
+        }
+    }
+}
+
 impl UiTheme {
+    pub fn palette(self) -> UiPalette {
+        match self {
+            Self::Dark => UiPalette {
+                canvas: Color32::from_rgb(19, 23, 29),
+                surface: Color32::from_rgb(26, 31, 39),
+                raised: Color32::from_rgb(35, 42, 52),
+                hover: Color32::from_rgb(43, 51, 63),
+                text: Color32::from_rgb(234, 239, 246),
+                muted_text: Color32::from_rgb(166, 178, 194),
+                outline: Color32::from_rgb(62, 74, 90),
+                accent: Color32::from_rgb(239, 139, 94),
+                on_accent: Color32::from_rgb(38, 22, 15),
+                selection: Color32::from_rgb(66, 39, 29),
+                on_selection: Color32::from_rgb(246, 163, 126),
+                warning: Color32::from_rgb(237, 185, 85),
+                error: Color32::from_rgb(255, 139, 139),
+                link: Color32::from_rgb(133, 188, 255),
+            },
+            Self::Light => UiPalette {
+                canvas: Color32::from_rgb(244, 246, 249),
+                surface: Color32::from_rgb(255, 255, 255),
+                raised: Color32::from_rgb(235, 239, 244),
+                hover: Color32::from_rgb(224, 230, 238),
+                text: Color32::from_rgb(31, 40, 53),
+                muted_text: Color32::from_rgb(80, 93, 112),
+                outline: Color32::from_rgb(192, 202, 214),
+                accent: Color32::from_rgb(177, 69, 31),
+                on_accent: Color32::WHITE,
+                selection: Color32::from_rgb(255, 234, 224),
+                on_selection: Color32::from_rgb(150, 58, 29),
+                warning: Color32::from_rgb(131, 83, 0),
+                error: Color32::from_rgb(183, 48, 57),
+                link: Color32::from_rgb(30, 94, 173),
+            },
+        }
+    }
+
     pub fn from_value(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "light" | "positron" => Some(Self::Light),
@@ -54,129 +120,150 @@ pub fn apply(ctx: &egui::Context, density: UiDensity, theme: UiTheme) {
 
 fn build_style(density: UiDensity, theme: UiTheme) -> Style {
     let mut style = Style::default();
-    let scale = match density {
-        UiDensity::Comfortable => 1.0,
-        UiDensity::Compact => 0.82,
+    // Compact mode reduces chrome and spacing without shrinking body text below 14 px.
+    let (body, heading, small, gap, button_padding) = match density {
+        UiDensity::Comfortable => (15.0, 22.0, 13.0, 8.0, egui::vec2(12.0, 7.0)),
+        UiDensity::Compact => (14.0, 20.0, 12.5, 6.0, egui::vec2(10.0, 5.0)),
     };
 
     style.text_styles = [
         (
             TextStyle::Heading,
-            FontId::new(22.0 * scale, FontFamily::Proportional),
+            FontId::new(heading, FontFamily::Proportional),
         ),
         (
             TextStyle::Name("Heading2".into()),
-            FontId::new(20.0 * scale, FontFamily::Proportional),
+            FontId::new(heading - 3.0, FontFamily::Proportional),
         ),
-        (
-            TextStyle::Body,
-            FontId::new(15.5 * scale, FontFamily::Proportional),
-        ),
+        (TextStyle::Body, FontId::new(body, FontFamily::Proportional)),
         (
             TextStyle::Monospace,
-            FontId::new(14.0 * scale, FontFamily::Monospace),
+            FontId::new(body - 1.0, FontFamily::Monospace),
         ),
         (
             TextStyle::Button,
-            FontId::new(15.0 * scale, FontFamily::Proportional),
+            FontId::new(body, FontFamily::Proportional),
         ),
         (
             TextStyle::Small,
-            FontId::new(13.0 * scale, FontFamily::Proportional),
+            FontId::new(small, FontFamily::Proportional),
         ),
     ]
     .into();
 
-    style.spacing.item_spacing = egui::vec2(10.0 * scale, 10.0 * scale);
-    style.spacing.button_padding = egui::vec2(12.0 * scale, 8.0 * scale);
-    style.spacing.menu_margin = egui::Margin::same((10.0 * scale).round() as i8);
-    style.spacing.window_margin = egui::Margin::same((8.0 * scale).round() as i8);
-    style.spacing.indent = 18.0 * scale;
-    style.spacing.combo_width = 148.0 * scale;
-    style.spacing.slider_width = 180.0 * scale;
-    style.spacing.interact_size = egui::vec2(42.0 * scale, 28.0 * scale);
+    style.spacing.item_spacing = egui::vec2(gap, gap);
+    style.spacing.button_padding = button_padding;
+    style.spacing.menu_margin = egui::Margin::same(10);
+    style.spacing.window_margin = egui::Margin::same(12);
+    style.spacing.indent = 16.0;
+    style.spacing.combo_width = 180.0;
+    style.spacing.slider_width = 180.0;
+    style.spacing.interact_size = egui::vec2(36.0, body + 2.0 * button_padding.y);
     style.visuals = build_visuals(theme);
 
     style
 }
 
 fn build_visuals(theme: UiTheme) -> Visuals {
-    let accent = Color32::from_rgb(230, 122, 76);
-    let accent_soft = Color32::from_rgb(198, 97, 59);
-    let (mut visuals, panel, panel_alt, panel_strong, text, text_muted, border, code_bg) =
-        match theme {
-            UiTheme::Dark => (
-                Visuals::dark(),
-                Color32::from_rgb(17, 21, 28),
-                Color32::from_rgb(24, 29, 38),
-                Color32::from_rgb(31, 37, 48),
-                Color32::from_rgb(233, 238, 245),
-                Color32::from_rgb(153, 165, 180),
-                Color32::from_rgb(58, 69, 84),
-                Color32::from_rgb(20, 25, 33),
-            ),
-            UiTheme::Light => (
-                Visuals::light(),
-                Color32::from_rgb(247, 244, 240),
-                Color32::from_rgb(239, 234, 227),
-                Color32::from_rgb(229, 222, 213),
-                Color32::from_rgb(43, 49, 59),
-                Color32::from_rgb(111, 120, 132),
-                Color32::from_rgb(191, 178, 165),
-                Color32::from_rgb(243, 237, 230),
-            ),
-        };
-
-    visuals.override_text_color = Some(text);
-    visuals.panel_fill = panel;
-    visuals.window_fill = panel_alt;
-    visuals.faint_bg_color = panel_alt;
-    visuals.extreme_bg_color = panel_strong;
-    visuals.code_bg_color = code_bg;
-    visuals.warn_fg_color = Color32::from_rgb(255, 196, 107);
-    visuals.error_fg_color = Color32::from_rgb(255, 108, 108);
-    visuals.hyperlink_color = Color32::from_rgb(120, 188, 255);
-    visuals.selection.bg_fill = accent;
-    visuals.selection.stroke = Stroke::new(
-        1.0_f32,
-        match theme {
-            UiTheme::Dark => Color32::from_rgb(255, 221, 209),
-            UiTheme::Light => Color32::from_rgb(117, 61, 39),
-        },
-    );
-
-    visuals.window_corner_radius = CornerRadius::same(16);
-    visuals.menu_corner_radius = CornerRadius::same(12);
-    visuals.window_stroke = Stroke::new(1.0_f32, border);
-    visuals.widgets.noninteractive.bg_fill = panel_alt;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, border);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, text_muted);
-
-    visuals.widgets.inactive.bg_fill = panel_strong;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, border);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, text);
-
-    visuals.widgets.hovered.bg_fill = match theme {
-        UiTheme::Dark => Color32::from_rgb(42, 50, 64),
-        UiTheme::Light => Color32::from_rgb(235, 226, 216),
+    let palette = theme.palette();
+    let mut visuals = match theme {
+        UiTheme::Dark => Visuals::dark(),
+        UiTheme::Light => Visuals::light(),
     };
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, accent);
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, text);
-    visuals.widgets.hovered.expansion = 0.0;
+    // Leave text color contextual so selected, focused, and disabled widgets retain
+    // their own foregrounds instead of inheriting a single global override.
+    visuals.override_text_color = None;
+    visuals.weak_text_color = Some(palette.muted_text);
+    visuals.panel_fill = palette.canvas;
+    visuals.window_fill = palette.surface;
+    visuals.faint_bg_color = palette.raised;
+    visuals.extreme_bg_color = palette.canvas;
+    visuals.text_edit_bg_color = Some(palette.canvas);
+    visuals.code_bg_color = palette.raised;
+    visuals.warn_fg_color = palette.warning;
+    visuals.error_fg_color = palette.error;
+    visuals.hyperlink_color = palette.link;
+    visuals.selection.bg_fill = palette.selection;
+    visuals.selection.stroke = Stroke::new(1.0_f32, palette.on_selection);
+    visuals.window_corner_radius = CornerRadius::same(10);
+    visuals.menu_corner_radius = CornerRadius::same(8);
+    visuals.window_stroke = Stroke::new(1.0_f32, palette.outline);
 
-    visuals.widgets.active.bg_fill = accent;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, accent);
-    visuals.widgets.active.fg_stroke = Stroke::new(
-        1.0_f32,
-        match theme {
-            UiTheme::Dark => Color32::WHITE,
-            UiTheme::Light => text,
-        },
-    );
-
-    visuals.widgets.open.bg_fill = panel_strong;
-    visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, accent_soft);
-    visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, text);
+    for widget in [
+        &mut visuals.widgets.noninteractive,
+        &mut visuals.widgets.inactive,
+        &mut visuals.widgets.hovered,
+        &mut visuals.widgets.active,
+        &mut visuals.widgets.open,
+    ] {
+        widget.corner_radius = CornerRadius::same(5);
+        widget.expansion = 0.0;
+        widget.bg_stroke = Stroke::new(1.0_f32, palette.outline);
+        widget.fg_stroke = Stroke::new(1.0_f32, palette.text);
+    }
+    visuals.widgets.noninteractive.bg_fill = palette.surface;
+    visuals.widgets.noninteractive.weak_bg_fill = palette.surface;
+    visuals.widgets.inactive.bg_fill = palette.raised;
+    visuals.widgets.inactive.weak_bg_fill = palette.raised;
+    visuals.widgets.hovered.bg_fill = palette.hover;
+    visuals.widgets.hovered.weak_bg_fill = palette.hover;
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, palette.accent);
+    visuals.widgets.active.bg_fill = palette.selection;
+    visuals.widgets.active.weak_bg_fill = palette.selection;
+    visuals.widgets.active.bg_stroke = Stroke::new(1.5_f32, palette.accent);
+    // egui also uses this foreground for every heading and strong label.
+    // Selected controls retain their accent through visuals.selection.stroke.
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, palette.text);
+    visuals.widgets.open.bg_fill = palette.selection;
+    visuals.widgets.open.weak_bg_fill = palette.selection;
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, palette.accent);
+    visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, palette.on_selection);
 
     visuals
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn luminance(color: Color32) -> f64 {
+        let linear = |v: u8| {
+            let v = f64::from(v) / 255.0;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(color.r()) + 0.7152 * linear(color.g()) + 0.0722 * linear(color.b())
+    }
+
+    #[test]
+    fn workspace_text_and_action_pairs_have_readable_contrast_in_both_themes() {
+        for theme in [UiTheme::Light, UiTheme::Dark] {
+            let p = theme.palette();
+            assert_eq!(build_visuals(theme).strong_text_color(), p.text);
+            for (foreground, background) in [
+                (p.text, p.canvas),
+                (p.text, p.surface),
+                (p.text, p.raised),
+                (p.muted_text, p.canvas),
+                (p.muted_text, p.surface),
+                (p.muted_text, p.raised),
+                (p.on_accent, p.accent),
+                (p.on_selection, p.selection),
+                (p.warning, p.surface),
+                (p.error, p.surface),
+                (p.link, p.surface),
+            ] {
+                let a = luminance(foreground);
+                let b = luminance(background);
+                let contrast = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                assert!(
+                    contrast >= 4.5,
+                    "{theme:?}: {foreground:?} / {background:?}: {contrast:.2}"
+                );
+            }
+        }
+    }
 }

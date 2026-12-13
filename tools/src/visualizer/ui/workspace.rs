@@ -1,0 +1,354 @@
+//! Map-centered workspace. Layouts arrange the same plot and map renderers.
+
+use eframe::egui;
+
+use super::App;
+use super::plots::{PlotRenderOptions, draw_workspace_plot_spec, plot_spec};
+use super::workspace_state::{AnalysisPlot, WorkspaceLayout};
+use crate::visualizer::model::Page;
+
+impl App {
+    pub(super) fn plot_render_options(&self) -> PlotRenderOptions<'_> {
+        PlotRenderOptions {
+            max_points_per_trace: self.max_points_per_trace,
+            uncertainty_data: self.show_uncertainty.then_some(&self.data),
+            time_range: self.workspace.time_range,
+            time_range_revision: self.workspace.range_revision,
+            data_revision: self.workspace.data_revision,
+            pinned_cursor_t_s: self.workspace.pinned_t_s,
+            plot_height: None,
+        }
+    }
+
+    pub(super) fn active_cursor(&self) -> Option<f64> {
+        self.workspace.pinned_t_s.or(self.shared_cursor_t_s)
+    }
+
+    pub(super) fn remember_plot_hover(&mut self, ctx: &egui::Context, hovered: Option<f64>) {
+        if let Some(time) = hovered {
+            if ctx.input(|input| input.pointer.primary_clicked()) {
+                self.workspace.pinned_t_s = Some(time);
+            }
+            self.update_inspector_cursor_t_s = self.workspace.pinned_t_s.or(Some(time));
+        }
+        self.shared_cursor_t_s = self.workspace.pinned_t_s.or(hovered);
+    }
+
+    pub(super) fn draw_plot_picker(&mut self, ui: &mut egui::Ui) {
+        ui.menu_button(format!("Plots · {}", self.workspace.plots.len()), |ui| {
+            ui.set_min_width(260.0);
+            ui.add(egui::TextEdit::singleline(&mut self.workspace.plot_search).hint_text("Find a plot"));
+            let search = self.workspace.plot_search.to_lowercase();
+            egui::ScrollArea::vertical().max_height(390.0).show(ui, |ui| {
+                for plot in AnalysisPlot::ALL {
+                    if !plot.title().to_lowercase().contains(&search) { continue; }
+                    let mut selected = self.workspace.plots.contains(&plot);
+                    let available = !plot.traces(&self.data).is_empty();
+                    let response = ui.checkbox(&mut selected, plot.title());
+                    if !available { response.clone().on_hover_text("This recording has no samples for this plot. It can still be added and will explain the missing data."); }
+                    if response.changed() {
+                        self.workspace.set_plot_visible(plot, selected);
+                        self.page = Page::Overview;
+                        if selected && self.workspace.layout == WorkspaceLayout::MapOnly { self.workspace.layout = WorkspaceLayout::MapAndPlots; }
+                    }
+                }
+            });
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button("Default plots").clicked() {
+                    self.workspace.plots = vec![AnalysisPlot::Heading, AnalysisPlot::MountPitch];
+                    self.workspace.focused_plot = None;
+                    self.workspace.layout = WorkspaceLayout::MapAndPlots;
+                    self.page = Page::Overview;
+                }
+                if ui.button("Hide plots").clicked() { self.workspace.plots.clear(); self.workspace.focused_plot = None; }
+            });
+        });
+    }
+
+    pub(super) fn draw_layout_picker(&mut self, ui: &mut egui::Ui) {
+        ui.menu_button("Layout", |ui| {
+            for layout in WorkspaceLayout::ALL {
+                if ui
+                    .selectable_value(&mut self.workspace.layout, layout, layout.label())
+                    .changed()
+                {
+                    self.page = Page::Overview;
+                }
+            }
+            ui.separator();
+            ui.add(egui::Slider::new(&mut self.workspace.columns, 1..=3).text("Plot columns"));
+            ui.add(
+                egui::Slider::new(&mut self.workspace.plot_height, 150.0..=420.0)
+                    .text("Plot height")
+                    .suffix(" px"),
+            );
+            ui.add(
+                egui::Slider::new(&mut self.workspace.map_fraction, 0.35..=0.78)
+                    .text("Map share")
+                    .show_value(false),
+            );
+            ui.weak("Drag panel titles to reorder; Arrange offers keyboard-accessible moves.");
+        });
+    }
+
+    pub(super) fn draw_layer_picker(&mut self, ui: &mut egui::Ui) {
+        ui.menu_button("Layers", |ui| {
+            ui.strong("Estimates and reference");
+            ui.checkbox(&mut self.show_ekf, "Navigation filter");
+            ui.checkbox(&mut self.show_align, "Coarse alignment");
+            ui.checkbox(&mut self.show_reference, "Reference / synthetic truth");
+            ui.separator();
+            ui.strong("Map overlays");
+            ui.checkbox(&mut self.show_gnss_map, "Input GNSS");
+            ui.checkbox(&mut self.show_heading, "Heading arrows");
+            ui.checkbox(&mut self.show_events, "Road events");
+            ui.collapsing("Road event types", |ui| {
+                for (visible, label) in [
+                    (&mut self.event_visibility.show_speed_bump, "Speed bumps"),
+                    (&mut self.event_visibility.show_road_shock, "Road shocks"),
+                    (&mut self.event_visibility.show_rough_road, "Rough road"),
+                    (&mut self.event_visibility.show_uphill, "Uphill"),
+                    (&mut self.event_visibility.show_downhill, "Downhill"),
+                    (&mut self.event_visibility.show_reverse, "Reverse"),
+                    (
+                        &mut self.event_visibility.show_harsh_accel,
+                        "Harsh acceleration",
+                    ),
+                    (&mut self.event_visibility.show_harsh_brake, "Harsh braking"),
+                    (
+                        &mut self.event_visibility.show_harsh_cornering,
+                        "Harsh cornering",
+                    ),
+                ] {
+                    ui.checkbox(visible, label);
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("All").clicked() {
+                        self.event_visibility.set_all(true);
+                    }
+                    if ui.button("None").clicked() {
+                        self.event_visibility.set_all(false);
+                    }
+                });
+            });
+        });
+    }
+
+    pub(super) fn draw_workspace(&mut self, ui: &mut egui::Ui) {
+        let available = ui.available_size();
+        let height = available.y.max(240.0);
+        if self.workspace.layout == WorkspaceLayout::MapOnly || self.workspace.plots.is_empty() {
+            self.draw_workspace_map(ui, height);
+            return;
+        }
+        if self.workspace.layout == WorkspaceLayout::SideBySide && available.x >= 850.0 {
+            let gap = ui.spacing().item_spacing.x;
+            let map_width = ((available.x - gap) * self.workspace.map_fraction)
+                .clamp(330.0, available.x - gap - 360.0);
+            ui.horizontal_top(|ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(map_width, height),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        self.draw_workspace_map(ui, height);
+                    },
+                );
+                ui.allocate_ui_with_layout(
+                    egui::vec2((available.x - map_width - gap).max(280.0), height),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        self.draw_plot_dock(ui, height);
+                    },
+                );
+            });
+        } else {
+            let map_height =
+                (height * self.workspace.map_fraction).clamp(180.0, (height - 170.0).max(180.0));
+            self.draw_workspace_map(ui, map_height);
+            ui.add_space(6.0);
+            self.draw_plot_dock(ui, (height - map_height - 6.0).max(140.0));
+        }
+    }
+
+    fn draw_workspace_map(&mut self, ui: &mut egui::Ui, height: f32) {
+        let palette = self.ui_theme.palette();
+        egui::Frame::new()
+            .fill(palette.surface)
+            .stroke(egui::Stroke::new(1.0_f32, palette.outline))
+            .corner_radius(7)
+            .inner_margin(6)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.strong(if self.data_origin == super::state::DataOrigin::Synthetic {
+                        "Trajectory"
+                    } else {
+                        "Map"
+                    });
+                    if let Some([a, b]) = self.workspace.time_range {
+                        ui.weak(format!("Selected interval {a:.1}–{b:.1} s"));
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("Recenter").clicked() {
+                            self.map_memory.follow_my_position();
+                            self.workspace.recenter_requested = true;
+                        }
+                    });
+                });
+                let size = egui::vec2(ui.available_width(), (height - 45.0).max(120.0));
+                self.draw_map_body(ui, size, self.active_cursor());
+            });
+    }
+
+    fn draw_plot_dock(&mut self, ui: &mut egui::Ui, height: f32) {
+        let plots = self
+            .workspace
+            .focused_plot
+            .map(|plot| vec![plot])
+            .unwrap_or_else(|| self.workspace.plots.clone());
+        let cols = if self.workspace.focused_plot.is_some() {
+            1
+        } else {
+            self.workspace
+                .columns
+                .min(((ui.available_width() + 12.0) / 360.0).floor().max(1.0) as usize)
+                .min(plots.len())
+                .max(1)
+        };
+        let rows = plots.len().div_ceil(cols);
+        let row_height = self.workspace.plot_height + 58.0;
+        let mut hovered = None;
+        egui::ScrollArea::vertical()
+            .id_salt("workspace_plots")
+            .max_height(height)
+            .auto_shrink([false, false])
+            .show_rows(ui, row_height, rows, |ui, visible_rows| {
+                for row in visible_rows {
+                    ui.columns(cols, |columns| {
+                        for (column, ui) in columns.iter_mut().enumerate() {
+                            if let Some(plot) = plots.get(row * cols + column)
+                                && let Some(time) = self.draw_analysis_panel(ui, *plot)
+                            {
+                                hovered = Some(time);
+                            }
+                        }
+                    });
+                }
+            });
+        self.remember_plot_hover(ui.ctx(), hovered);
+    }
+
+    fn draw_analysis_panel(&mut self, ui: &mut egui::Ui, plot: AnalysisPlot) -> Option<f64> {
+        let palette = self.ui_theme.palette();
+        let frame = egui::Frame::new()
+            .fill(palette.surface)
+            .stroke(egui::Stroke::new(1.0_f32, palette.outline))
+            .corner_radius(7)
+            .inner_margin(8);
+        let (response, dropped) = ui.dnd_drop_zone::<AnalysisPlot, _>(frame, |ui| {
+            ui.horizontal(|ui| {
+                ui.dnd_drag_source(egui::Id::new(("analysis_panel",plot)), plot, |ui| { ui.strong(plot.title()); });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.menu_button("Arrange", |ui| {
+                        if ui.button("Move earlier").clicked() { self.workspace.move_plot(plot, -1); ui.close(); }
+                        if ui.button("Move later").clicked() { self.workspace.move_plot(plot, 1); ui.close(); }
+                        if ui.button(if self.workspace.focused_plot == Some(plot) { "Show all selected plots" } else { "Expand this plot" }).clicked() {
+                            self.workspace.focused_plot = if self.workspace.focused_plot == Some(plot) { None } else { Some(plot) }; ui.close();
+                        }
+                        if ui.button("Hide plot").clicked() { self.workspace.set_plot_visible(plot,false); ui.close(); }
+                    });
+                });
+            });
+            let traces = plot.traces(&self.data);
+            let visible: Vec<_> = traces.iter().copied().filter(|trace| self.trace_visibility().allows(trace)).collect();
+            if visible.is_empty() {
+                ui.allocate_ui(egui::vec2(ui.available_width(),self.workspace.plot_height), |ui| {
+                    ui.centered_and_justified(|ui| { ui.weak(if traces.is_empty() { "No samples for this signal in the recording. Choose another plot from Plots." } else { "All series are hidden. Enable a source in Layers." }); });
+                });
+                return None;
+            }
+            let spec = plot_spec(plot.title(), visible, true);
+            let events = self.timeseries_event_markers();
+            let mut options = self.plot_render_options();
+            options.plot_height = Some(self.workspace.plot_height);
+            draw_workspace_plot_spec(ui, &spec, options, self.active_cursor(), self.workspace.show_baseline.then_some(self.ghost_data.as_ref()).flatten(), &events)
+        });
+        if let Some(dragged) = dropped
+            && let (Some(a), Some(b)) = (
+                self.workspace.plots.iter().position(|p| *p == *dragged),
+                self.workspace.plots.iter().position(|p| *p == plot),
+            )
+        {
+            self.workspace.plots.swap(a, b);
+        }
+        response.inner
+    }
+
+    pub(super) fn draw_timeline(&mut self, ctx: &egui::Context) {
+        let Some([start, end]) = self.workspace.recording_range else {
+            return;
+        };
+        if end <= start {
+            return;
+        }
+        if !ctx.wants_keyboard_input() {
+            let delta = ctx.input(|input| {
+                if input.key_pressed(egui::Key::ArrowRight) {
+                    1.0
+                } else if input.key_pressed(egui::Key::ArrowLeft) {
+                    -1.0
+                } else {
+                    0.0
+                }
+            });
+            if delta != 0.0 {
+                let step = ((end - start) / 1000.0).max(0.01)
+                    * if ctx.input(|input| input.modifiers.shift) {
+                        10.0
+                    } else {
+                        1.0
+                    };
+                self.workspace.pinned_t_s =
+                    Some((self.active_cursor().unwrap_or(start) + delta * step).clamp(start, end));
+            }
+            if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+                self.workspace.pinned_t_s = None;
+                self.shared_cursor_t_s = None;
+            }
+        }
+        egui::TopBottomPanel::bottom("recording_timeline").frame(egui::Frame::new().fill(self.ui_theme.palette().surface).inner_margin(egui::Margin::symmetric(14,8))).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.strong("Timeline").on_hover_text(if self.has_itow {
+                    "GNSS time of week, in seconds"
+                } else {
+                    "Recording time, in seconds"
+                });
+                let mut time = self.active_cursor().unwrap_or(start).clamp(start,end);
+                ui.spacing_mut().slider_width = (ui.available_width()-330.0).max(100.0);
+                if ui.add(egui::Slider::new(&mut time, start..=end).show_value(false).text("")).changed() { self.workspace.pinned_t_s=Some(time); }
+                if ui.add(egui::DragValue::new(&mut time).range(start..=end).speed(0.1).fixed_decimals(2).suffix(" s")).changed() { self.workspace.pinned_t_s=Some(time); }
+                if ui.selectable_label(self.workspace.pinned_t_s.is_some(), "Pinned").on_hover_text("Pin a time with the slider or by clicking a plot; arrow keys step, Esc releases").clicked() {
+                    self.workspace.pinned_t_s = if self.workspace.pinned_t_s.is_some() { None } else { Some(time) };
+                    if self.workspace.pinned_t_s.is_none() { self.shared_cursor_t_s = None; }
+                }
+                ui.menu_button("Interval", |ui| {
+                    let mut range = self.workspace.time_range.unwrap_or([start,end]);
+                    let from_changed = ui.horizontal(|ui| { ui.label("From"); ui.add(egui::DragValue::new(&mut range[0]).range(start..=end).suffix(" s")).changed() }).inner;
+                    let to_changed = ui.horizontal(|ui| { ui.label("To"); ui.add(egui::DragValue::new(&mut range[1]).range(start..=end).suffix(" s")).changed() }).inner;
+                    if from_changed || to_changed { self.workspace.select_range(Some(range)); }
+                    if ui.button("Whole recording").clicked() { self.workspace.select_range(None); ui.close(); }
+                });
+            });
+            ui.horizontal_wrapped(|ui| {
+                if let Some([a,b]) = self.workspace.time_range { ui.weak(format!("Plot interval {a:.1}–{b:.1} s · {:.1} s",b-a)); }
+                else { ui.weak(format!("Whole recording {start:.1}–{end:.1} s")); }
+                ui.separator(); ui.weak("Click a trace to pin · Arrow keys step · Esc releases");
+                if self.workspace.focused_plot.is_some() && ui.small_button("Show all plots").clicked() { self.workspace.focused_plot=None; }
+            });
+        });
+        if let Some(time) = self.workspace.pinned_t_s {
+            self.shared_cursor_t_s = Some(time);
+            self.update_inspector_cursor_t_s = Some(time);
+        }
+    }
+}

@@ -2,7 +2,38 @@
 
 use crate::visualizer::model::{RoadEventKind, Trace};
 
-pub(super) const EKF_FILTER_LABEL: &str = "EKF";
+pub(super) const EKF_FILTER_LABEL: &str = "Navigation filter";
+
+/// Loaded CSV text with a content identity computed once, outside UI redraws.
+#[cfg(any(target_arch = "wasm32", test))]
+#[derive(Clone)]
+pub(super) struct NamedText {
+    pub(super) name: String,
+    pub(super) text: String,
+    content_hash: u64,
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+impl NamedText {
+    pub(super) fn new(name: String, text: String) -> Self {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        text.hash(&mut hasher);
+        Self {
+            name,
+            text,
+            content_hash: hasher.finish(),
+        }
+    }
+
+    pub(super) fn snapshot(&self) -> serde_json::Value {
+        serde_json::json!({
+            "name": self.name,
+            "bytes": self.text.len(),
+            "contentHash": format!("{:016x}", self.content_hash),
+        })
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum DataOrigin {
@@ -110,6 +141,11 @@ pub(super) fn is_reference_trace_name(name: &str) -> bool {
         || name.contains("truth path")
 }
 
+/// Input GNSS is independent of navigation paths labelled with an outage.
+pub(super) fn is_input_gnss_trace_name(name: &str) -> bool {
+    name.starts_with("GNSS") || name.starts_with("NAV ")
+}
+
 fn is_align_trace_name(name: &str) -> bool {
     name.starts_with("Align") || name.contains(" Align")
 }
@@ -134,6 +170,28 @@ pub(super) fn display_filter_trace_name(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn input_snapshot_detects_same_size_csv_replacement() {
+        let original = NamedText::new("imu.csv".into(), "time,gx\n0,1\n".into());
+        let replacement = NamedText::new("imu.csv".into(), "time,gx\n0,2\n".into());
+        let applied = original.snapshot();
+        let staged = replacement.snapshot();
+        assert_eq!(applied["name"], staged["name"]);
+        assert_eq!(applied["bytes"], staged["bytes"]);
+        assert_ne!(applied, staged);
+        assert_eq!(applied, original.clone().snapshot());
+    }
+
+    #[test]
+    fn input_gnss_visibility_preserves_navigation_outage_and_reference() {
+        assert!(is_input_gnss_trace_name("GNSS-only path (lon,lat)"));
+        assert!(!is_input_gnss_trace_name(
+            "EKF path during GNSS outage (lon,lat)"
+        ));
+        assert!(!is_input_gnss_trace_name("Reference fused path (lon,lat)"));
+        assert!(!is_input_gnss_trace_name("Synthetic truth path"));
+    }
 
     fn trace(name: &str) -> Trace {
         Trace {
