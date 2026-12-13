@@ -97,6 +97,126 @@ medium, or long sleep; long or unsafe gaps wait for GNSS reseed while retaining
 calibration priors. See [](runtime-state-and-persistence.md) for the public
 contract.
 
+## Target Navigation Filter Formulation
+
+The [current runtime EKF reference](algorithms/ekf.md) describes the existing
+implementation. The following target design specifies the replacement filter;
+it does not describe functionality already present in the runtime.
+
+{download}`Navigation filter formulation (complete LaTeX paper) <navigation-filter-formulation.tex>`
+
+The paper is the mathematical specification for the replacement. It defines the
+state, continuous error dynamics, discrete prediction, measurement equations,
+complete prediction and observation Jacobians, joint covariance, correction
+permissions, initialization, timing, and noise semantics in one notation.
+
+### State and conventions
+
+The navigation origin is the IMU. Position, velocity and sensor attitude are
+propagated in ECEF; car attitude is derived from sensor attitude and the
+sensor-to-car mounting rotation. The formulation uses the $i,e,n,s,c$ frames
+(inertial, ECEF, local NED, sensor, car), with the car axes forward-right-down.
+A rotation $\mathbf C_{ab}$ maps coordinates from frame $b$ to frame $a$.
+Additive errors are true minus estimated, and both attitude errors are left
+multiplicative in their destination frames. IMU bias-correction states are
+added to the fixed-calibrated sensor readings.
+
+| Error coordinates (one-based) | Quantity | Dimension |
+| --- | --- | ---: |
+| 1–3 | ECEF IMU position | 3 |
+| 4–6 | ECEF IMU velocity | 3 |
+| 7–9 | Sensor attitude error in ECEF | 3 |
+| 10–12 | Accelerometer correction | 3 |
+| 13–15 | Gyro correction | 3 |
+| 16–18 | Sensor-to-car mounting error in car axes | 3 |
+| 19 | GNSS/IMU time offset | 1 |
+| 20 | Antenna height above the IMU | 1 |
+| 21 | Rearward distance from IMU to rear axle | 1 |
+| | Total | **21** |
+
+The nominal state has 23 scalars because each of the two rotations uses a unit
+quaternion. IMU scale factors and persistent constraint-discrepancy states are
+not estimated in this design. The rigid mounting and both installed lengths are
+unknown constants with prior uncertainty and zero process noise. Bias
+corrections and time offset may have characterized stochastic drift.
+
+### Prediction and measurement models
+
+Prediction uses Heun RK2 with one physical interval-mean IMU measurement held
+through both stages. The same gravity, Earth rotation, compensated inputs and
+quaternion normalization enter the nominal propagation and its derivatives.
+
+GNSS position and velocity refer to the antenna, not the IMU. The antenna
+lever has estimated upward component $h_A$; the rear-axle lever has estimated
+rearward component $\ell_R$. Remaining installation components are known
+fixed geometry; in particular, the IMU-to-axle vertical offset is not
+implicitly zero. The nominal lever vectors in car coordinates are
+
+$
+\mathbf r_A^c=\mathbf r_{A0}^c-\hat h_A\mathbf e_3,\qquad
+\mathbf r_R^c=\mathbf r_{R0}^c-\hat\ell_R\mathbf e_1.
+$
+
+The predicted antenna position includes the rotated antenna lever, and its
+velocity includes the rotational lever velocity. Velocity NHC constrains the
+lateral and vertical velocity of the rear-axle point, including its rotational
+lever velocity. GNSS observations use the physical acquisition epoch
+$t_m=t_g-\hat\tau$, distinct from packet arrival time.
+
+The gyro-turn constraint observes the transverse components of the
+Earth-relative car angular rate. It does not assume zero vehicle roll.
+A turn observation may correct only the two mounting-tilt tangent
+coordinates, not mounting twist, sensor attitude, biases, position, velocity,
+timing or either lever length. After the initial gravity-based prior,
+only qualified gyro-turn observations may refine mounting tilt during
+coarse alignment. Navigation retains the same state and covariance and may
+use ordinary observations for mounting tilt as well.
+
+The turn model is valid only under its stated transverse body-rate
+assumptions. Banked turns, sideslip and suspension motion may violate the
+constraint models. Straight driving does not identify the rear-axle distance
+through NHC, and planar yaw turns alone do not identify a vertical antenna
+lever. The corresponding uncertainty must be retained.
+
+### Estimation and noise
+
+Prediction and the observations that reuse its IMU sample are jointly
+linearized. Shared gyro noise in prediction, antenna velocity, rear-axle NHC
+and gyro-turn is represented by common covariance factors, not by independent
+copies of the same sensor noise. Restricted measurement gains use the allowed
+residual subset for each state group, and the covariance is calculated from
+the actual restricted gain before the rotation-error reset. Nuisance
+uncertainty and cross-covariances are preserved.
+
+Noise parameters are physical intensities or per-fix covariances. For a
+white constraint intensity, the covariance of an integral scales with its
+duration and that of an interval average inversely with duration. GNSS
+covariance is the covariance of a receiver solution, not divided by the
+inter-fix period. These relations assume the stated noise model: processing
+the same sample again cannot add independent information, and rate scaling
+does not make persistent constraint violations white. Numeric tuning and
+observability qualification require representative measurements.
+
+### Target module ownership
+
+The replacement should follow the mathematical separation, without moving
+navigation logic into host adapters or duplicating it across the facade and
+the filter:
+
+| Responsibility | Target boundary |
+| --- | --- |
+| Configuration | One validated hierarchical configuration, supplied at construction; no hidden per-measurement tuning defaults or covariance scaling. |
+| State | State/error ordering, frame conventions, corrections and rotation reset. |
+| Prediction | ECEF mechanization, RK2, transition and input-noise Jacobians, process covariance. |
+| Measurement | Separate GNSS position, GNSS velocity, rear-axle velocity NHC and gyro-turn models, each owning its prediction, Jacobians and observation noise. |
+| Estimation | Common joint covariance, statistical editing, constrained gains and correction covariance. |
+| Alignment and timing | Initialization prior, coarse correction permissions and physical observation epochs; reuse the same filter equations. |
+| Facade | Lifecycle and typed input/output dispatch, not an alternative estimator. |
+
+The detailed equations remain in the formulation paper rather than being
+duplicated across architecture and runtime reference pages. The current
+runtime sections below remain descriptive until the replacement is implemented.
+
 ## Frames
 
 - `b`: raw IMU body/sensor frame.
