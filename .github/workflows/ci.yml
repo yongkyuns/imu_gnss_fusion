@@ -66,9 +66,6 @@ jobs:
           cargo test -p sensor_fusion --test navigation_theory --locked
           cargo test -p fusion_tools --release --test navigation_recorded --locked -- --ignored --nocapture
 
-      - name: Test workspace
-        run: cargo test --workspace --locked
-
       - name: Render evaluation workspace
         if: runner.os == 'Linux'
         env:
@@ -83,6 +80,9 @@ jobs:
           path: target/visual-qa/workspace-*.png
           if-no-files-found: error
           retention-days: 14
+
+      - name: Test workspace
+        run: cargo test --workspace --locked
 
       - name: Document workspace
         run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked

@@ -338,7 +338,8 @@ impl App {
                 self.shared_cursor_t_s = None;
             }
         }
-        egui::TopBottomPanel::bottom("recording_timeline").frame(egui::Frame::new().fill(self.ui_theme.palette().surface).inner_margin(egui::Margin::symmetric(14,8))).show(ctx, |ui| {
+        let available_rect = ctx.available_rect();
+        let timeline = egui::TopBottomPanel::bottom("recording_timeline").frame(egui::Frame::new().fill(self.ui_theme.palette().surface).inner_margin(egui::Margin::symmetric(14,8))).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.strong("Timeline").on_hover_text(if self.has_itow {
                     "GNSS time of week, in seconds"
@@ -368,6 +369,16 @@ impl App {
                 if self.workspace.focused_plot.is_some() && ui.small_button("Show all plots").clicked() { self.workspace.focused_plot=None; }
             });
         });
+        // A bottom panel starts at its cached height (one row on its first pass).
+        // If our wrapped rows change that height, egui initially grows it downward.
+        // Reuse its measured height in the next pass before fitting the map above it.
+        let timeline_rect = timeline.response.rect;
+        if timeline_rect.height() <= available_rect.height()
+            && (timeline_rect.bottom() - available_rect.bottom()).abs()
+                > ctx.pixels_per_point().recip()
+        {
+            ctx.request_discard("timeline height changed");
+        }
         if let Some(time) = self.workspace.pinned_t_s {
             self.shared_cursor_t_s = Some(time);
             self.update_inspector_cursor_t_s = Some(time);

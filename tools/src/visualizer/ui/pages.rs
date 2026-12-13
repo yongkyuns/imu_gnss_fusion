@@ -762,7 +762,8 @@ impl App {
         if !self.show_navigation {
             map_traces.retain(|t| !t.name.contains("Navigation"));
         }
-        if std::mem::take(&mut self.workspace.recenter_requested)
+        if !ui.ctx().will_discard()
+            && std::mem::take(&mut self.workspace.recenter_requested)
             && let Some((center, zoom)) = super::maps::fitted_route_view(&map_traces, size)
         {
             self.map_center = center;
@@ -914,7 +915,7 @@ impl App {
             .allow_scroll(true)
             .allow_boxed_zoom(true)
             .allow_axis_zoom_drag(true);
-        if std::mem::take(&mut self.workspace.recenter_requested) {
+        if !ui.ctx().will_discard() && std::mem::take(&mut self.workspace.recenter_requested) {
             plot = plot.reset();
         }
         plot.show(ui, |plot_ui| {

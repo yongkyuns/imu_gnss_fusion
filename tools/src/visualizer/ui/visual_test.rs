@@ -694,6 +694,58 @@ fn first_geographic_frame_uses_the_requested_scaled_viewport_for_route_fit() -> 
     assert_eq!(context.input(egui::InputState::content_rect), expected_rect);
     assert!((output.pixels_per_point - DEFAULT_UI_SCALE).abs() < f32::EPSILON);
     assert!(!app.workspace.recenter_requested);
+    let pixel_tolerance = output.pixels_per_point.recip();
+    let timeline_rect =
+        egui::containers::panel::PanelState::load(&context, egui::Id::new("recording_timeline"))
+            .expect("timeline panel was drawn")
+            .rect;
+    assert!(
+        expected_rect
+            .expand(pixel_tolerance)
+            .contains_rect(timeline_rect),
+        "the first visible timeline must fit inside the viewport: {timeline_rect:?} vs {expected_rect:?}"
+    );
+    assert!(
+        painted_label_position(
+            &output,
+            "Click a trace to pin · Arrow keys step · Esc releases"
+        )
+        .is_some(),
+        "the timeline's second row must be visible on the first frame"
+    );
+    // The map legend uses the same clip rectangle as its route painter.
+    let map_rect = output
+        .shapes
+        .iter()
+        .find_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) if text.galley.text() == "Input GNSS" => {
+                Some(clipped.clip_rect)
+            }
+            _ => None,
+        })
+        .expect("map source legend was painted");
+    assert!(
+        expected_rect
+            .expand(pixel_tolerance)
+            .contains_rect(map_rect)
+            && map_rect.bottom() <= timeline_rect.top() + pixel_tolerance,
+        "the map must fit above the complete timeline: {map_rect:?} vs {timeline_rect:?}"
+    );
+    let projector = walkers::Projector::new(map_rect, &app.map_memory, app.map_center);
+    // fitted_route_view reserves 48 logical points on each side of the route.
+    let route_rect = map_rect.shrink(48.0).expand(pixel_tolerance);
+    for trace in &app.data.navigation_map {
+        for &[lon, lat] in &trace.points {
+            if lon.is_finite() && lat.is_finite() {
+                let point = projector.project(walkers::lon_lat(lon, lat)).to_pos2();
+                assert!(
+                    route_rect.contains(point),
+                    "the first route fit must retain its viewport padding: {} at {point:?} outside {route_rect:?}",
+                    trace.name
+                );
+            }
+        }
+    }
     let first_zoom = app.map_memory.zoom();
     let first_center = app.map_center;
 
