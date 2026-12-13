@@ -139,7 +139,9 @@ The nominal state has 23 scalars because each of the two rotations uses a unit
 quaternion. IMU scale factors and persistent constraint-discrepancy states are
 not estimated in this design. The rigid mounting and both installed lengths are
 unknown constants with prior uncertainty and zero process noise. Bias
-corrections and time offset may have characterized stochastic drift.
+corrections and time offset use characterized random-walk drives in the
+baseline; their predicted means remain constant. Initial correction uncertainty
+and subsequent drift are represented by the same states.
 
 ### Prediction and measurement models
 
@@ -197,6 +199,22 @@ inter-fix period. These relations assume the stated noise model: processing
 the same sample again cannot add independent information, and rate scaling
 does not make persistent constraint violations white. Numeric tuning and
 observability qualification require representative measurements.
+
+The paper maps fitted Allan white-noise and bias random-walk coefficients to
+the corresponding continuous intensities, with explicit units, spectral
+conventions and sampling assumptions. Bias instability and startup uncertainty
+are separate quantities; per-axis Allan curves do not determine cross-source
+correlations. Characterization describes the calibrated input stream and its
+supported operating range. Clock, receiver and physical constraint errors
+require their own characterization.
+
+A conditional Gauss–Markov alternative specifies the connected bias dynamics,
+Heun derivatives, latent covariance and GNSS timing changes for a characterized
+mean-reverting residual. It retains 21 error coordinates when replacing the
+existing bias dynamics. Adding a separate persistent correction plus a second
+six-axis bias process would require 27 coordinates and independent justification.
+The held interval-noise covariance is an aperture-dependent approximation to
+continuous white-noise propagation, with its limitation stated in the paper.
 
 ### Target module ownership
 

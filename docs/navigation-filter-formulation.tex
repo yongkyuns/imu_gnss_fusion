@@ -223,6 +223,13 @@ the measured channels}, not raw sensor biases to subtract. Compensated inputs ar
 Noise expressed in raw channel units is transformed by the fixed input calibration
 before it enters the compensated-input covariance. Bias-correction uncertainty
 already represented in $\m P$ is not added again as independent sensor noise.
+Characterization refers to this calibrated sensor stream at its stated bandwidth
+and sampling aperture. Known deterministic corrections, including a supported
+temperature calibration, are applied before characterizing the remaining error.
+For a fixed linear channel transformation $\m M$, the white intensity transforms
+as $\m Q_I=\m M\m Q_{I,\mathrm{raw}}\m M\tr$.
+Section~\ref{sec:characterization} connects the residual error statistics to
+the stochastic parameters without changing the additive correction convention.
 
 \subsection{Nominal dynamics and gravity}
 
@@ -242,6 +249,22 @@ Constant nominal bias and timing means can have nonzero stochastic drift.
 They are not driven toward zero merely because they are weakly observable.
 The mounting rotation and two installed lever lengths are unknown constants
 with prior uncertainty and zero process noise. Their error-dynamics rows are zero.
+
+The selected baseline gives the true corrections and time offset the dynamics
+\begin{equation}
+ \dot{\m b}_f=\bnu_{b_f},\qquad
+ \dot{\m b}_\omega=\bnu_{b_\omega},\qquad
+ \dot\tau=\nu_\tau .
+ \label{eq:baselinebias}
+\end{equation}
+These are random walks with the joint driving intensities specified below.
+For a scalar component, the conditional mean is constant and its process
+increment has variance $q_b h$ over duration $h$. A zero driving intensity
+recovers an unknown constant with retained initial uncertainty.
+One correction state represents both its uncertain initial value and later drift.
+The conditional Gauss--Markov alternative in Section~\ref{sec:gmoption}
+requires the connected changes stated there; the selected baseline remains
+Eq.~\eqref{eq:baselinebias}.
 
 Use one effective gravity model for both propagation and linearization.
 For $r=\|\m x^e\|$, $x_3=(\m x^e)_3$ and fixed Earth constants
@@ -552,6 +575,28 @@ The IMU white component in Eq.~\eqref{eq:imuvariance} is excluded from this
 integral; otherwise it would be counted twice. Section~\ref{sec:joint} specifies
 a positive-factor construction that also supplies the required observation
 cross-covariances.
+
+\paragraph{Accuracy of the held interval-noise model.}
+The term $\m B_k\bSigma_{I,k}\m B_k\tr$ propagates the selected interval-mean
+noise primitive. It approximates continuous white-noise propagation when
+within-aperture variation affects the state beyond that mean. For the scalar
+system $\dot p=v$, $\dot v=n$ with
+$\E[n(t)n(t')]=q\delta(t-t')$, the two covariances are
+\begin{equation}
+ \m Q_{\mathrm{held}}=
+ q\begin{bmatrix}h^3/4&h^2/2\\h^2/2&h\end{bmatrix},
+ \qquad
+ \m Q_{\mathrm{continuous}}=
+ q\begin{bmatrix}h^3/3&h^2/2\\h^2/2&h\end{bmatrix}.
+ \label{eq:apertureaccuracy}
+\end{equation}
+The position-variance remainder $qh^3/12$ is due to within-aperture noise
+not recoverable from its average. The supported aperture must make this
+approximation adequate. If a continuous-time remainder is required, its
+conditional covariance and its correlations with affected observations must
+be derived jointly. Adding another full IMU white-noise integral would count
+the represented component twice. The observation's finite-aperture gyro model
+is retained; an instantaneous ideal white-noise value has no finite variance.
 
 \section{Measurement equations}
 \label{sec:measurements}
@@ -1127,6 +1172,13 @@ Model the stationary-window sensor error and any residual acceleration once.
 If the window also supplies propagation, use its common noise factors.
 Bias uncertainty already in the prior is not duplicated in observation noise.
 
+Allan differences cancel a constant channel offset, so within-run Allan
+statistics do not identify the complete turn-on or initial correction covariance.
+The bias block of $\m P_0$ comes from calibration uncertainty, repeat-start
+characterization and the startup observations, with their induced
+cross-covariances retained. It is not set to an Allan minimum or automatically
+to the stationary variance of a colored-noise model.
+
 Gravity initializes sensor tilt; it does not determine heading or uniquely
 separate mounting tilt from vehicle bank. After this initialization, gravity
 remains part of mechanization but is not a recurring coarse mounting-tilt
@@ -1302,6 +1354,7 @@ All continuous white intensities use the convention
 $\E[\bnu(t)\bnu(t')\tr]=\m Q\delta(t-t')$.
 A supplied noise-density specification must identify its spectral convention,
 bandwidth and sampling aperture before conversion to these quantities.
+The table describes the selected random-walk baseline.
 
 \begin{longtable}{@{}L{1.20in}L{1.03in}L{4.18in}@{}}
 \toprule
@@ -1357,5 +1410,196 @@ is assessed. No numerical parameter values are implied by these equations.
 
 Uncertain fixed parameters retain covariance and cross-covariance even when
 their correction rows are disabled.
+
+\subsection{From IMU characterization to the selected model}
+\label{sec:characterization}
+
+Let $T_A$ denote Allan averaging duration; $\tau$ remains the GNSS-to-IMU
+offset and $h$ the physical IMU interval. For one calibrated sensor axis,
+white output noise plus a random-walk correction gives
+\begin{equation}
+ \sigma_A^2(T_A)=\frac{N^2}{T_A}+\frac{K^2T_A}{3},
+ \qquad q_{\mathrm{white}}=N^2,\quad q_{\mathrm{bias}}=K^2 .
+ \label{eq:allanrw}
+\end{equation}
+Here $N$ and $K$ are fitted component coefficients under the
+delta-covariance convention above \cite{farrell2022,kalibrnoise}.
+They are not generally the total measured deviation at a chosen duration
+when other components contribute. For axis $j$, the parameter mapping is
+\begin{equation}
+ \begin{aligned}
+ (\m Q_f)_{jj}&=N_{f,j}^2,&
+ (\m Q_\omega)_{jj}&=N_{\omega,j}^2,\\
+ (\m Q_{b_f})_{jj}&=K_{f,j}^2,&
+ (\m Q_{b_\omega})_{jj}&=K_{\omega,j}^2 .
+ \end{aligned}
+ \label{eq:allanmap}
+\end{equation}
+Coefficients use SI units and seconds before squaring. For example, a gyro
+angle-random-walk coefficient in degrees per square root hour is multiplied
+by $\pi/(180\sqrt{3600})$ to obtain $N_\omega$ in
+$\mathrm{rad}/\sqrt{\mathrm{s}}$.
+
+With the Fourier convention in hertz
+$R_n(t)=\int_{-\infty}^{\infty}S_2(f)e^{i2\pi ft}\,df$,
+a white intensity $q$ corresponds to the two-sided PSD $S_2=q$ and
+one-sided PSD $S_1=2q$ for positive frequencies. A specification explicitly
+using one-sided amplitude density $d=\sqrt{S_1}$ therefore gives $q=d^2/2$.
+The label \emph{noise density} alone does not select this convention.
+Equation~\eqref{eq:allanrw} defines $N$ independently of that label.
+
+For the usual flicker coefficient $B$, the ideal flat region satisfies
+\begin{equation}
+ \sigma_{A,\mathrm{flicker}}^2=\frac{2\ln2}{\pi}B^2,\qquad
+ \sigma_{A,\mathrm{flicker}}\simeq0.664B .
+ \label{eq:allanflicker}
+\end{equation}
+$B^2$ has units of bias variance, whereas $q_{\mathrm{bias}}$ has units of
+bias variance per unit time. A flicker coefficient is neither a random-walk intensity nor
+an initial bias covariance, and does not determine a correlation time.
+A finite-dimensional stochastic approximation must state its validity range;
+one Gauss--Markov component is not an exact flicker model \cite{farrell2022}.
+
+Separate per-axis Allan curves identify marginal behavior, not cross-axis,
+accelerometer--gyro or bias--clock correlations. Off-diagonal intensities
+require joint residual statistics or cross-spectral evidence; otherwise the
+independent-source approximation is stated explicitly. This does not remove
+state cross-covariances generated by propagation or observations.
+
+Characterization records specify the calibration, sample aperture, filter mode,
+bandwidth, temperature and operating range, fitted $T_A$ range, and parameter
+uncertainty. Confidence limits matter especially at long averaging times
+\cite{nist1065}. Fit the model over the horizons relevant to alignment and
+unaided propagation, using independent records and temporal statistics where
+needed to distinguish candidate dynamics. Stationary constant-temperature
+data do not establish dynamic scale-factor, vibration or thermal performance
+\cite{kalibrnoise}. Known deterministic effects are corrected before fitting;
+remaining model discrepancy and conservative parameter choices require stated
+evidence. Changing bandwidth or subsampling does not by itself create independent
+interval averages.
+
+Clock drift, receiver error and physical constraint error have separate
+characterization. A measured constraint residual can contain IMU white noise,
+calibration uncertainty and reference uncertainty in addition to physical
+constraint violation. Account for those represented contributions when
+identifying $\boldsymbol{\mathcal R}_N$ and $\boldsymbol{\mathcal R}_T$;
+fitting the total residual variance as additional independent constraint noise
+would duplicate them. The restricted-gain qualification above still applies:
+serially correlated filter innovations alone do not identify correlated
+physical observation noise.
+
+\subsection{Conditional Gauss--Markov bias model}
+\label{sec:gmoption}
+
+The 21-coordinate baseline retains Eq.~\eqref{eq:baselinebias}.
+A first-order Gauss--Markov alternative is appropriate only for a profile
+whose residual correction has a justified known mean and characterized
+correlation time. Let $\m b=\col(\m b_f,\m b_\omega)$ and
+$\bnu_b=\col(\bnu_{b_f},\bnu_{b_\omega})$,
+let $\boldsymbol\mu$ be that fixed known mean in the same additive-correction
+convention, and take $\boldsymbol\Lambda=\diag(\lambda_1,\ldots,\lambda_6)$.
+The connected true, nominal and error dynamics are
+\begin{align}
+ \dot{\m b}&=-\boldsymbol\Lambda(\m b-\boldsymbol\mu)+\bnu_b,\\
+ \dot{\hat{\m b}}&=-\boldsymbol\Lambda(\hat{\m b}-\boldsymbol\mu),&
+ \delta\dot{\m b}&=-\boldsymbol\Lambda\delta\m b+\bnu_b .
+ \label{eq:gmdynamics}
+\end{align}
+For this alternative, replace the corresponding zero bias blocks by
+$\m A_{b,b}=-\boldsymbol\Lambda$ and
+$\m F_{b,b}=-\boldsymbol\Lambda$ in both the error and stored-state
+Jacobians. The bias-driving intensity is defined by
+$\E[\bnu_b(t)\bnu_b(t')\tr]=\m Q_b\delta(t-t')$ within the existing
+joint latent source family; no white sample source is added.
+Zero $\boldsymbol\Lambda$ with nonzero $\m Q_b$ gives the baseline random
+walk; setting both to zero gives an uncertain constant.
+
+For positive $\lambda_j=1/T_{b,j}$ and a stationary bias covariance
+$\bSigma_b$, stationarity requires
+\begin{equation}
+ \boldsymbol\Lambda\bSigma_b+\bSigma_b\boldsymbol\Lambda\tr=\m Q_b,
+ \qquad
+ q_{b,j}=\frac{2\sigma_{b,j}^2}{T_{b,j}}
+ \quad\hbox{for independent axes}.
+ \label{eq:gmstationary}
+\end{equation}
+Both covariance and driving intensity must be positive semidefinite.
+Arbitrary correlated $\bSigma_b$ and axis correlation times need not satisfy
+that requirement; a valid $(\boldsymbol\Lambda,\m Q_b)$ pair defines the
+stationary covariance through this equation.
+
+For one stationary component, set $u=T_A/T_b$. Its Allan variance is
+\begin{equation}
+ \sigma_{A,\mathrm{GM}}^2(T_A)
+ =\sigma_b^2\frac{2u-3+4e^{-u}-e^{-2u}}{u^2}.
+ \label{eq:allangm}
+\end{equation}
+This follows from its autocovariance
+$R_b(t)=\sigma_b^2e^{-|t|/T_b}$ \cite{farrell2022}.
+For $T_A\ll T_b$ it approaches $q_bT_A/3$, so short records may not
+distinguish it from random walk. Fit its contribution jointly with white
+noise; an overall Allan minimum alone does not identify $T_b$.
+The prior after calibration or startup is still $\m P_0$, not necessarily
+the stationary covariance.
+
+\paragraph{Consistent prediction and observation derivatives.}
+Equation~\eqref{eq:gmdynamics} changes the dynamics used at both Heun stages,
+their $\m F_i$ derivatives, and the dense trajectory in
+Eqs.~\eqref{eq:dense}--\eqref{eq:densejac}. Use the changed $\m A$ and
+$\m Q_b$ in the latent endpoint, integrated-constraint and GNSS-epoch factors
+of Sections~\ref{sec:latentfactor} and~\ref{sec:timing}, preserving all
+navigation--bias and observation cross-covariances.
+The instantaneous observation Jacobians and correction permissions retain
+their structure and are evaluated at the changed nominal trajectory.
+For a held raw gyro input the compensated rate now satisfies
+\begin{equation}
+ \dot{\hat{\bw}}_{is}=\dot{\hat{\m b}}_\omega ,
+ \label{eq:gmratederivative}
+\end{equation}
+so the constant-compensated-rate simplification following
+Eq.~\eqref{eq:levertimedense} applies only to the baseline. Time-offset
+columns use the derivative of the changed dense observation map, including
+this bias contribution.
+
+For comparison, the isolated scalar continuous-time model has exact
+transition $\phi_b=e^{-h/T_b}$ and innovation variance
+$Q_{bb,d}=\sigma_b^2(1-e^{-2h/T_b})$. Its Heun bias derivative is instead
+$\Phi_{bb}=1-h/T_b+(h/T_b)^2/2$.
+The full transition remains the derivative of the chosen state map:
+an exact scalar block cannot be inserted into an unchanged Heun transition,
+nor can its scalar variance replace the joint latent covariance.
+An analytic bias substep would require the matching stage, dense and
+observation derivatives. Taking $T_b\to\infty$ at fixed $\sigma_b$ sends
+$q_b$ to zero; the nonzero random-walk limit holds $\m Q_b$ fixed instead.
+
+\paragraph{Persistent offsets and state dimension.}
+An unknown persistent turn-on correction is not justified as a zero-mean
+decaying process. The baseline random walk retains that uncertain initial
+correction. A separate constant correction plus a mean-reverting residual,
+$\m b=\m b_0+\m c$ with $\dot{\m b}_0=0$ and
+$\dot{\m c}=-\boldsymbol\Lambda\m c+\bnu_c$, would add six error coordinates
+if used on all six sensor axes, taking this design from 21 to 27.
+Such an extension requires demonstrated benefit and distinguishability from
+the available aiding. Replacing the six existing bias dynamics as specified
+here retains 21 coordinates, fixed geometry, and the turn-only correction
+restrictions.
+
+\begin{thebibliography}{9}
+\bibitem{farrell2022}
+J.~A.~Farrell, F.~O.~Silva, F.~Rahman and J.~Wendel,
+\emph{Inertial Measurement Unit Error Modeling Tutorial: Inertial Navigation
+System State Estimation with Real-Time Sensor Calibration},
+IEEE Control Systems Magazine, 42(6), pp.~40--66, 2022.
+\href{https://doi.org/10.1109/MCS.2022.3209059}{doi:10.1109/MCS.2022.3209059}.
+\href{https://escholarship.org/uc/item/1vf7j52p}{Author manuscript}.
+\bibitem{kalibrnoise}
+ETH Zurich Autonomous Systems Lab, \emph{IMU Noise Model},
+Kalibr documentation.
+\url{https://github.com/ethz-asl/kalibr/wiki/IMU-Noise-Model}.
+\bibitem{nist1065}
+W.~J.~Riley and D.~A.~Howe, \emph{Handbook of Frequency Stability Analysis},
+NIST Special Publication 1065, 2008.
+\url{https://www.nist.gov/publications/handbook-frequency-stability-analysis}.
+\end{thebibliography}
 
 \end{document}
