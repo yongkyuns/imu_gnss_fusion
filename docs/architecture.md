@@ -13,13 +13,14 @@ directly. Both paths use the same navigation equations and covariance update.
 | `fusion_types.rs` | Typed samples, one hierarchical construction configuration, runtime errors and presentation outputs. |
 | `fusion.rs` | Stationary startup collection, physical-epoch buffering, input dispatch, initialization and lifecycle. |
 | `navigation/state.rs` | The 21-coordinate error layout, 23-scalar nominal state, additive corrections, left rotation injection and reset. |
-| `navigation/math.rs` | Frame-typed vectors and rotations, WGS84 conversions and a gravity orientation seed. |
+| `stack-algebra` | Fixed algebra, named/static access, covariance factorization/conditioning and optional frame-aware robotics operations. |
+| `navigation/math.rs` | Application frame names, shared algebra re-exports, WGS84 conversions and a gravity orientation seed. |
 | `navigation/prediction.rs` | ECEF mechanization, Heun RK2, analytic transition/input derivatives and the dense trajectory. |
 | `navigation/measurement/` | Separate antenna position, antenna velocity, rear-axle velocity, gyro-turn and startup gravity models. Each owns its prediction and complete Jacobians. |
 | `navigation/initialization.rs` | One stationary gravity likelihood applied to the supplied joint prior. |
 | `navigation/filter.rs` | One joint physical-interval factor, process/measurement noise correlation, acquisition epochs and atomic state commits. |
-| `navigation/estimation.rs` | Statistical editing, the full accepted joint gain, explicit considered parameters and covariance of the applied correction. |
-| `navigation/covariance.rs` | Fixed-size unit-upper/diagonal covariance factors and triangular solves. |
+| `navigation/estimation.rs` | Physical statistical editing, considered-parameter selection and diagnostics; shared numerical conditioning computes the full accepted gain and covariance. |
+| `navigation/covariance.rs` | Re-exports the shared fixed-size covariance types; no duplicate numerical implementation. |
 | `diagnostics.rs` | Lifecycle and uncertainty reporting; no separate estimation equations. |
 
 The estimator has no heap dependency. Position and absolute epochs use `f64`;
@@ -28,6 +29,9 @@ factors use `f32`. WGS84 coordinate conversion retains double precision; effecti
 gravity uses single-precision normalized-radius and unit-vector expressions. A presentation snapshot transforms
 the state to a fixed local NED reporting frame on demand; it is not a second
 persistent navigation state.
+
+The [algebra dependency guide](algebra-migration.md) describes typed public
+quantities, frame checks, constant-coordinate access and array boundaries.
 
 Configuration is supplied at creation. Continuous intensities, receiver
 covariance, installed geometry, initial uncertainty, considered parameters and

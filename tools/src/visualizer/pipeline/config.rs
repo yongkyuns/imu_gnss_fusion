@@ -3,6 +3,8 @@ use anyhow::{Result, anyhow};
 use road_events::HarshBehaviorPreset;
 use sensor_fusion::navigation::SpectralDensity;
 use sensor_fusion::{Config, MountMode, SensorFusion};
+use stack_algebra::robotics::{Rotation, Vector3};
+use stack_algebra::{Matrix, Vector};
 
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -59,13 +61,13 @@ impl Default for FusionTuningConfig {
         let initial = config.initialization;
         Self {
             noise: NoiseProfile {
-                imu: config.filter.noise.imu.intensity(),
-                bias_clock: config.filter.noise.bias_clock.intensity(),
-                rear_axle: config.filter.noise.rear_axle.intensity(),
-                gyro_turn: config.filter.noise.gyro_turn.intensity(),
+                imu: config.filter.noise.imu.intensity().to_rows(),
+                bias_clock: config.filter.noise.bias_clock.intensity().to_rows(),
+                rear_axle: config.filter.noise.rear_axle.intensity().to_rows(),
+                gyro_turn: config.filter.noise.gyro_turn.intensity().to_rows(),
             },
             initialization: InitializationProfile {
-                prior_std: initial.prior_std,
+                prior_std: initial.prior_std.into_array(),
                 gravity_duration_s: initial.gravity_duration_s,
                 heading_prior_rad: initial.heading_prior_rad,
                 gravity_residual_std_mps2: initial.gravity_residual_std_mps2,
@@ -82,8 +84,8 @@ impl Default for FusionTuningConfig {
             },
             buffer_latency_s: config.timing.buffer_latency_s,
             max_interval_s: config.filter.max_interval_s,
-            antenna_fixed_car: config.filter.geometry.antenna_fixed_car,
-            rear_fixed_car: config.filter.geometry.rear_fixed_car,
+            antenna_fixed_car: config.filter.geometry.antenna_fixed_car.into_array(),
+            rear_fixed_car: config.filter.geometry.rear_fixed_car.into_array(),
             harsh_behavior_preset: HarshBehaviorPreset::Balanced,
         }
     }
@@ -94,17 +96,21 @@ impl FusionTuningConfig {
     pub fn runtime_config(self, mount_q_cs: Option<[f32; 4]>) -> Result<Config> {
         let mut config = Config::default();
         let failure = |error| anyhow!("invalid navigation noise profile: {error:?}");
-        config.filter.noise.imu = SpectralDensity::correlated(self.noise.imu).map_err(failure)?;
+        config.filter.noise.imu =
+            SpectralDensity::correlated(Matrix::from_rows(self.noise.imu)).map_err(failure)?;
         config.filter.noise.bias_clock =
-            SpectralDensity::correlated(self.noise.bias_clock).map_err(failure)?;
+            SpectralDensity::correlated(Matrix::from_rows(self.noise.bias_clock))
+                .map_err(failure)?;
         config.filter.noise.rear_axle =
-            SpectralDensity::correlated(self.noise.rear_axle).map_err(failure)?;
+            SpectralDensity::correlated(Matrix::from_rows(self.noise.rear_axle))
+                .map_err(failure)?;
         config.filter.noise.gyro_turn =
-            SpectralDensity::correlated(self.noise.gyro_turn).map_err(failure)?;
+            SpectralDensity::correlated(Matrix::from_rows(self.noise.gyro_turn))
+                .map_err(failure)?;
         config.filter.max_interval_s = self.max_interval_s;
-        config.filter.geometry.antenna_fixed_car = self.antenna_fixed_car;
-        config.filter.geometry.rear_fixed_car = self.rear_fixed_car;
-        config.initialization.prior_std = self.initialization.prior_std;
+        config.filter.geometry.antenna_fixed_car = Vector3::from_array(self.antenna_fixed_car);
+        config.filter.geometry.rear_fixed_car = Vector3::from_array(self.rear_fixed_car);
+        config.initialization.prior_std = Vector::from_array(self.initialization.prior_std);
         config.initialization.gravity_duration_s = self.initialization.gravity_duration_s;
         config.initialization.heading_prior_rad = self.initialization.heading_prior_rad;
         config.initialization.gravity_residual_std_mps2 =
@@ -114,7 +120,12 @@ impl FusionTuningConfig {
         config.initialization.antenna_height_m = self.initialization.antenna_height_m;
         config.initialization.rear_axle_distance_m = self.initialization.rear_axle_distance_m;
         config.initialization.coarse_tilt_sigma_rad = self.initialization.coarse_tilt_sigma_rad;
-        config.initialization.mount_mode = mount_q_cs.map_or(MountMode::Auto, MountMode::Manual);
+        config.initialization.mount_mode = match mount_q_cs {
+            Some(q) => MountMode::Manual(
+                Rotation::new(q).ok_or_else(|| anyhow!("invalid mounting quaternion"))?,
+            ),
+            None => MountMode::Auto,
+        };
         config.timing.buffer_latency_s = self.buffer_latency_s;
         config.constraints.rear_axle = self.constraints.rear_axle;
         config.constraints.gyro_turn = self.constraints.gyro_turn;
@@ -150,7 +161,7 @@ mod tests {
         let serialized = serde_json::to_string(&profile).unwrap();
         let restored: FusionTuningConfig = serde_json::from_str(&serialized).unwrap();
         let config = restored.runtime_config(None).unwrap();
-        assert_eq!(config.filter.noise.imu.intensity()[0][0], 4e-5);
+        assert_eq!(config.filter.noise.imu.intensity()[(0, 0)], 4e-5);
         assert_eq!(config.initialization.antenna_height_m, 1.2);
         assert_eq!(config.initialization.delay_s, 0.025);
         assert_eq!(config.initialization.heading_prior_rad, Some(0.7));

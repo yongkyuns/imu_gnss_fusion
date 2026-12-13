@@ -9,6 +9,8 @@ use crate::navigation::{
     self, ConstraintValidity, GnssObservation, ImuInterval, MeasurementCovariance,
     NavigationFilter, NominalState, Observations, Phase, StepReport,
 };
+use stack_algebra::robotics::Point3;
+use stack_algebra::{Factor, Matrix, MatrixWrite, Vector, matmul_view_into, vector};
 
 const IMU_CAPACITY: usize = 64;
 const GNSS_CAPACITY: usize = 8;
@@ -18,7 +20,7 @@ const GRAVITY_CAPACITY: usize = IMU_CAPACITY + 1;
 
 #[derive(Clone, Copy, Debug, Default)]
 struct GravityWindow {
-    mean_specific_force: [f32; 3],
+    mean_specific_force: Vector3<Sensor>,
     duration_s: f32,
     end_s: f64,
 }
@@ -48,7 +50,7 @@ pub struct SensorFusion {
     gnss_len: usize,
     latest_imu: Option<ImuSample>,
     latest_gnss: Option<GnssSample>,
-    gravity_sum: [f32; 3],
+    gravity_sum: Vector3<Sensor>,
     gravity_duration_s: f32,
     gravity: [GravityWindow; GRAVITY_CAPACITY],
     gravity_head: usize,
@@ -71,7 +73,7 @@ impl SensorFusion {
     pub fn new() -> Self {
         Self::with_config(Config::default()).expect("valid built-in navigation profile")
     }
-    pub fn with_mount_q_cs(q_cs: [f32; 4]) -> Result<Self, RuntimeError> {
+    pub fn with_mount_q_cs(q_cs: Rotation<Car, Sensor>) -> Result<Self, RuntimeError> {
         let mut config = Config::default();
         config.initialization.mount_mode = MountMode::Manual(q_cs);
         Self::with_config(config)
@@ -113,11 +115,6 @@ impl SensorFusion {
         {
             return Err(RuntimeError::InvalidConfiguration);
         }
-        if let MountMode::Manual(q) = i.mount_mode
-            && Rotation::<Car, Sensor>::new(q).is_none()
-        {
-            return Err(RuntimeError::InvalidConfiguration);
-        }
         Ok(Self {
             config,
             filter: None,
@@ -129,7 +126,7 @@ impl SensorFusion {
             gnss_len: 0,
             latest_imu: None,
             latest_gnss: None,
-            gravity_sum: [0.; 3],
+            gravity_sum: Vector3::new(0., 0., 0.),
             gravity_duration_s: 0.,
             gravity: [GravityWindow::default(); GRAVITY_CAPACITY],
             gravity_head: 0,
@@ -173,8 +170,8 @@ impl SensorFusion {
     pub fn diagnostics(&self) -> Option<StepReport> {
         self.report
     }
-    pub fn mount_q_cs(&self) -> Option<[f32; 4]> {
-        Some(self.filter.as_ref()?.state().q_cs.quaternion())
+    pub fn mount_q_cs(&self) -> Option<Rotation<Car, Sensor>> {
+        Some(self.filter.as_ref()?.state().q_cs)
     }
     pub fn mount_ready(&self) -> bool {
         self.filter
@@ -232,34 +229,25 @@ impl SensorFusion {
         let anchor = self.anchor?;
         let q_ne = anchor.q_en.inverse();
         let c_ne = q_ne.matrix();
-        let delta = core::array::from_fn(|k| {
-            (state.x_e.components[k] - anchor.position.components[k]) as f32
-        });
-        let position = math::mat_vec(c_ne, delta);
-        let mut j =
-            core::array::from_fn(|r| core::array::from_fn(|c| if r == c { 1. } else { 0. }));
-        for block in [0, 3, 6] {
-            for r in 0..3 {
-                for c in 0..3 {
-                    j[block + r][block + c] = c_ne[r][c];
-                }
-            }
-        }
-        let c_nc = q_ne.compose(&state.car_attitude()).matrix();
-        for r in 0..3 {
-            for c in 0..3 {
-                j[6 + r][15 + c] = -c_nc[r][c];
-            }
-        }
+        let delta = Vector3::<Ecef>::from_vector(
+            (state.x_e.as_vector() - anchor.position.as_vector()).cast::<f32>(),
+        );
+        let position = q_ne * delta;
+        let mut j = Matrix::<21, 21>::eye();
+        j.block_mut_at::<3, 3, 0, 0>().copy_from(&c_ne);
+        j.block_mut_at::<3, 3, 3, 3>().copy_from(&c_ne);
+        j.block_mut_at::<3, 3, 6, 6>().copy_from(&c_ne);
+        let q_nc = q_ne * state.car_attitude();
+        j.block_mut_at::<3, 3, 6, 15>().copy_from(&-q_nc.matrix());
         let covariance = filter.covariance().transform(&j).ok()?.to_covariance();
         Some(NavigationSolution {
             epoch_s: filter.epoch_s(),
-            position_ned_m: position,
-            velocity_n: q_ne.rotate(state.v_e).components,
-            q_nc: q_ne.compose(&state.car_attitude()).quaternion(),
-            mount_q_cs: state.q_cs.quaternion(),
-            accelerometer_correction: state.b_f.components,
-            gyro_correction: state.b_omega.components,
+            position_ned_m: Point3::new(position.x, position.y, position.z),
+            velocity_n: q_ne * state.v_e,
+            q_nc,
+            mount_q_cs: state.q_cs,
+            accelerometer_correction: state.b_f,
+            gyro_correction: state.b_omega,
             covariance,
         })
     }
@@ -283,18 +271,14 @@ impl SensorFusion {
         let attitude_variance = self.anchor.and_then(|anchor| {
             let q_ne = anchor.q_en.inverse();
             let c_ne = q_ne.matrix();
-            let c_nc = q_ne.compose(&filter.state().car_attitude()).matrix();
-            let mut map = [[0.; 21]; 3];
-            for r in 0..3 {
-                for c in 0..3 {
-                    map[r][6 + c] = c_ne[r][c];
-                    map[r][15 + c] = -c_nc[r][c];
-                }
-            }
+            let c_nc = (q_ne * filter.state().car_attitude()).matrix();
+            let mut map = Matrix::<3, 21>::zeros();
+            map.block_mut_at::<3, 3, 0, 6>().copy_from(&c_ne);
+            map.block_mut_at::<3, 3, 0, 15>().copy_from(&-c_nc);
             filter.covariance().projected_variances(&map).ok()
         });
-        let attitude_sigma = attitude_variance.map_or(f32::INFINITY, |v| max_sigma(&v));
-        let mount_sigma = max_sigma(&variance[15..18]);
+        let attitude_sigma = attitude_variance.map_or(f32::INFINITY, |v| max_sigma(v.as_slice()));
+        let mount_sigma = max_sigma(&variance.as_slice()[15..18]);
         let processing_numeric_failure = matches!(
             self.fault,
             Some(RuntimeError::Filter(
@@ -304,8 +288,8 @@ impl SensorFusion {
         let numeric_bad = processing_numeric_failure
             || attitude_variance.is_none()
             || !variance.iter().all(|x| x.is_finite() && *x >= 0.);
-        let uncertain = max_sigma(&variance[0..3]) > limits.position_sigma_m
-            || max_sigma(&variance[3..6]) > limits.velocity_sigma_mps
+        let uncertain = max_sigma(&variance.as_slice()[0..3]) > limits.position_sigma_m
+            || max_sigma(&variance.as_slice()[3..6]) > limits.velocity_sigma_mps
             || attitude_sigma > limits.attitude_sigma_rad;
         let stale = self
             .last_accepted_gnss_s
@@ -394,17 +378,9 @@ impl SensorFusion {
         let policy = self.config.constraints;
         let rate = self.filter.as_ref().map_or(0., |f| {
             let state = f.state();
-            let corrected = math::add(sample.gyro_radps, state.b_omega.components);
-            let earth_s = state
-                .q_es
-                .inverse()
-                .rotate(Vector3::new(math::EARTH_RATE))
-                .components;
-            state
-                .q_cs
-                .rotate(Vector3::new(math::sub(corrected, earth_s)))
-                .components[2]
-                .abs()
+            let corrected = sample.gyro_radps + state.b_omega;
+            let earth_s = state.q_es.inverse() * math::EARTH_RATE;
+            (state.q_cs * (corrected - earth_s)).z.abs()
         });
         ConstraintValidity {
             rear_axle: policy.rear_axle,
@@ -418,11 +394,8 @@ impl SensorFusion {
         validity: ConstraintValidity,
     ) -> Result<(), RuntimeError> {
         if !sample.t_s.is_finite()
-            || !sample
-                .gyro_radps
-                .iter()
-                .chain(&sample.accel_mps2)
-                .all(|x| x.is_finite())
+            || !sample.gyro_radps.is_finite()
+            || !sample.accel_mps2.is_finite()
         {
             return Err(RuntimeError::InvalidInput);
         }
@@ -550,7 +523,7 @@ impl SensorFusion {
     }
 
     fn clear_gravity_qualification(&mut self) {
-        self.gravity_sum = [0.; 3];
+        self.gravity_sum = Vector3::new(0., 0., 0.);
         self.gravity_duration_s = 0.;
         self.gravity_head = 0;
         self.gravity_len = 0;
@@ -564,20 +537,18 @@ impl SensorFusion {
         let stationary = self
             .latest_gnss
             .is_some_and(|g| stationary_gnss(g, i.max_stationary_speed_mps))
-            && norm(sample.gyro_radps) <= i.max_stationary_gyro_radps
-            && (norm(sample.accel_mps2) - 9.80665).abs() <= i.max_gravity_error_mps2
+            && sample.gyro_radps.as_vector().norm() <= i.max_stationary_gyro_radps
+            && (sample.accel_mps2.as_vector().norm() - 9.80665).abs() <= i.max_gravity_error_mps2
             && duration <= self.config.filter.max_interval_s;
         if !stationary {
             self.clear_gravity_qualification();
             return;
         }
-        for k in 0..3 {
-            self.gravity_sum[k] += sample.accel_mps2[k] * duration;
-        }
+        self.gravity_sum = self.gravity_sum + sample.accel_mps2 * duration;
         self.gravity_duration_s += duration;
         if self.gravity_duration_s >= i.gravity_duration_s {
             let window = GravityWindow {
-                mean_specific_force: self.gravity_sum.map(|v| v / self.gravity_duration_s),
+                mean_specific_force: self.gravity_sum / self.gravity_duration_s,
                 duration_s: self.gravity_duration_s,
                 end_s: sample.t_s,
             };
@@ -591,7 +562,7 @@ impl SensorFusion {
                 index
             };
             self.gravity[index] = window;
-            self.gravity_sum = [0.; 3];
+            self.gravity_sum = Vector3::new(0., 0., 0.);
             self.gravity_duration_s = 0.;
         }
     }
@@ -635,12 +606,12 @@ impl SensorFusion {
             return Ok(());
         };
         let observation = to_ecef(gnss)?;
-        let position = Position::new(observation.position_e);
+        let position = observation.position_e;
         let q_en = math::ned_to_ecef(gnss.lat_deg.to_radians(), gnss.lon_deg.to_radians())
             .ok_or(RuntimeError::InvalidInput)?;
         let q_cs = match i.mount_mode {
             MountMode::Auto => Rotation::<Car, Sensor>::identity(),
-            MountMode::Manual(q) => Rotation::new(q).ok_or(RuntimeError::InvalidConfiguration)?,
+            MountMode::Manual(q) => q,
         };
         let q_nc = Rotation::<Ned, Car>::new([
             libm::cosf(heading * 0.5),
@@ -651,10 +622,10 @@ impl SensorFusion {
         .ok_or(RuntimeError::InvalidInput)?;
         let mut state = NominalState {
             x_e: position,
-            v_e: Vector3::new(observation.velocity_e),
-            q_es: q_en.compose(&q_nc).compose(&q_cs),
-            b_f: Vector3::new([0.; 3]),
-            b_omega: Vector3::new([0.; 3]),
+            v_e: observation.velocity_e,
+            q_es: q_en * q_nc * q_cs,
+            b_f: Vector3::new(0., 0., 0.),
+            b_omega: Vector3::new(0., 0., 0.),
             q_cs,
             delay_s: i.delay_s,
             height_m: i.antenna_height_m,
@@ -664,29 +635,17 @@ impl SensorFusion {
         // Independent car-attitude and mounting priors induce sensor/mount
         // cross-covariance because C_es = C_ec C_cs. Gravity then conditions this
         // joint distribution once, including its accelerometer-bias uncertainty.
-        let mut transform = identity21();
+        let mut transform = Matrix::<21, 21>::eye();
         let c_ec = state.car_attitude().matrix();
         let c_en = q_en.matrix();
-        for r in 0..3 {
-            for c in 0..3 {
-                for base in [0, 3, 6] {
-                    transform[base + r][base + c] = c_en[r][c];
-                }
-                transform[6 + r][15 + c] = c_ec[r][c];
-            }
-        }
+        transform.block_mut_at::<3, 3, 0, 0>().copy_from(&c_en);
+        transform.block_mut_at::<3, 3, 3, 3>().copy_from(&c_en);
+        transform.block_mut_at::<3, 3, 6, 6>().copy_from(&c_en);
+        transform.block_mut_at::<3, 3, 6, 15>().copy_from(&c_ec);
         let prior = prior.transform(&transform).map_err(numeric)?;
         let white = self.config.filter.noise.imu.intensity();
-        let gravity_covariance = core::array::from_fn(|r| {
-            core::array::from_fn(|c| {
-                white[r][c] / gravity.duration_s
-                    + if r == c {
-                        i.gravity_residual_std_mps2 * i.gravity_residual_std_mps2
-                    } else {
-                        0.
-                    }
-            })
-        });
+        let gravity_covariance = white.block_at::<3, 3, 0, 0>().to_matrix() / gravity.duration_s
+            + Matrix::<3, 3>::eye() * (i.gravity_residual_std_mps2 * i.gravity_residual_std_mps2);
         let covariance = MeasurementCovariance::correlated(gravity_covariance).map_err(numeric)?;
         let (refined, prior) = refine_gravity_prior_with_policy(
             &state,
@@ -704,35 +663,30 @@ impl SensorFusion {
         let input = startup_imu.interval.input;
         let model = navigation::measurement::gnss(&state, input, &self.config.filter.geometry);
         let projection = observation.velocity_projection.matrix();
-        let velocity_dimensions = observation.velocity_projection.dimensions();
-        let velocity_projector: [[f32; 3]; 3] = core::array::from_fn(|r| {
-            core::array::from_fn(|c| {
-                (0..velocity_dimensions)
-                    .map(|k| projection[k][r] * projection[k][c])
-                    .sum()
-            })
-        });
-        for r in 0..3 {
-            state.x_e.components[r] += observation.position_e[r] - model.value[r];
-            state.v_e.components[r] += (0..3)
-                .map(|k| {
-                    velocity_projector[r][k]
-                        * (observation.velocity_e[k] - model.value[3 + k] as f32)
-                })
-                .sum::<f32>();
-        }
-        let mut map = identity21();
-        for r in 0..3 {
-            map[r].fill(0.);
-            for c in 6..21 {
-                map[r][c] = -model.h[r][c];
-            }
-            for c in 0..21 {
-                map[3 + r][c] -= (0..3)
-                    .map(|k| velocity_projector[r][k] * model.h[3 + k][c])
-                    .sum::<f32>();
-            }
-        }
+        let velocity_projector = projection.T() * projection;
+        let position_residual =
+            observation.position_e.as_vector() - model.value.block_at::<3, 1, 0, 0>().to_matrix();
+        let velocity_residual = observation.velocity_e.as_vector()
+            - model
+                .value
+                .block_at::<3, 1, 3, 0>()
+                .to_matrix()
+                .cast::<f32>();
+        state.x_e = state.x_e + Vector3::<Ecef, f64>::from_vector(position_residual);
+        state.v_e = state.v_e + Vector3::from_vector(velocity_projector * velocity_residual);
+        let mut map = Matrix::<21, 21>::eye();
+        map.block_mut_at::<3, 21, 0, 0>()
+            .copy_from(&Matrix::zeros());
+        map.block_mut_at::<3, 15, 0, 6>()
+            .copy_from(&-model.h.block_at::<3, 15, 0, 6>().to_matrix());
+        matmul_view_into(
+            &-velocity_projector,
+            &model.h.block_at::<3, 21, 3, 0>(),
+            &mut map.block_mut_at::<3, 21, 3, 0>(),
+        );
+        *map.at_mut::<3, 3>() += 1.;
+        *map.at_mut::<4, 4>() += 1.;
+        *map.at_mut::<5, 5>() += 1.;
         let trajectory =
             navigation::prediction::Prediction::new(&state, input, startup_imu.measured_aperture_s)
                 .map_err(|e| RuntimeError::Filter(navigation::FilterError::Model(e)))?;
@@ -740,41 +694,32 @@ impl SensorFusion {
             .dense(0.)
             .map_err(|e| RuntimeError::Filter(navigation::FilterError::Model(e)))?
             .time_derivative;
-        let time_derivative: [f32; 6] =
-            core::array::from_fn(|r| (0..21).map(|k| model.h[r][k] * derivative[k]).sum());
-        for r in 0..3 {
-            map[r][18] += time_derivative[r];
-            map[3 + r][18] += (0..3)
-                .map(|k| velocity_projector[r][k] * time_derivative[3 + k])
-                .sum::<f32>();
-        }
+        let time_derivative = model.h * derivative;
+        let position_time = map.block_at::<3, 1, 0, 18>().to_matrix()
+            + time_derivative.block_at::<3, 1, 0, 0>().to_matrix();
+        let velocity_time = map.block_at::<3, 1, 3, 18>().to_matrix()
+            + velocity_projector * time_derivative.block_at::<3, 1, 3, 0>().to_matrix();
+        map.block_mut_at::<3, 1, 0, 18>().copy_from(&position_time);
+        map.block_mut_at::<3, 1, 3, 18>().copy_from(&velocity_time);
         let base = prior.square_root();
         let receiver = observation.covariance.factor();
         let imu_noise = self.config.filter.noise.imu.factor();
         let mean_scale = 1. / libm::sqrtf(startup_imu.measured_aperture_s);
-        let mut factor = [[0.; 33]; 21];
-        for r in 0..21 {
-            for c in 0..21 {
-                factor[r][c] = (0..21).map(|k| map[r][k] * base[k][c]).sum();
-            }
-        }
-        for r in 0..3 {
-            for c in 0..6 {
-                factor[r][21 + c] = receiver[r][c];
-                factor[3 + r][21 + c] = (0..velocity_dimensions)
-                    .map(|k| projection[k][r] * receiver[3 + k][c])
-                    .sum();
-                factor[3 + r][27 + c] = -(0..3)
-                    .map(|j| {
-                        velocity_projector[r][j]
-                            * (0..6)
-                                .map(|k| model.d[3 + j][k] * imu_noise[k][c])
-                                .sum::<f32>()
-                    })
-                    .sum::<f32>()
-                    * mean_scale;
-            }
-        }
+        let mut factor = Factor::<21, 33>::zero();
+        matmul_view_into(&map, &base, &mut factor.block_mut_at::<21, 21, 0, 0>());
+        factor
+            .block_mut_at::<3, 6, 0, 21>()
+            .copy_from(&receiver.block_at::<3, 6, 0, 0>());
+        matmul_view_into(
+            &projection.T(),
+            &receiver.block_at::<3, 6, 3, 0>(),
+            &mut factor.block_mut_at::<3, 6, 3, 21>(),
+        );
+        let shared_imu = model.d.block_at::<3, 6, 3, 0>().to_matrix() * imu_noise;
+        let velocity_imu = -(velocity_projector * shared_imu) * mean_scale;
+        factor
+            .block_mut_at::<3, 6, 3, 27>()
+            .copy_from(&velocity_imu);
         let prior = Udu::from_factor_in_place(&mut factor, 33).map_err(numeric)?;
         self.filter = Some(NavigationFilter::new(
             self.config.filter,
@@ -858,20 +803,18 @@ impl SensorFusion {
                 self.last_accepted_gnss_s = observation.map(|g| g.stamp_s - delay);
             }
             if report.diagnostics.blocks[3].accepted {
-                let rate = filter
-                    .state()
-                    .q_cs
-                    .rotate(Vector3::new(entry.interval.input.angular_rate))
-                    .components[2]
+                let rate = (filter.state().q_cs * entry.interval.input.angular_rate)
+                    .z
                     .abs();
                 self.turn_angle_rad +=
                     rate * (entry.interval.end_s - entry.interval.start_s) as f32;
             }
-            self.distance_m += norm(filter.state().v_e.components)
+            self.distance_m += filter.state().v_e.as_vector().norm()
                 * (entry.interval.end_s - entry.interval.start_s) as f32;
             let variance = filter.covariance().variances();
             if self.turn_angle_rad >= self.config.initialization.minimum_turn_angle_rad
-                && max_sigma(&variance[15..17]) <= self.config.initialization.coarse_tilt_sigma_rad
+                && max_sigma(&variance.as_slice()[15..17])
+                    <= self.config.initialization.coarse_tilt_sigma_rad
             {
                 filter.set_phase(Phase::Navigation);
             }
@@ -901,23 +844,14 @@ impl SensorFusion {
 
 fn stationary_gnss(sample: GnssSample, limit: f32) -> bool {
     let speed = if sample.velocity_mode == VelocityMode::ThreeDimensional {
-        norm(sample.vel_ned_mps)
+        sample.vel_ned_mps.as_vector().norm()
     } else {
-        libm::sqrtf(
-            sample.vel_ned_mps[0] * sample.vel_ned_mps[0]
-                + sample.vel_ned_mps[1] * sample.vel_ned_mps[1],
-        )
+        vector![sample.vel_ned_mps.x; sample.vel_ned_mps.y].norm()
     };
     speed.is_finite() && speed <= limit
 }
-fn norm(v: [f32; 3]) -> f32 {
-    libm::sqrtf(v.iter().map(|x| x * x).sum())
-}
 fn max_sigma(v: &[f32]) -> f32 {
     libm::sqrtf(v.iter().copied().fold(0., f32::max))
-}
-fn identity21() -> [[f32; 21]; 21] {
-    core::array::from_fn(|r| core::array::from_fn(|c| if r == c { 1. } else { 0. }))
 }
 fn numeric(e: navigation::covariance::NumericalError) -> RuntimeError {
     RuntimeError::Filter(navigation::FilterError::Numerical(e))
@@ -929,7 +863,9 @@ fn to_ecef(g: GnssSample) -> Result<GnssObservation, RuntimeError> {
         VelocityMode::Unavailable => 0,
     };
     if !g.t_s.is_finite()
-        || !g.vel_ned_mps[..dimensions].iter().all(|x| x.is_finite())
+        || !g.vel_ned_mps.as_vector().as_slice()[..dimensions]
+            .iter()
+            .all(|x| x.is_finite())
         || g.pos_std_m.iter().any(|x| !x.is_finite() || *x <= 0.)
         || g.heading_rad.is_some_and(|x| !x.is_finite())
     {
@@ -940,56 +876,52 @@ fn to_ecef(g: GnssSample) -> Result<GnssObservation, RuntimeError> {
     let q_en = math::ned_to_ecef(g.lat_deg.to_radians(), g.lon_deg.to_radians())
         .ok_or(RuntimeError::InvalidInput)?;
     let c = q_en.matrix();
-    let mut factor = [[0.; 6]; 6];
-    for r in 0..3 {
-        for k in 0..3 {
-            factor[r][k] = c[r][k] * g.pos_std_m[k];
-        }
-    }
-    let mut velocity_ned = [0.; 3];
+    let mut factor = Factor::<6, 6>::zero();
+    let position_factor = c * Matrix::from_diagonal(g.pos_std_m.into_array());
+    factor
+        .block_mut_at::<3, 3, 0, 0>()
+        .copy_from(&position_factor);
+    let mut velocity_ned = Vector3::<Ned>::new(0., 0., 0.);
     if dimensions > 0 {
-        velocity_ned[..dimensions].copy_from_slice(&g.vel_ned_mps[..dimensions]);
-        let covariance: [[f32; 3]; 3] = if let Some(covariance) = g.velocity_covariance_ned {
+        velocity_ned.as_vector_mut().as_mut_slice()[..dimensions]
+            .copy_from_slice(&g.vel_ned_mps.as_vector().as_slice()[..dimensions]);
+        let covariance = if let Some(covariance) = g.velocity_covariance_ned {
             // Unobserved dimensions have no likelihood. Their absent variance
             // or cross-covariance must not invalidate the selected submatrix.
-            core::array::from_fn(|r| {
-                core::array::from_fn(|k| {
-                    if r < dimensions && k < dimensions {
-                        covariance[r][k]
-                    } else {
-                        0.
-                    }
-                })
+            Matrix::from_fn(|r, k| {
+                if r < dimensions && k < dimensions {
+                    covariance[(r, k)]
+                } else {
+                    0.
+                }
             })
         } else {
-            if g.vel_std_mps[..dimensions]
+            if g.vel_std_mps.as_slice()[..dimensions]
                 .iter()
                 .any(|x| !x.is_finite() || *x <= 0.)
             {
                 return Err(RuntimeError::InvalidInput);
             }
-            core::array::from_fn(|r| {
-                core::array::from_fn(|k| {
-                    if r == k && r < dimensions {
-                        g.vel_std_mps[r] * g.vel_std_mps[r]
-                    } else {
-                        0.
-                    }
-                })
-            })
+            let variances = Vector::<3>::from_fn(|r, _| {
+                if r < dimensions {
+                    g.vel_std_mps[r] * g.vel_std_mps[r]
+                } else {
+                    0.
+                }
+            });
+            Matrix::from_diagonal(variances.into_array())
         };
         let velocity_factor = Udu::from_covariance(&covariance)
             .map_err(numeric)?
             .square_root();
-        for r in 0..dimensions {
-            for k in 0..3 {
-                factor[3 + r][3 + k] = if dimensions == 3 {
-                    (0..3).map(|j| c[r][j] * velocity_factor[j][k]).sum()
-                } else {
-                    velocity_factor[r][k]
-                };
-            }
-        }
+        let velocity_factor = if dimensions == 3 {
+            c * velocity_factor
+        } else {
+            velocity_factor
+        };
+        factor
+            .block_mut_at::<3, 3, 3, 3>()
+            .copy_from(&velocity_factor);
     }
     let velocity_projection = match g.velocity_mode {
         VelocityMode::ThreeDimensional => navigation::VelocityProjection::Ecef,
@@ -998,8 +930,8 @@ fn to_ecef(g: GnssSample) -> Result<GnssObservation, RuntimeError> {
     };
     Ok(GnssObservation {
         stamp_s: g.t_s,
-        position_e: p.components,
-        velocity_e: q_en.rotate(Vector3::new(velocity_ned)).components,
+        position_e: p,
+        velocity_e: q_en * velocity_ned,
         velocity_projection,
         covariance: MeasurementCovariance::from_factor(factor).map_err(numeric)?,
     })

@@ -21,6 +21,7 @@ use sensor_fusion::navigation::{
     ConstraintValidity, GnssObservation, ImuInterval, MeasurementCovariance, NavigationFilter,
     NominalState, Observations, Phase, VelocityProjection,
 };
+use stack_algebra::Factor;
 
 const DATASETS: [&str; 9] = [
     "urban-short-turn-loop-nominal-001",
@@ -146,10 +147,10 @@ fn run_recording(dataset: &str) -> Result<Metrics> {
             pose.lla[2],
         )
         .ok_or("invalid reference position")?,
-        v_e: q_en.rotate(Vector3::new(pose.velocity)),
+        v_e: q_en * Vector3::from_array(pose.velocity),
         q_es: q_en.compose(&q_nc).compose(&known_mount),
-        b_f: Vector3::new([0.; 3]),
-        b_omega: Vector3::new([0.; 3]),
+        b_f: Vector3::new(0., 0., 0.),
+        b_omega: Vector3::new(0., 0., 0.),
         q_cs: initial_mount,
         delay_s: 0.,
         height_m: 0.,
@@ -322,8 +323,8 @@ impl Recording {
             .map(|r| Imu {
                 time: r[0],
                 input: ImuInput {
-                    angular_rate: [r[1] as f32, r[2] as f32, r[3] as f32],
-                    specific_force: [r[4] as f32, r[5] as f32, r[6] as f32],
+                    angular_rate: Vector3::new(r[1] as f32, r[2] as f32, r[3] as f32),
+                    specific_force: Vector3::new(r[4] as f32, r[5] as f32, r[6] as f32),
                 },
             })
             .collect();
@@ -437,11 +438,11 @@ fn receiver(fix: Fix) -> Result<GnssObservation> {
     let q_en = math::ned_to_ecef(fix.lla[0].to_radians(), fix.lla[1].to_radians())
         .ok_or("receiver location")?;
     let c = q_en.matrix();
-    let mut factor = [[0.; 6]; 6];
+    let mut factor = Factor::<6, 6>::zero();
     for row in 0..3 {
         for col in 0..3 {
-            factor[row][col] = c[row][col] * fix.position_std[col];
-            factor[row + 3][col + 3] = c[row][col] * fix.velocity_std[col];
+            factor[(row, col)] = c[(row, col)] * fix.position_std[col];
+            factor[(row + 3, col + 3)] = c[(row, col)] * fix.velocity_std[col];
         }
     }
     Ok(GnssObservation {
@@ -451,9 +452,8 @@ fn receiver(fix: Fix) -> Result<GnssObservation> {
             fix.lla[1].to_radians(),
             fix.lla[2],
         )
-        .ok_or("receiver position")?
-        .components,
-        velocity_e: q_en.rotate(Vector3::new(fix.velocity)).components,
+        .ok_or("receiver position")?,
+        velocity_e: q_en * Vector3::from_array(fix.velocity),
         velocity_projection: VelocityProjection::Ecef,
         covariance: MeasurementCovariance::from_factor(factor).map_err(debug)?,
     })
@@ -495,8 +495,8 @@ fn quaternion(degrees: [f64; 3]) -> [f32; 4] {
 }
 
 fn tilt_degrees(a: Rotation<Car, Sensor>, b: Rotation<Car, Sensor>) -> f64 {
-    let a = a.inverse().rotate(Vector3::new([0., 0., 1.])).components;
-    let b = b.inverse().rotate(Vector3::new([0., 0., 1.])).components;
+    let a = (a.inverse() * Vector3::new(0., 0., 1.)).into_array();
+    let b = (b.inverse() * Vector3::new(0., 0., 1.)).into_array();
     let dot = (0..3)
         .map(|i| f64::from(a[i]) * f64::from(b[i]))
         .sum::<f64>();
@@ -506,8 +506,8 @@ fn tilt_degrees(a: Rotation<Car, Sensor>, b: Rotation<Car, Sensor>) -> f64 {
 }
 
 fn quaternion_degrees(a: Rotation<Car, Sensor>, b: Rotation<Car, Sensor>) -> f64 {
-    let a = a.quaternion();
-    let b = b.quaternion();
+    let a = a.quaternion().into_array();
+    let b = b.quaternion().into_array();
     let dot = (0..4)
         .map(|i| f64::from(a[i]) * f64::from(b[i]))
         .sum::<f64>()

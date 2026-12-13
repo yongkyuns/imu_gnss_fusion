@@ -1,6 +1,8 @@
 use anyhow::{Context, Result, bail};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
+use stack_algebra::robotics::UnitQuaternion;
+use stack_algebra::{Matrix, Vector};
 use std::fs;
 use std::path::Path;
 
@@ -690,40 +692,17 @@ fn geo_param(pos: [f64; 3]) -> GeoParam {
 }
 
 fn euler2dcm_zyx(angles: [f64; 3]) -> [[f64; 3]; 3] {
-    let c = [angles[0].cos(), angles[1].cos(), angles[2].cos()];
-    let s = [angles[0].sin(), angles[1].sin(), angles[2].sin()];
-    [
-        [c[1] * c[0], c[1] * s[0], -s[1]],
-        [
-            s[2] * s[1] * c[0] - c[2] * s[0],
-            s[2] * s[1] * s[0] + c[2] * c[0],
-            c[1] * s[2],
-        ],
-        [
-            s[1] * c[2] * c[0] + s[0] * s[2],
-            s[1] * c[2] * s[0] - c[0] * s[2],
-            c[1] * c[2],
-        ],
-    ]
+    // The path model uses navigation-to-car coordinates; quaternion output
+    // below uses the inverse car-to-navigation convention.
+    UnitQuaternion::<f64>::from_euler_zyx(angles[2], angles[1], angles[0])
+        .map(|q| q.matrix().T().to_rows())
+        .unwrap_or([[f64::NAN; 3]; 3])
 }
 
 fn euler2quat_zyx(angles: [f64; 3]) -> [f64; 4] {
-    let c = [
-        (0.5 * angles[0]).cos(),
-        (0.5 * angles[1]).cos(),
-        (0.5 * angles[2]).cos(),
-    ];
-    let s = [
-        (0.5 * angles[0]).sin(),
-        (0.5 * angles[1]).sin(),
-        (0.5 * angles[2]).sin(),
-    ];
-    [
-        c[0] * c[1] * c[2] + s[0] * s[1] * s[2],
-        c[0] * c[1] * s[2] - s[0] * s[1] * c[2],
-        c[0] * s[1] * c[2] + s[0] * c[1] * s[2],
-        s[0] * c[1] * c[2] - c[0] * s[1] * s[2],
-    ]
+    UnitQuaternion::<f64>::from_euler_zyx(angles[2], angles[1], angles[0])
+        .map(|q| q.quaternion().into_array())
+        .unwrap_or([f64::NAN; 4])
 }
 
 fn euler_angle_range_three_axis(angles: [f64; 3]) -> [f64; 3] {
@@ -753,39 +732,31 @@ fn angle_range_pi(x: f64) -> f64 {
 }
 
 fn mat3_vec(m: [[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
-    [
-        m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
-        m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
-        m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2],
-    ]
+    (Matrix::from_rows(m) * Vector::from_array(v)).into_array()
 }
 
 fn transpose3(m: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
-    [
-        [m[0][0], m[1][0], m[2][0]],
-        [m[0][1], m[1][1], m[2][1]],
-        [m[0][2], m[1][2], m[2][2]],
-    ]
+    Matrix::from_rows(m).T().to_rows()
 }
 
 fn add3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+    (Vector::from_array(a) + Vector::from_array(b)).into_array()
 }
 
 fn sub3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+    (Vector::from_array(a) - Vector::from_array(b)).into_array()
 }
 
 fn scale3(v: [f64; 3], s: f64) -> [f64; 3] {
-    [v[0] * s, v[1] * s, v[2] * s]
+    (Vector::from_array(v) * s).into_array()
 }
 
 fn div3(v: [f64; 3], s: f64) -> [f64; 3] {
-    [v[0] / s, v[1] / s, v[2] / s]
+    (Vector::from_array(v) / s).into_array()
 }
 
 fn norm3(v: [f64; 3]) -> f64 {
-    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+    Vector::from_array(v).norm()
 }
 
 fn clamp3(v: &mut [f64; 3], limit: f64) {
@@ -795,9 +766,7 @@ fn clamp3(v: &mut [f64; 3], limit: f64) {
 }
 
 fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
+    Vector::from_array(a)
+        .cross(&Vector::from_array(b))
+        .into_array()
 }

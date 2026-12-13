@@ -1,9 +1,11 @@
 //! Compare production analytic derivatives with an independent SymPy oracle.
 //! All allocations below are host-test fixture handling, never filter runtime.
 
+use sensor_fusion::navigation::math::{Position, Vector3};
 use sensor_fusion::navigation::measurement::{self, Geometry, Model};
 use sensor_fusion::navigation::prediction::{self, ImuInput, Prediction};
 use sensor_fusion::navigation::state::NominalState;
+use stack_algebra::{Factor, Matrix, Vector};
 use std::collections::BTreeMap;
 
 struct Fixture {
@@ -49,21 +51,22 @@ fn close(label: &str, actual: impl IntoIterator<Item = f64>, expected: &[f64], a
     }
 }
 
+// The committed symbolic fixtures serialize rows, while Matrix stores columns.
+fn row_major<const R: usize, const C: usize>(
+    matrix: &Matrix<R, C>,
+) -> impl Iterator<Item = f64> + '_ {
+    (0..R).flat_map(move |r| (0..C).map(move |c| f64::from(matrix[(r, c)])))
+}
+
 fn matrix<const R: usize, const C: usize>(
     label: &str,
-    actual: &[[f32; C]; R],
+    actual: &Matrix<R, C>,
     expected: &Fixture,
     abs: f64,
     rel: f64,
 ) {
     assert_eq!((expected.rows, expected.columns), (R, C));
-    close(
-        label,
-        actual.iter().flatten().map(|&x| f64::from(x)),
-        &expected.values,
-        abs,
-        rel,
-    );
+    close(label, row_major(actual), &expected.values, abs, rel);
 }
 
 fn state_close(label: &str, actual: &NominalState, expected: &Fixture) {
@@ -86,27 +89,15 @@ fn state_close(label: &str, actual: &NominalState, expected: &Fixture) {
 
 fn input(data: &[f64]) -> ImuInput {
     ImuInput {
-        specific_force: core::array::from_fn(|i| data[i] as f32),
-        angular_rate: core::array::from_fn(|i| data[3 + i] as f32),
+        specific_force: Vector3::from_array(core::array::from_fn(|i| data[i] as f32)),
+        angular_rate: Vector3::from_array(core::array::from_fn(|i| data[3 + i] as f32)),
     }
 }
 
 fn model_close<const M: usize>(label: &str, model: &Model<M>, value: &[f64], h: &[f64], d: &[f64]) {
-    close(label, model.value, value, 2e-5, 0.);
-    close(
-        label,
-        model.h.iter().flatten().map(|&x| f64::from(x)),
-        h,
-        3e-6,
-        4e-6,
-    );
-    close(
-        label,
-        model.d.iter().flatten().map(|&x| f64::from(x)),
-        d,
-        2e-7,
-        4e-6,
-    );
+    close(label, model.value.iter().copied(), value, 2e-5, 0.);
+    close(label, row_major(&model.h), h, 3e-6, 4e-6);
+    close(label, row_major(&model.d), d, 2e-7, 4e-6);
 }
 
 #[test]
@@ -119,8 +110,8 @@ fn single_precision_jacobians_match_independent_symbolic_derivatives() {
         let raw = input(&get("input").values);
         let fixed = &get("geometry").values;
         let geometry = Geometry {
-            antenna_fixed_car: core::array::from_fn(|i| fixed[i] as f32),
-            rear_fixed_car: core::array::from_fn(|i| fixed[3 + i] as f32),
+            antenna_fixed_car: Vector3::from_array(core::array::from_fn(|i| fixed[i] as f32)),
+            rear_fixed_car: Vector3::from_array(core::array::from_fn(|i| fixed[3 + i] as f32)),
         };
         let dt = get("dt").values[0] as f32;
         let epoch = get("epoch").values[0] as f32;
@@ -147,7 +138,7 @@ fn single_precision_jacobians_match_independent_symbolic_derivatives() {
         );
         close(
             "dense time derivative",
-            dense.time_derivative.map(f64::from),
+            dense.time_derivative.iter().copied().map(f64::from),
             &get("dense_time_derivative").values,
             3e-6,
             4e-6,
@@ -195,7 +186,7 @@ fn single_precision_jacobians_match_independent_symbolic_derivatives() {
         let integrated = step.integrated_constraints(&geometry);
         close(
             "constraint integral",
-            integrated.value,
+            integrated.value.iter().copied(),
             &get("integral_value").values,
             2e-6,
             3e-6,
@@ -223,10 +214,10 @@ fn single_precision_jacobians_match_independent_symbolic_derivatives() {
             &get("gnss_d").values,
         );
 
-        let (gravity, gradient) = prediction::gravity(state.x_e.components);
+        let (gravity, gradient) = prediction::gravity(state.x_e);
         close(
             "gravity",
-            gravity.map(f64::from),
+            gravity.as_vector().iter().copied().map(f64::from),
             &get("gravity").values,
             4e-6,
             0.,
@@ -248,7 +239,8 @@ fn single_precision_jacobians_match_independent_symbolic_derivatives() {
             2e-6,
             4e-6,
         );
-        let correction = core::array::from_fn(|i| get("correction").values[i] as f32);
+        let correction =
+            Vector::from_array(core::array::from_fn(|i| get("correction").values[i] as f32));
         matrix(
             "rotation reset",
             &sensor_fusion::navigation::state::reset_jacobian(&correction),
@@ -274,7 +266,7 @@ fn single_precision_prediction_has_second_order_convergence_above_roundoff() {
             state = Prediction::new(&state, raw, 1. / count as f32).unwrap().end;
         }
         errors[index] = (0..3)
-            .map(|i| (f64::from(state.v_e.components[i]) - reference[3 + i]).powi(2))
+            .map(|i| (f64::from(state.v_e[i]) - reference[3 + i]).powi(2))
             .sum::<f64>()
             .sqrt();
     }
@@ -298,13 +290,14 @@ fn single_precision_gravity_matches_symbolic_world_grid() {
     {
         let values: Vec<f64> = line.split(',').map(|x| x.parse().unwrap()).collect();
         assert_eq!(values.len(), 18);
-        let (gravity, gradient) = prediction::gravity([values[3], values[4], values[5]]);
+        let (gravity, gradient) =
+            prediction::gravity(Position::from_array([values[3], values[4], values[5]]));
         for i in 0..3 {
             maximum_gravity_error =
                 maximum_gravity_error.max((f64::from(gravity[i]) - values[6 + i]).abs());
             for j in 0..3 {
                 maximum_gradient_error = maximum_gradient_error
-                    .max((f64::from(gradient[i][j]) - values[9 + 3 * i + j]).abs());
+                    .max((f64::from(gradient[(i, j)]) - values[9 + 3 * i + j]).abs());
             }
         }
         count += 1;
@@ -321,13 +314,14 @@ fn single_precision_gravity_matches_symbolic_world_grid() {
 fn udu_preserves_small_directions_beside_large_single_precision_variances() {
     use sensor_fusion::navigation::covariance::Udu;
     // The independent factor carries information that a rounded dense P can lose.
-    let mut factor = [
+    let factor = [
         [1e3_f32, 0., 0., 0.],
         [1e3, 1e-2, 0., 0.],
         [0., 0., 1e-3, 0.],
         [0., 0., 1e-3, 1e-7],
     ];
     let reference = factor;
+    let mut factor = Factor::from_view(&Matrix::from_rows(factor));
     let ud = Udu::from_factor_in_place(&mut factor, 4).unwrap();
     assert!(ud.pivots().iter().all(|x| x.is_finite() && *x > 0.));
     let restored = ud.to_covariance();
@@ -336,7 +330,7 @@ fn udu_preserves_small_directions_beside_large_single_precision_variances() {
             let expected: f64 = (0..4)
                 .map(|k| f64::from(reference[i][k]) * f64::from(reference[j][k]))
                 .sum();
-            let error = (f64::from(restored[i][j]) - expected).abs();
+            let error = (f64::from(restored[(i, j)]) - expected).abs();
             assert!(
                 error <= 4e-7 * expected.abs().max(1e-14),
                 "({i},{j}) {error}"
@@ -352,10 +346,10 @@ fn udu_preserves_small_directions_beside_large_single_precision_variances() {
     ];
     let mut rotated = ud;
     for _ in 0..100 {
-        rotated = rotated.transform(&transform).unwrap();
+        rotated = rotated.transform(&Matrix::from_rows(transform)).unwrap();
         assert!(rotated.pivots().iter().all(|x| x.is_finite() && *x >= 0.));
     }
-    for (expected, actual) in ud.variances().iter().zip(rotated.variances()) {
+    for (expected, actual) in ud.variances().iter().zip(rotated.variances().iter()) {
         assert!((expected - actual).abs() <= 1e-4 * expected.abs());
     }
 }
@@ -384,33 +378,33 @@ fn full_conditioning_updates_correlated_unobserved_coordinates_and_retains_indep
     }
 
     let full = condition(&mut example(true), [None; 4], &[false; 21]).unwrap();
-    assert!((full.gain[0][0] - 0.64).abs() < 2e-7);
-    assert!((full.delta[0] - 0.64).abs() < 2e-7);
-    assert!((full.delta[15] - 0.8).abs() < 2e-7);
-    let covariance = full.covariance.to_covariance();
+    assert!((full.estimate.gain[(0, 0)] - 0.64).abs() < 2e-7);
+    assert!((full.estimate.delta[0] - 0.64).abs() < 2e-7);
+    assert!((full.estimate.delta[15] - 0.8).abs() < 2e-7);
+    let covariance = full.estimate.covariance.to_covariance();
     for (row, column, expected) in [(0, 0, 0.488), (0, 15, 0.16), (15, 15, 0.2)] {
-        assert!((covariance[row][column] - expected).abs() < 3e-7);
+        assert!((covariance[(row, column)] - expected).abs() < 3e-7);
     }
-    assert_eq!(full.delta[19], 0.);
-    assert!((covariance[19][19] - 2.).abs() < 5e-7);
+    assert_eq!(full.estimate.delta[19], 0.);
+    assert!((covariance[(19, 19)] - 2.).abs() < 5e-7);
 
     // Freezing a parameter is an explicit configuration choice, never inferred
     // from the observation's name. Its mean freezes but uncertainty remains.
     let mut considered = [false; 21];
     considered[0] = true;
     let held = condition(&mut example(true), [None; 4], &considered).unwrap();
-    assert_eq!(held.delta[0], 0.);
-    assert!((held.delta[15] - 0.8).abs() < 2e-7);
-    let covariance = held.covariance.to_covariance();
-    assert!((covariance[0][0] - 1.).abs() < 2e-7);
-    assert!((covariance[0][15] - 0.16).abs() < 3e-7);
-    assert!((covariance[15][15] - 0.2).abs() < 3e-7);
+    assert_eq!(held.estimate.delta[0], 0.);
+    assert!((held.estimate.delta[15] - 0.8).abs() < 2e-7);
+    let covariance = held.estimate.covariance.to_covariance();
+    assert!((covariance[(0, 0)] - 1.).abs() < 2e-7);
+    assert!((covariance[(0, 15)] - 0.16).abs() < 3e-7);
+    assert!((covariance[(15, 15)] - 0.2).abs() < 3e-7);
 
     let independent = condition(&mut example(false), [None; 4], &[false; 21]).unwrap();
-    assert_eq!(independent.delta[0], 0.);
-    assert_eq!(independent.covariance.variances()[0], 1.);
-    assert_eq!(independent.delta[19], 0.);
-    assert!((independent.covariance.variances()[19] - 2.).abs() < 5e-7);
+    assert_eq!(independent.estimate.delta[0], 0.);
+    assert_eq!(independent.estimate.covariance.variances()[0], 1.);
+    assert_eq!(independent.estimate.delta[19], 0.);
+    assert!((independent.estimate.covariance.variances()[19] - 2.).abs() < 5e-7);
 }
 
 mod scenarios {
@@ -426,10 +420,13 @@ mod scenarios {
     fn config() -> FilterConfig {
         FilterConfig {
             noise: NoiseModel {
-                imu: SpectralDensity::diagonal([0.01, 0.01, 0.01, 1e-6, 1e-6, 1e-6]).unwrap(),
-                bias_clock: SpectralDensity::diagonal([0.; 7]).unwrap(),
-                rear_axle: SpectralDensity::diagonal([0.04; 2]).unwrap(),
-                gyro_turn: SpectralDensity::diagonal([4e-6; 2]).unwrap(),
+                imu: SpectralDensity::diagonal(Vector::from_array([
+                    0.01, 0.01, 0.01, 1e-6, 1e-6, 1e-6,
+                ]))
+                .unwrap(),
+                bias_clock: SpectralDensity::diagonal(Vector::from_array([0.; 7])).unwrap(),
+                rear_axle: SpectralDensity::diagonal(Vector::from_array([0.04; 2])).unwrap(),
+                gyro_turn: SpectralDensity::diagonal(Vector::from_array([4e-6; 2])).unwrap(),
             },
             geometry: Geometry::default(),
             gates: InnovationGates::probability_999(),
@@ -445,8 +442,8 @@ mod scenarios {
         values[16] = 1.;
         let state = NominalState::from_array(values).unwrap();
         let input = ImuInput {
-            specific_force: prediction::gravity(state.x_e.components).0.map(|x| -x),
-            angular_rate: EARTH_RATE,
+            specific_force: Vector3::from_vector((-prediction::gravity(state.x_e).0).into_vector()),
+            angular_rate: Vector3::from_vector(EARTH_RATE.into_vector()),
         };
         (state, input)
     }
@@ -459,7 +456,7 @@ mod scenarios {
         variances[15..18].fill(0.04);
         variances[18] = 0.01;
         variances[19..].fill(0.25);
-        Udu::from_diagonal(variances).unwrap()
+        Udu::from_diagonal(Vector::from_array(variances)).unwrap()
     }
 
     fn interval(filter: &NavigationFilter, raw: ImuInput, dt: f64) -> ImuInterval {
@@ -476,7 +473,7 @@ mod scenarios {
         // This scenario has surveyed, colocated geometry. Unknown antenna height
         // would correctly retain a position/height ambiguity at fixed attitude.
         let mut variances = prior().variances();
-        variances[19..].fill(0.);
+        variances.as_mut_slice()[19..].fill(0.);
         let mut filter =
             NavigationFilter::new(config(), state, Udu::from_diagonal(variances).unwrap(), 0.)
                 .unwrap();
@@ -496,10 +493,12 @@ mod scenarios {
         let fix = GnssObservation {
             velocity_projection: sensor_fusion::navigation::VelocityProjection::Ecef,
             stamp_s: event.end_s,
-            position_e: state.x_e.components,
-            velocity_e: [0.; 3],
-            covariance: MeasurementCovariance::diagonal([0.25, 0.25, 0.25, 0.04, 0.04, 0.04])
-                .unwrap(),
+            position_e: state.x_e,
+            velocity_e: Vector3::from_array([0.; 3]),
+            covariance: MeasurementCovariance::diagonal(Vector::from_array([
+                0.25, 0.25, 0.25, 0.04, 0.04, 0.04,
+            ]))
+            .unwrap(),
         };
         let report = filter
             .step(
@@ -515,9 +514,7 @@ mod scenarios {
         for axis in 0..3 {
             assert!(aided[axis] < 0.3);
             assert!(aided[3 + axis] < 0.05);
-            assert!(
-                (filter.state().x_e.components[axis] - state.x_e.components[axis]).abs() < 1e-4
-            );
+            assert!((filter.state().x_e[axis] - state.x_e[axis]).abs() < 1e-4);
         }
     }
 
@@ -534,7 +531,7 @@ mod scenarios {
             gyro_turn: true,
         };
         let initial_tilt =
-            (state.q_cs.matrix()[2][0].powi(2) + state.q_cs.matrix()[2][1].powi(2)).sqrt();
+            (state.q_cs.matrix()[(2, 0)].powi(2) + state.q_cs.matrix()[(2, 1)].powi(2)).sqrt();
         let mut sensor_attitude_corrected = false;
         let mut gyro_correction_updated = false;
         for _ in 0..150 {
@@ -549,8 +546,11 @@ mod scenarios {
                 )
                 .unwrap();
             assert!(report.diagnostics.blocks[3].accepted);
-            sensor_attitude_corrected |= report.correction[6..9].iter().any(|x| *x != 0.);
-            gyro_correction_updated |= report.correction[12..15].iter().any(|x| *x != 0.);
+            sensor_attitude_corrected |=
+                report.correction.as_slice()[6..9].iter().any(|x| *x != 0.);
+            gyro_correction_updated |= report.correction.as_slice()[12..15]
+                .iter()
+                .any(|x| *x != 0.);
             // These length priors have neither a direct sensitivity nor a
             // covariance connection to this isolated turn-only experiment.
             assert_eq!(filter.state().height_m, 0.8);
@@ -559,7 +559,7 @@ mod scenarios {
         assert!(sensor_attitude_corrected);
         assert!(gyro_correction_updated);
         let mount = filter.state().q_cs.matrix();
-        let final_tilt = (mount[2][0].powi(2) + mount[2][1].powi(2)).sqrt();
+        let final_tilt = (mount[(2, 0)].powi(2) + mount[(2, 1)].powi(2)).sqrt();
         assert!(
             final_tilt < initial_tilt * 0.05,
             "mount tilt {initial_tilt} -> {final_tilt}"
@@ -572,11 +572,16 @@ mod scenarios {
         // Exact stationary zero-rate motion is an unexcited straight-motion case.
         state.rear_distance_m = 1.7;
         let mut cfg = config();
-        cfg.noise.imu = SpectralDensity::diagonal([0.; 6]).unwrap();
+        cfg.noise.imu = SpectralDensity::diagonal(Vector::from_array([0.; 6])).unwrap();
         let mut variances = [0.; 21];
         variances[20] = 0.25;
-        let mut filter =
-            NavigationFilter::new(cfg, state, Udu::from_diagonal(variances).unwrap(), 0.).unwrap();
+        let mut filter = NavigationFilter::new(
+            cfg,
+            state,
+            Udu::from_diagonal(Vector::from_array(variances)).unwrap(),
+            0.,
+        )
+        .unwrap();
         for _ in 0..50 {
             filter
                 .step(
@@ -598,13 +603,18 @@ mod scenarios {
     #[test]
     fn known_trajectory_identifies_positive_clock_delay_with_correct_sign() {
         let (mut state, raw) = stationary();
-        state.v_e.components[0] = 10.;
+        state.v_e[0] = 10.;
         let mut cfg = config();
-        cfg.noise.imu = SpectralDensity::diagonal([0.; 6]).unwrap();
+        cfg.noise.imu = SpectralDensity::diagonal(Vector::from_array([0.; 6])).unwrap();
         let mut variances = [0.; 21];
         variances[18] = 0.05_f32.powi(2);
-        let mut filter =
-            NavigationFilter::new(cfg, state, Udu::from_diagonal(variances).unwrap(), 0.).unwrap();
+        let mut filter = NavigationFilter::new(
+            cfg,
+            state,
+            Udu::from_diagonal(Vector::from_array(variances)).unwrap(),
+            0.,
+        )
+        .unwrap();
         let truth = Prediction::new(&state, raw, 0.1)
             .unwrap()
             .gnss_at(0.08, &Geometry::default())
@@ -612,10 +622,12 @@ mod scenarios {
         let fix = GnssObservation {
             velocity_projection: sensor_fusion::navigation::VelocityProjection::Ecef,
             stamp_s: 0.1,
-            position_e: core::array::from_fn(|i| truth.value[i]),
-            velocity_e: core::array::from_fn(|i| truth.value[3 + i] as f32),
-            covariance: MeasurementCovariance::diagonal([0.0001, 0.0001, 0.0001, 0.01, 0.01, 0.01])
-                .unwrap(),
+            position_e: Position::from_array(core::array::from_fn(|i| truth.value[i])),
+            velocity_e: Vector3::from_array(core::array::from_fn(|i| truth.value[3 + i] as f32)),
+            covariance: MeasurementCovariance::diagonal(Vector::from_array([
+                0.0001, 0.0001, 0.0001, 0.01, 0.01, 0.01,
+            ]))
+            .unwrap(),
         };
         let report = filter
             .step(
@@ -640,16 +652,20 @@ mod scenarios {
         let (state, mut raw) = stationary();
         raw.angular_rate[2] += 0.4;
         let mut cfg = config();
-        cfg.noise.imu = SpectralDensity::diagonal([0.; 6]).unwrap();
+        cfg.noise.imu = SpectralDensity::diagonal(Vector::from_array([0.; 6])).unwrap();
         let mut variances = [0.; 21];
         variances[15] = 0.04;
         variances[16] = 0.04;
         let duration = 2.;
         let expected = 1. / (1. / 0.04 + 0.4_f64.powi(2) * duration / 4e-6);
         for count in [20, 40, 80] {
-            let mut filter =
-                NavigationFilter::new(cfg, state, Udu::from_diagonal(variances).unwrap(), 0.)
-                    .unwrap();
+            let mut filter = NavigationFilter::new(
+                cfg,
+                state,
+                Udu::from_diagonal(Vector::from_array(variances)).unwrap(),
+                0.,
+            )
+            .unwrap();
             for _ in 0..count {
                 filter
                     .step(
@@ -664,7 +680,7 @@ mod scenarios {
                     )
                     .unwrap();
             }
-            for variance in &filter.covariance().variances()[15..17] {
+            for variance in &filter.covariance().variances().as_slice()[15..17] {
                 assert!(
                     (f64::from(*variance) - expected).abs() < expected * 3e-4,
                     "{count} apertures: variance={variance}, expected={expected}"
@@ -676,11 +692,12 @@ mod scenarios {
     #[test]
     fn clock_drift_after_gnss_epoch_is_not_retroactively_observed() {
         let (mut state, raw) = stationary();
-        state.v_e.components[0] = 10.;
+        state.v_e[0] = 10.;
         let mut cfg = config();
-        cfg.noise.imu = SpectralDensity::diagonal([0.; 6]).unwrap();
+        cfg.noise.imu = SpectralDensity::diagonal(Vector::from_array([0.; 6])).unwrap();
         let q = 0.004_f32;
-        cfg.noise.bias_clock = SpectralDensity::diagonal([0., 0., 0., 0., 0., 0., q]).unwrap();
+        cfg.noise.bias_clock =
+            SpectralDensity::diagonal(Vector::from_array([0., 0., 0., 0., 0., 0., q])).unwrap();
         let duration = 0.12_f32;
         let epoch = 0.041_f32;
         let pred = Prediction::new(&state, raw, duration).unwrap();
@@ -689,12 +706,19 @@ mod scenarios {
         let fix = GnssObservation {
             velocity_projection: sensor_fusion::navigation::VelocityProjection::Ecef,
             stamp_s: f64::from(epoch),
-            position_e: core::array::from_fn(|i| observation.value[i]),
-            velocity_e: core::array::from_fn(|i| observation.value[3 + i] as f32),
-            covariance: MeasurementCovariance::diagonal(receiver).unwrap(),
+            position_e: Position::from_array(core::array::from_fn(|i| observation.value[i])),
+            velocity_e: Vector3::from_array(core::array::from_fn(|i| {
+                observation.value[3 + i] as f32
+            })),
+            covariance: MeasurementCovariance::diagonal(Vector::from_array(receiver)).unwrap(),
         };
-        let mut filter =
-            NavigationFilter::new(cfg, state, Udu::from_diagonal([0.; 21]).unwrap(), 0.).unwrap();
+        let mut filter = NavigationFilter::new(
+            cfg,
+            state,
+            Udu::from_diagonal(Vector::from_array([0.; 21])).unwrap(),
+            0.,
+        )
+        .unwrap();
         filter
             .step(
                 interval(&filter, raw, f64::from(duration)),
@@ -707,7 +731,7 @@ mod scenarios {
         // At the acquisition time, clock variance qs is measured through -dh/dt.
         // The independent Brownian increment q(T-s) remains after that snapshot.
         let information: f64 = (0..6)
-            .map(|i| f64::from(observation.h[i][18]).powi(2) / f64::from(receiver[i]))
+            .map(|i| f64::from(observation.h[(i, 18)]).powi(2) / f64::from(receiver[i]))
             .sum();
         let expected = f64::from(q) * f64::from(duration - epoch)
             + 1. / (1. / (f64::from(q) * f64::from(epoch)) + information);
@@ -727,15 +751,11 @@ mod scenarios {
         let raw = input(get("input"));
         let fixed = get("geometry");
         let geometry = Geometry {
-            antenna_fixed_car: core::array::from_fn(|i| fixed[i] as f32),
-            rear_fixed_car: core::array::from_fn(|i| fixed[3 + i] as f32),
+            antenna_fixed_car: Vector3::from_array(core::array::from_fn(|i| fixed[i] as f32)),
+            rear_fixed_car: Vector3::from_array(core::array::from_fn(|i| fixed[3 + i] as f32)),
         };
-        let matrix6 = |key: &str| {
-            core::array::from_fn(|r| core::array::from_fn(|c| get(key)[r * 6 + c] as f32))
-        };
-        let matrix7 = |key: &str| {
-            core::array::from_fn(|r| core::array::from_fn(|c| get(key)[r * 7 + c] as f32))
-        };
+        let matrix6 = |key: &str| Matrix::<6, 6>::from_fn(|r, c| get(key)[r * 6 + c] as f32);
+        let matrix7 = |key: &str| Matrix::<7, 7>::from_fn(|r, c| get(key)[r * 7 + c] as f32);
         let mut calibration = CalibrationPolicy::estimate_all();
         calibration.time_offset = false;
         let cfg = FilterConfig {
@@ -743,13 +763,13 @@ mod scenarios {
                 imu: SpectralDensity::correlated(matrix6("joint_imu_intensity")).unwrap(),
                 bias_clock: SpectralDensity::correlated(matrix7("joint_bias_clock_intensity"))
                     .unwrap(),
-                rear_axle: SpectralDensity::diagonal(core::array::from_fn(|i| {
-                    get("joint_nhc_intensity")[i] as f32
-                }))
+                rear_axle: SpectralDensity::diagonal(Vector::from_array(core::array::from_fn(
+                    |i| get("joint_nhc_intensity")[i] as f32,
+                )))
                 .unwrap(),
-                gyro_turn: SpectralDensity::diagonal(core::array::from_fn(|i| {
-                    get("joint_turn_intensity")[i] as f32
-                }))
+                gyro_turn: SpectralDensity::diagonal(Vector::from_array(core::array::from_fn(
+                    |i| get("joint_turn_intensity")[i] as f32,
+                )))
                 .unwrap(),
             },
             geometry,
@@ -769,16 +789,20 @@ mod scenarios {
         let fix = GnssObservation {
             velocity_projection: sensor_fusion::navigation::VelocityProjection::Ecef,
             stamp_s: get("epoch")[0] + f64::from(state.delay_s),
-            position_e: core::array::from_fn(|i| observed[i]),
-            velocity_e: core::array::from_fn(|i| observed[3 + i] as f32),
+            position_e: Position::from_array(core::array::from_fn(|i| observed[i])),
+            velocity_e: Vector3::from_array(core::array::from_fn(|i| observed[3 + i] as f32)),
             covariance: MeasurementCovariance::correlated(matrix6("joint_receiver_covariance"))
                 .unwrap(),
         };
         let mut other_phase = None;
         for phase in [Phase::CoarseAlignment, Phase::Navigation] {
-            let mut filter =
-                NavigationFilter::new(cfg, state, Udu::from_diagonal(prior_variances).unwrap(), 0.)
-                    .unwrap();
+            let mut filter = NavigationFilter::new(
+                cfg,
+                state,
+                Udu::from_diagonal(Vector::from_array(prior_variances)).unwrap(),
+                0.,
+            )
+            .unwrap();
             filter.set_phase(phase);
             let report = filter
                 .step(
@@ -808,7 +832,7 @@ mod scenarios {
             for i in 0..21 {
                 for j in 0..21 {
                     let scale = (expected[i * 21 + i] * expected[j * 21 + j]).sqrt();
-                    let error = (f64::from(actual[i][j]) - expected[i * 21 + j]).abs();
+                    let error = (f64::from(actual[(i, j)]) - expected[i * 21 + j]).abs();
                     assert!(
                         error <= 5e-5 * scale + 1e-12,
                         "{phase:?} covariance[{i},{j}] error={error}, scale={scale}"
@@ -832,9 +856,9 @@ mod scenarios {
         let fix = GnssObservation {
             velocity_projection: sensor_fusion::navigation::VelocityProjection::Ecef,
             stamp_s: event.end_s,
-            position_e: state.x_e.components.map(|x| x + 100_000.),
-            velocity_e: [1000.; 3],
-            covariance: MeasurementCovariance::diagonal([0.01; 6]).unwrap(),
+            position_e: Position::from_vector(state.x_e.as_vector().map(|x| x + 100_000.)),
+            velocity_e: Vector3::from_array([1000.; 3]),
+            covariance: MeasurementCovariance::diagonal(Vector::from_array([0.01; 6])).unwrap(),
         };
         let report = filter
             .step(
@@ -854,7 +878,7 @@ mod scenarios {
             .covariance()
             .variances()
             .iter()
-            .zip(prediction_only.covariance().variances())
+            .zip(prediction_only.covariance().variances().iter())
         {
             assert!((with_fix - without_fix).abs() <= 2e-6 * without_fix.abs().max(1e-12));
         }
@@ -878,9 +902,9 @@ mod scenarios {
         let mut fix = GnssObservation {
             velocity_projection: sensor_fusion::navigation::VelocityProjection::Ecef,
             stamp_s: event.end_s + 1.,
-            position_e: state.x_e.components,
-            velocity_e: [0.; 3],
-            covariance: MeasurementCovariance::diagonal([0.1; 6]).unwrap(),
+            position_e: state.x_e,
+            velocity_e: Vector3::from_array([0.; 3]),
+            covariance: MeasurementCovariance::diagonal(Vector::from_array([0.1; 6])).unwrap(),
         };
         let original = filter.covariance().to_covariance();
         assert_eq!(
@@ -931,13 +955,18 @@ mod scenarios {
     #[test]
     fn delay_update_outside_supported_aperture_retries_from_the_original_prior() {
         let (mut state, raw) = stationary();
-        state.v_e.components[0] = 10.;
+        state.v_e[0] = 10.;
         let mut cfg = config();
-        cfg.noise.imu = SpectralDensity::diagonal([0.; 6]).unwrap();
+        cfg.noise.imu = SpectralDensity::diagonal(Vector::from_array([0.; 6])).unwrap();
         let mut variances = [0.; 21];
         variances[18] = 0.0025;
-        let mut filter =
-            NavigationFilter::new(cfg, state, Udu::from_diagonal(variances).unwrap(), 0.).unwrap();
+        let mut filter = NavigationFilter::new(
+            cfg,
+            state,
+            Udu::from_diagonal(Vector::from_array(variances)).unwrap(),
+            0.,
+        )
+        .unwrap();
         let mut predicted = filter.clone();
         let event = interval(&filter, raw, 0.1);
         let observation = Prediction::new(&state, raw, 0.1)
@@ -948,14 +977,18 @@ mod scenarios {
             velocity_projection: sensor_fusion::navigation::VelocityProjection::Ecef,
             stamp_s: 0.01,
             // Requires roughly 30 ms extra delay, beyond the retained aperture.
-            position_e: [
+            position_e: Position::from_array([
                 observation.value[0] - 0.3,
                 observation.value[1],
                 observation.value[2],
-            ],
-            velocity_e: core::array::from_fn(|i| observation.value[3 + i] as f32),
-            covariance: MeasurementCovariance::diagonal([0.0001, 0.0001, 0.0001, 0.01, 0.01, 0.01])
-                .unwrap(),
+            ]),
+            velocity_e: Vector3::from_array(core::array::from_fn(|i| {
+                observation.value[3 + i] as f32
+            })),
+            covariance: MeasurementCovariance::diagonal(Vector::from_array([
+                0.0001, 0.0001, 0.0001, 0.01, 0.01, 0.01,
+            ]))
+            .unwrap(),
         };
         let report = filter
             .step(
@@ -998,7 +1031,9 @@ mod scenarios {
         println!("JointFactor65,{}", size_of::<JointFactor<65>>());
         let (mut state, raw) = stationary();
         state.delay_s = 0.005;
-        let receiver = MeasurementCovariance::diagonal([1., 1., 1., 0.04, 0.04, 0.04]).unwrap();
+        let receiver =
+            MeasurementCovariance::diagonal(Vector::from_array([1., 1., 1., 0.04, 0.04, 0.04]))
+                .unwrap();
         for aided in [false, true] {
             let mut filter = NavigationFilter::new(config(), state, prior(), 0.).unwrap();
             filter.set_phase(Phase::Navigation);
@@ -1010,8 +1045,8 @@ mod scenarios {
                     Some(GnssObservation {
                         velocity_projection: sensor_fusion::navigation::VelocityProjection::Ecef,
                         stamp_s: event.end_s,
-                        position_e: state.x_e.components,
-                        velocity_e: [0.; 3],
+                        position_e: state.x_e,
+                        velocity_e: Vector3::from_array([0.; 3]),
                         covariance: receiver,
                     })
                 } else {

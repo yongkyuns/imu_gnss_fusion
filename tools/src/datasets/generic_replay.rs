@@ -4,6 +4,8 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use sensor_fusion::{GnssSample, ImuSample};
+use stack_algebra::robotics::Vector3;
+use stack_algebra::{Matrix, Vector};
 
 #[derive(Clone, Copy, Debug)]
 pub struct GenericImuSample {
@@ -136,16 +138,16 @@ pub fn write_samples(
 pub fn fusion_imu_sample(sample: GenericImuSample) -> ImuSample {
     ImuSample {
         t_s: sample.t_s,
-        gyro_radps: [
+        gyro_radps: Vector3::new(
             sample.gyro_radps[0] as f32,
             sample.gyro_radps[1] as f32,
             sample.gyro_radps[2] as f32,
-        ],
-        accel_mps2: [
+        ),
+        accel_mps2: Vector3::new(
             sample.accel_mps2[0] as f32,
             sample.accel_mps2[1] as f32,
             sample.accel_mps2[2] as f32,
-        ],
+        ),
     }
 }
 
@@ -188,7 +190,7 @@ pub fn fusion_gnss_sample(sample: GenericGnssSample) -> GnssSample {
             covariance[2][1] = ed;
             covariance[2][2] = std[2] * std[2];
         }
-        Some(covariance)
+        Some(Matrix::from_rows(covariance))
     } else {
         None
     };
@@ -199,9 +201,9 @@ pub fn fusion_gnss_sample(sample: GenericGnssSample) -> GnssSample {
         height_m: sample.height_m,
         // Unknown speed remains NaN when no velocity rows are available; it
         // must not become false evidence for stationary initialization.
-        vel_ned_mps: sample.vel_ned_mps.map(|x| x as f32),
-        pos_std_m: sample.pos_std_m.map(|x| x as f32),
-        vel_std_mps: sample.vel_std_mps.map(|x| x as f32),
+        vel_ned_mps: Vector3::from_array(sample.vel_ned_mps.map(|x| x as f32)),
+        pos_std_m: Vector::from_array(sample.pos_std_m.map(|x| x as f32)),
+        vel_std_mps: Vector::from_array(sample.vel_std_mps.map(|x| x as f32)),
         heading_rad: sample.heading_rad.map(|x| x as f32),
         velocity_mode,
         velocity_covariance_ned,
@@ -443,11 +445,11 @@ mod tests {
             receiver.velocity_mode,
             sensor_fusion::VelocityMode::Horizontal
         );
-        assert!(receiver.vel_ned_mps[2].is_nan());
+        assert!(receiver.vel_ned_mps.z.is_nan());
         let covariance = receiver.velocity_covariance_ned.unwrap();
-        assert_eq!(covariance[0], [0.25, 0.04, 0.0]);
-        assert_eq!(covariance[1][0], 0.04);
-        assert_eq!(covariance[2], [0.0; 3]);
+        assert_eq!(covariance.to_rows()[0], [0.25, 0.04, 0.0]);
+        assert_eq!(covariance[(1, 0)], 0.04);
+        assert_eq!(covariance.to_rows()[2], [0.0; 3]);
         let path =
             std::env::temp_dir().join(format!("navigation-covariance-{}.csv", std::process::id()));
         write_gnss_csv(&path, &[sample]).unwrap();
@@ -469,7 +471,11 @@ mod tests {
             receiver.velocity_mode,
             sensor_fusion::VelocityMode::Unavailable
         );
-        assert!(receiver.vel_ned_mps[..2].iter().all(|value| value.is_nan()));
+        assert!(
+            receiver.vel_ned_mps.as_vector().as_slice()[..2]
+                .iter()
+                .all(|value| value.is_nan())
+        );
     }
 
     #[test]

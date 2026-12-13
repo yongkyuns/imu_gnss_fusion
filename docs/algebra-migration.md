@@ -1,0 +1,108 @@
+# Algebra dependency and typed API
+
+`sensor_fusion` uses `stack-algebra` with `default-features = false` and the
+optional `robotics` feature. The dependency owns reusable numerical operations;
+the navigation crate owns physical models, sensor conventions, timing, and
+estimator policy. Both use fixed storage and support builds without an allocator.
+
+## Ownership
+
+| Operation | Owner |
+| --- | --- |
+| Fixed matrices/vectors, operators, named components, constant-coordinate and block access | `stack-algebra` core |
+| Common-noise factor storage, UDU factorization, triangular solves, marginalization, projected covariance, numerical conditioning | `stack-algebra::covariance` |
+| Quaternion algebra, unit rotations, frame-aware vectors/points, skew, Euler conversion/Jacobians, rotation derivatives | `stack-algebra::robotics` and geometry exports |
+| Meaning of ECEF, NED, sensor and car frames; WGS84 conversion and gravity initialization seed | `navigation::math` |
+| State/error ordering, mechanization, noise units, Jacobians of physical observations | Navigation state, prediction, config and measurement modules |
+| Observation gates, considered-parameter selection, diagnostics, aperture retries and state commits | Navigation estimation/filter and streaming facade |
+
+`navigation::covariance` is a compatibility re-export of the shared numerical
+types. `navigation::math` re-exports shared types alongside this application's
+frame names. There is no second quaternion, matrix multiply, or UDU algorithm
+in the production navigation implementation. Independent test calculations
+remain separate so regressions cannot pass by comparing a function with itself.
+
+## Mathematical values in the public API
+
+```rust
+use sensor_fusion::navigation::math::{Car, Rotation, Sensor, Vector3};
+
+let angular_rate_s = Vector3::<Sensor>::new(0.01, -0.02, 0.3);
+let q_cs = Rotation::<Car, Sensor>::from_euler_zyx(0.0, 0.0, 0.1).unwrap();
+let angular_rate_c = q_cs * angular_rate_s;
+let turn_rate = angular_rate_c.z;
+```
+
+`Rotation<To, From>` maps source coordinates into destination coordinates.
+`q_es` and `q_cs` keep their existing meanings. Points and vectors carry their
+frame in the type, and ordinary addition/multiplication checks that frames
+match. A point plus a displacement is a point; adding two points is rejected.
+
+IMU values and corrections are sensor-frame vectors. Receiver velocity is NED
+at the facade and ECEF in the core. Installed lever arms use car-frame vectors.
+ECEF position remains a double-precision point; local errors, rotations,
+Jacobians and covariance remain single precision. This migration does not
+change the state ordering, quaternion convention, physical noise units, or
+filter equations.
+
+Prior standard deviations and error corrections use fixed `Vector` values;
+covariance and Jacobians use fixed `Matrix` values. Typical code uses `.x`,
+`.y`, `.z`, `a * b`, `a + b`, `a.T()`, and borrowed constant-size blocks.
+Large factor products write into destination blocks to control temporary
+storage. Raw arrays remain at explicit CSV, configuration, state serialization,
+LLA and C ABI boundaries. The iOS C ABI layout is unchanged.
+
+## Quaternion work and validation
+
+Raw `Quaternion` multiplication is the Hamilton product and preserves
+magnitude. `Rotation` stores a validated unit quaternion; construction and
+composition maintain that invariant. Rotation, inverse and matrix conversion
+therefore do not normalize it again. `UnitQuaternion` is an alias for the same
+rotation implementation with unspecified frames.
+
+The numerical integration stages still normalize at their original explicit
+points. The homogeneous raw-quaternion matrix expression and its derivative
+are shared library operations, so the derivative does not accidentally include
+an extra normalization. Left corrections and reset Jacobians keep their
+original destination-frame convention.
+
+Quaternion arrays are `[w, x, y, z]`. A core four-component vector is
+`[x, y, z, w]`. Named fields refer directly to the appropriate stored element.
+Rotation coefficients are read-only to preserve the unit invariant; raw
+quaternion and vector coefficients remain writable.
+
+## Compile-time and runtime checks
+
+Fixed matrix multiplication dimensions, incompatible frames, missing vector
+components, and invalid constant coordinates fail at compile time.
+`at::<ROW, COL>()` and `at_mut` have no runtime bounds check.
+`block_at::<ROWS, COLS, ROW, COL>()` and `block_mut_at` establish a constant
+block extent at compile time.
+
+Dynamic observation counts, selected rows and external values still require
+validation. Numerical kernels borrow validated active slices and iterate them
+where possible, avoiding repeated coefficient checks without exposing unsafe
+dynamic indexing. Valid shapes cannot prove that a covariance is positive
+semidefinite or a quaternion is finite; those numerical checks remain explicit.
+
+If an input violates more than one numerical requirement, the first reported
+error can differ from the old implementation because shared conditioning owns
+its validation. Invalid updates still leave persistent filter state unchanged.
+
+## Migration and verification
+
+Consumers replace mathematical arrays with `Vector::from_array`,
+`Matrix::from_rows`, `Vector3::from_array`, and checked `Rotation::new` at their
+input boundaries. Output adapters use `into_array`, `to_rows`, or
+`rotation.quaternion().into_array()`. Manual mounting configuration now accepts
+a validated `Rotation<Car, Sensor>`.
+
+The source change deliberately consumes the library's `0.4` API, including the
+optional geometry feature. The dependency revision and lockfiles identify the
+exact implementation. The symbolic references, test tolerances, recorded-data
+expectations and independent dense covariance calculations are retained.
+
+See [the measured migration results](algebra-migration-performance.md) for
+object sizes, linked Cortex-M code, compiler stack frames, host timing, and the
+limits of those measurements. Fixed storage and zero-cost field access do not
+by themselves establish whole-application execution time or peak stack usage.

@@ -3,17 +3,25 @@ use super::*;
 
 pub fn gyro_turn(state: &NominalState, input: ImuInput, _geometry: &Geometry) -> Model<2> {
     let k = kinematics(state, input);
-    let attitude = scale(mat_mul(k.c_ce, skew(EARTH_RATE)), -1.);
-    let mounting = scale(skew(k.rate_c), -1.);
+    let attitude = -(k.c_ce * skew(EARTH_RATE.as_vector()));
+    let mounting = -skew(k.rate_c.as_vector());
     let mut result = Model::zero();
-    for i in 0..2 {
-        result.value[i] = k.rate_c[i] as f64;
-        for j in 0..3 {
-            result.h[i][6 + j] = attitude[i][j];
-            result.h[i][15 + j] = mounting[i][j];
-            result.h[i][12 + j] = k.c_cs[i][j];
-            result.d[i][3 + j] = k.c_cs[i][j];
-        }
-    }
+    result.value = vector![k.rate_c.x as f64; k.rate_c.y as f64];
+    result
+        .h
+        .block_mut_at::<2, 3, 0, 6>()
+        .copy_from(&attitude.block_at::<2, 3, 0, 0>());
+    result
+        .h
+        .block_mut_at::<2, 3, 0, 12>()
+        .copy_from(&k.c_cs.block_at::<2, 3, 0, 0>());
+    result
+        .h
+        .block_mut_at::<2, 3, 0, 15>()
+        .copy_from(&mounting.block_at::<2, 3, 0, 0>());
+    result
+        .d
+        .block_mut_at::<2, 3, 0, 3>()
+        .copy_from(&k.c_cs.block_at::<2, 3, 0, 0>());
     result
 }
