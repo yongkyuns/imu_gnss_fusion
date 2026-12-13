@@ -19,15 +19,22 @@ mod runtime;
 mod state;
 mod trace_query;
 mod tuning;
+mod uncertainty;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod visual_test;
 #[cfg(target_arch = "wasm32")]
 mod web;
 mod windows;
+mod workspace;
+mod workspace_state;
 
 use runtime::create_app;
+#[cfg(target_arch = "wasm32")]
+use state::NamedText;
 use state::{DataOrigin, TuningPanel};
 #[cfg(target_arch = "wasm32")]
 use web::{
-    NamedText, WebDatasetState, WebInputMode, WebPerf, WebRealDataSource, WebSyntheticNoise,
+    WebDatasetState, WebInputMode, WebPerf, WebRealDataSource, WebSyntheticNoise,
     WebSyntheticScenario,
 };
 
@@ -37,13 +44,13 @@ const SYNTHETIC_TRAJECTORY_MAX_POINTS: usize = 2_000;
 const LOG_Y_FLOOR: f64 = 1.0e-6;
 pub struct App {
     data: PlotData,
+    workspace: workspace_state::WorkspaceState,
+    show_uncertainty: bool,
     ghost_data: Option<PlotData>,
     current_run_key: Option<String>,
     #[cfg(target_arch = "wasm32")]
     pending_run_key: Option<String>,
     has_itow: bool,
-    fps_ema: f32,
-    last_frame_time_s: f64,
     max_points_per_trace: usize,
     ui_theme: UiTheme,
     data_origin: DataOrigin,
@@ -52,7 +59,6 @@ pub struct App {
     map_memory: MapMemory,
     map_center: walkers::Position,
     show_reference: bool,
-    show_align: bool,
     show_heading: bool,
     show_gnss_map: bool,
     show_navigation: bool,
@@ -66,7 +72,9 @@ pub struct App {
     tuning_gnss_outages: GnssOutageConfig,
     tuning_misalignment: VisualizerMountMode,
     tuning_panel: Option<TuningPanel>,
+    #[cfg(not(target_arch = "wasm32"))]
     replay: Option<ReplayState>,
+    #[cfg(not(target_arch = "wasm32"))]
     replay_status: Option<String>,
     #[cfg(target_arch = "wasm32")]
     web_imu_csv: Option<NamedText>,

@@ -20,7 +20,7 @@ use crate::visualizer::pipeline::{FusionTuningConfig, GnssOutageConfig};
 
 const STANDARD_GRAVITY_MPS2: f64 = 9.80665;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize)]
 pub enum SyntheticNoiseMode {
     Truth,
     Low,
@@ -39,7 +39,7 @@ impl SyntheticNoiseMode {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct SyntheticVisualizerConfig {
     pub motion_def: Option<std::path::PathBuf>,
     pub motion_label: String,

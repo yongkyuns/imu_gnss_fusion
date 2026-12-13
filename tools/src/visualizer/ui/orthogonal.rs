@@ -3,6 +3,7 @@
 use eframe::egui;
 
 use crate::visualizer::model::Trace;
+use crate::visualizer::theme::UiPalette;
 
 use super::colors::SeriesColor;
 use super::trace_query::sample_trace_at;
@@ -37,7 +38,7 @@ pub(super) fn draw_orthogonal_views_popup(
         return;
     };
     let screen_rect = ui.ctx().content_rect();
-    let popup_size = egui::vec2(430.0, 218.0);
+    let popup_size = egui::vec2((screen_rect.width() - 32.0).clamp(1.0, 600.0), 260.0);
     let mut pos = pointer_pos + egui::vec2(14.0, 14.0);
     if pos.x + popup_size.x > screen_rect.right() - 8.0 {
         pos.x = pointer_pos.x - popup_size.x - 14.0;
@@ -56,6 +57,7 @@ pub(super) fn draw_orthogonal_views_popup(
                 .inner_margin(egui::Margin::same(8))
                 .show(ui, |ui| {
                     ui.set_min_size(popup_size);
+                    ui.set_max_width(popup_size.x);
                     ui.label(egui::RichText::new(format!("{title}  t={t_s:.2}s")).strong());
                     let rect = ui
                         .allocate_exact_size(
@@ -95,14 +97,21 @@ fn angle_samples_for_axis(
     let prefixes: &[(&str, &str, SeriesColor)] = match kind {
         OrthogonalViewKind::Vehicle => &[
             ("Reference", "Reference", SeriesColor::Reference),
-            ("Synthetic truth", "Reference", SeriesColor::Reference),
-            ("Navigation", "Navigation", SeriesColor::Navigation),
+            ("Synthetic truth", "Synthetic truth", SeriesColor::Reference),
+            ("Navigation", "Navigation filter", SeriesColor::Navigation),
         ],
         OrthogonalViewKind::Mount => &[
             ("Reference mount", "Reference", SeriesColor::Reference),
-            ("Synthetic truth mount", "Reference", SeriesColor::Reference),
-            ("Align", "Align", SeriesColor::Align),
-            ("Navigation mount", "Navigation", SeriesColor::Navigation),
+            (
+                "Synthetic truth mount",
+                "Synthetic truth",
+                SeriesColor::Reference,
+            ),
+            (
+                "Navigation mount",
+                "Navigation filter",
+                SeriesColor::Navigation,
+            ),
         ],
     };
     prefixes
@@ -110,11 +119,13 @@ fn angle_samples_for_axis(
         .copied()
         .filter_map(|(prefix, label, color)| {
             find_angle_trace(traces, prefix, axis, kind).and_then(|trace| {
-                sample_trace_at(trace, t_s).map(|angle_deg| AttitudeSeriesSample {
-                    label,
-                    color,
-                    angle_deg,
-                })
+                sample_trace_at(trace, t_s)
+                    .filter(|angle_deg| angle_deg.is_finite())
+                    .map(|angle_deg| AttitudeSeriesSample {
+                        label,
+                        color,
+                        angle_deg,
+                    })
             })
         })
         .fold(Vec::<AttitudeSeriesSample>::new(), |mut out, sample| {
@@ -131,20 +142,20 @@ fn find_angle_trace<'a>(
     axis: AttitudeAxis,
     kind: OrthogonalViewKind,
 ) -> Option<&'a Trace> {
-    let axis_token = match axis {
-        AttitudeAxis::Roll => "roll",
-        AttitudeAxis::Pitch => "pitch",
-        AttitudeAxis::Yaw => "yaw",
+    let axis_suffix = match axis {
+        AttitudeAxis::Roll => "roll [deg]",
+        AttitudeAxis::Pitch => "pitch [deg]",
+        AttitudeAxis::Yaw => "yaw [deg]",
     };
     traces.iter().copied().find(|trace| {
         let name = trace.name.as_str();
         name.starts_with(prefix)
-            && name.contains(axis_token)
+            && name.ends_with(axis_suffix)
             && match kind {
                 OrthogonalViewKind::Vehicle => {
                     !name.contains("mount") && !name.contains("residual")
                 }
-                OrthogonalViewKind::Mount => name.contains("mount") || name.starts_with("Align"),
+                OrthogonalViewKind::Mount => name.contains("mount"),
             }
     })
 }
@@ -182,7 +193,12 @@ fn draw_angle_axis_view(
         return;
     }
 
-    let figure_rect = rect.shrink2(egui::vec2(8.0, 24.0));
+    let legend_row_height = 27.0;
+    let legend_height = legend_row_height * samples.len() as f32;
+    let figure_rect = egui::Rect::from_min_max(
+        rect.left_top() + egui::vec2(8.0, 26.0),
+        rect.right_bottom() - egui::vec2(8.0, legend_height + 8.0),
+    );
     let scale = figure_rect.width().min(figure_rect.height()).max(1.0);
     let center = figure_rect.center() + egui::vec2(0.0, -4.0);
     draw_zero_angle_axis(painter, center, scale, axis, &visuals);
@@ -198,25 +214,28 @@ fn draw_angle_axis_view(
         );
     }
 
-    let mut y = rect.bottom() - 14.0 * samples.len() as f32 - 3.0;
+    let mut y = rect.bottom() - legend_height - 3.0;
     for sample in samples {
         painter.text(
-            egui::pos2(rect.left() + 7.0, y),
-            egui::Align2::LEFT_TOP,
-            format!("{} {:+.1} deg", sample.label, sample.angle_deg),
-            egui::FontId::proportional(10.5),
+            egui::pos2(rect.center().x, y),
+            egui::Align2::CENTER_TOP,
+            sample.label,
+            egui::FontId::proportional(11.5),
             sample.color.resolve(&visuals),
         );
-        y += 14.0;
+        painter.text(
+            egui::pos2(rect.center().x, y + 13.0),
+            egui::Align2::CENTER_TOP,
+            format!("{:+.1} deg", sample.angle_deg),
+            egui::FontId::monospace(11.5),
+            sample.color.resolve(&visuals),
+        );
+        y += legend_row_height;
     }
 }
 
 fn orthogonal_panel_stroke(visuals: &egui::Visuals) -> egui::Color32 {
-    if visuals.dark_mode {
-        egui::Color32::from_gray(58)
-    } else {
-        egui::Color32::from_rgb(185, 176, 164)
-    }
+    UiPalette::from_visuals(visuals).outline
 }
 
 fn draw_zero_angle_axis(
@@ -408,4 +427,44 @@ fn draw_rect_vehicle_wheels(
 fn rotate_point(center: egui::Pos2, point: egui::Vec2, angle: f32) -> egui::Pos2 {
     let (sin, cos) = angle.sin_cos();
     center + egui::vec2(point.x * cos - point.y * sin, point.x * sin + point.y * cos)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn orthogonal_views_use_angles_for_each_axis_and_exclude_errors() {
+        let names = [
+            "Navigation roll error [deg]",
+            "Navigation mount roll [deg]",
+            "Navigation roll [deg]",
+            "Navigation pitch [deg]",
+            "Navigation yaw [deg]",
+            "Navigation mount pitch [deg]",
+            "Navigation mount yaw [deg]",
+        ];
+        let traces: Vec<Trace> = names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| Trace {
+                name: (*name).to_string(),
+                points: vec![[1.0, index as f64]],
+            })
+            .collect();
+        let refs: Vec<&Trace> = traces.iter().collect();
+        for (axis, vehicle_value, mount_value) in [
+            (AttitudeAxis::Roll, 2.0, 1.0),
+            (AttitudeAxis::Pitch, 3.0, 5.0),
+            (AttitudeAxis::Yaw, 4.0, 6.0),
+        ] {
+            let vehicle = angle_samples_for_axis(&refs, 1.0, axis, OrthogonalViewKind::Vehicle);
+            let mount = angle_samples_for_axis(&refs, 1.0, axis, OrthogonalViewKind::Mount);
+            assert_eq!(vehicle.len(), 1);
+            assert_eq!(mount.len(), 1);
+            assert_eq!(vehicle[0].label, "Navigation filter");
+            assert_eq!(vehicle[0].angle_deg, vehicle_value);
+            assert_eq!(mount[0].angle_deg, mount_value);
+        }
+    }
 }

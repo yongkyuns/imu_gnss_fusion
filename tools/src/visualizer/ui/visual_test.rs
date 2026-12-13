@@ -1,0 +1,746 @@
+//! Opt-in screenshots of the real egui workspace using an offscreen wgpu target.
+//!
+//! Run with a native graphics adapter (a software Vulkan adapter is sufficient):
+//! `cargo test -p fusion_tools --lib render_workspace_screenshots -- --ignored --nocapture`
+//! PNGs are written to `target/visual-qa`; no browser or display server is used.
+
+use std::io::Read;
+use std::path::Path;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use anyhow::{Context as _, Result};
+use eframe::{App as _, egui, egui_wgpu, wgpu};
+
+use crate::visualizer::model::{PlotData, VisualizerMountMode};
+use crate::visualizer::pipeline::generic::{
+    build_generic_replay_plot_data, parse_generic_replay_csvs_with_optional_motion,
+};
+use crate::visualizer::pipeline::synthetic::{
+    SyntheticNoiseMode, SyntheticVisualizerConfig, build_synthetic_plot_data,
+};
+use crate::visualizer::pipeline::{FusionTuningConfig, GnssOutageConfig};
+use crate::visualizer::theme::{UiDensity, UiTheme};
+
+use super::runtime::create_app;
+use super::workspace_state::{AnalysisPlot, WorkspaceLayout};
+use super::{App, ReplayState};
+
+const VIEWPORT: [u32; 2] = [1440, 1024];
+const SCENARIO: &str = "\
+initial lat=32 lon=120 alt=20 speed=0 yaw=0 pitch=0 roll=0
+wait 20s
+repeat 3 {
+    accelerate 1.0m/s^2 for 8s
+    hold 12s
+    turn left 10dps for 9s
+    hold 12s
+    brake 1.0m/s^2 for 8s
+    hold 11s
+}
+";
+
+fn synthetic_result() -> Result<(PlotData, ReplayState)> {
+    let synthetic = SyntheticVisualizerConfig {
+        motion_def: None,
+        motion_label: "Synthetic city turns".to_owned(),
+        motion_text: Some(SCENARIO.to_owned()),
+        noise_mode: SyntheticNoiseMode::Low,
+        disable_imu_noise: false,
+        disable_gnss_noise: false,
+        seed: 17,
+        mount_rpy_deg: [3.0, -2.0, 1.5],
+        imu_hz: 100.0,
+        gnss_hz: 10.0,
+        gnss_time_shift_ms: 0.0,
+        early_vel_bias_ned_mps: [0.0; 3],
+        early_fault_window_s: None,
+    };
+    let mut filter_cfg = FusionTuningConfig::default();
+    // The synthetic definition supplies the initial car heading independently.
+    filter_cfg.initialization.heading_prior_rad = Some(0.0);
+    let gnss_outages = GnssOutageConfig::default();
+    let data = build_synthetic_plot_data(
+        &synthetic,
+        VisualizerMountMode::Auto,
+        filter_cfg,
+        gnss_outages,
+    )?;
+    Ok((
+        data,
+        ReplayState {
+            bytes: Vec::new(),
+            synthetic: Some(synthetic),
+            max_records: None,
+            misalignment: VisualizerMountMode::Auto,
+            filter_cfg,
+            gnss_outages,
+        },
+    ))
+}
+
+fn recorded_result() -> Result<(PlotData, ReplayState)> {
+    let dataset = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../web/datasets/parking-lot-figure8-nominal-001");
+    let read = |name: &str| -> Result<String> {
+        let file = std::fs::File::open(dataset.join(format!("{name}.csv.gz")))?;
+        let mut text = String::new();
+        flate2::read::GzDecoder::new(file).read_to_string(&mut text)?;
+        Ok(text)
+    };
+    let imu = read("imu")?;
+    let gnss = read("gnss")?;
+    let attitude = read("reference_attitude")?;
+    let mount = read("reference_mount")?;
+    let position = read("reference_position")?;
+    let motion = read("reference_motion")?;
+    let input = parse_generic_replay_csvs_with_optional_motion(
+        &imu,
+        &gnss,
+        Some(&attitude),
+        Some(&mount),
+        Some(&position),
+        Some(&motion),
+    )?;
+    let mut filter_cfg = FusionTuningConfig::default();
+    // Recorded QA has an independent reference pose: use its heading and mount
+    // as the local startup prior, never the receiver course while stationary.
+    let heading = input
+        .reference_attitude
+        .first()
+        .context("reference heading")?;
+    filter_cfg.initialization.heading_prior_rad = Some(heading.yaw_deg.to_radians() as f32);
+    let gnss_outages = GnssOutageConfig::default();
+    let data = build_generic_replay_plot_data(
+        &input,
+        VisualizerMountMode::Manual,
+        filter_cfg,
+        gnss_outages,
+    )?;
+    Ok((
+        data,
+        ReplayState {
+            bytes: imu.into_bytes(),
+            synthetic: None,
+            max_records: None,
+            misalignment: VisualizerMountMode::Manual,
+            filter_cfg,
+            gnss_outages,
+        },
+    ))
+}
+
+fn workspace(
+    data: PlotData,
+    replay: ReplayState,
+    theme: UiTheme,
+    layout: WorkspaceLayout,
+) -> (App, egui::Context) {
+    let context = egui::Context::default();
+    let creation = eframe::CreationContext::_new_kittest(context.clone());
+    let mut app = create_app(&creation, data, false, Some(replay));
+    app.ui_theme = theme;
+    crate::visualizer::theme::apply(&context, UiDensity::Comfortable, theme);
+    app.workspace.layout = layout;
+    app.workspace.show_experiment = false;
+    app.workspace.plots = vec![AnalysisPlot::Heading, AnalysisPlot::MountPitch];
+    app.show_uncertainty = true;
+    (app, context)
+}
+
+fn settled_frame(app: &mut App, context: &egui::Context, viewport: [u32; 2]) -> egui::FullOutput {
+    let mut output = egui::FullOutput::default();
+    let mut frame = eframe::Frame::_new_kittest();
+    for index in 0..4 {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(viewport[0] as f32, viewport[1] as f32),
+            )),
+            time: Some(index as f64 / 60.0),
+            ..Default::default()
+        };
+        output.append(context.run(input, |ctx| app.update(ctx, &mut frame)));
+    }
+    output
+}
+
+fn input_frame(
+    app: &mut App,
+    context: &egui::Context,
+    tick: &mut u32,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    *tick += 1;
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(VIEWPORT[0] as f32, VIEWPORT[1] as f32),
+        )),
+        time: Some(1.0 + *tick as f64 / 30.0),
+        events,
+        ..Default::default()
+    };
+    let mut frame = eframe::Frame::_new_kittest();
+    context.run(input, |ctx| app.update(ctx, &mut frame))
+}
+
+fn painted_label_center(output: &egui::FullOutput, label: &str) -> egui::Pos2 {
+    fn find(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Text(text) if text.galley.text() == label => {
+                Some(text.visual_bounding_rect().center())
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, label)),
+            _ => None,
+        }
+    }
+    output
+        .shapes
+        .iter()
+        .find_map(|shape| {
+            find(&shape.shape, label).filter(|position| shape.clip_rect.contains(*position))
+        })
+        .unwrap_or_else(|| panic!("Visible label not found: {label}"))
+}
+
+fn click_at(
+    app: &mut App,
+    context: &egui::Context,
+    tick: &mut u32,
+    pos: egui::Pos2,
+) -> egui::FullOutput {
+    for pressed in [true, false] {
+        input_frame(
+            app,
+            context,
+            tick,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    // Popups get their final measured geometry on the following frame.
+    input_frame(app, context, tick, Vec::new())
+}
+
+#[test]
+fn pinned_cursor_stays_fixed_while_hover_tooltip_inspects_another_time() -> Result<()> {
+    fn visit(shape: &egui::Shape, f: &mut impl FnMut(&egui::Shape)) {
+        f(shape);
+        if let egui::Shape::Vec(shapes) = shape {
+            for shape in shapes {
+                visit(shape, f);
+            }
+        }
+    }
+    fn cursor_columns(output: &egui::FullOutput, color: egui::Color32) -> Vec<(egui::Rect, f32)> {
+        let mut columns = Vec::new();
+        for clipped in &output.shapes {
+            visit(&clipped.shape, &mut |shape| {
+                if let egui::Shape::Circle(circle) = shape
+                    && circle.fill == color
+                    && circle.radius < 2.0
+                    && clipped.clip_rect.contains(circle.center)
+                    && !columns.iter().any(|(rect, x): &(egui::Rect, f32)| {
+                        *rect == clipped.clip_rect && (*x - circle.center.x).abs() < 0.1
+                    })
+                {
+                    columns.push((clipped.clip_rect, circle.center.x));
+                }
+            });
+        }
+        columns.sort_by(|a, b| a.0.center().x.total_cmp(&b.0.center().x));
+        columns
+    }
+
+    let (data, replay) = synthetic_result()?;
+    let (mut app, context) = workspace(data, replay, UiTheme::Dark, WorkspaceLayout::MapAndPlots);
+    let mut tick = 0;
+    let mut output = input_frame(&mut app, &context, &mut tick, Vec::new());
+    for _ in 0..3 {
+        output = input_frame(&mut app, &context, &mut tick, Vec::new());
+    }
+    let timeline = painted_label_center(&output, "Timeline") + egui::vec2(260.0, 0.0);
+    output = click_at(&mut app, &context, &mut tick, timeline);
+    let pinned = app.workspace.pinned_t_s.expect("timeline pinned a time");
+    let color = super::colors::shared_cursor_color(&context.style().visuals);
+    let before = cursor_columns(&output, color);
+    assert_eq!(before.len(), 2, "both selected plots paint a shared cursor");
+    let (target, pinned_x) = before[1];
+    let line_color =
+        super::colors::trace_color("Navigation mount pitch [deg]", &context.style().visuals);
+    let mut candidates = Vec::new();
+    for clipped in &output.shapes {
+        if clipped.clip_rect != target {
+            continue;
+        }
+        visit(&clipped.shape, &mut |shape| {
+            if let egui::Shape::Path(path) = shape
+                && matches!(&path.stroke.color, egui::epaint::ColorMode::Solid(color) if *color == line_color)
+            {
+                candidates.extend(path.points.iter().copied().filter(|point| {
+                    target.contains(*point) && (point.x - pinned_x).abs() > target.width() * 0.25
+                }));
+            }
+        });
+    }
+    let hover = candidates
+        .into_iter()
+        .min_by(|a, b| {
+            let desired = target.left() + target.width() * 0.8;
+            (a.x - desired).abs().total_cmp(&(b.x - desired).abs())
+        })
+        .expect("a visible trace point away from the pinned time");
+    input_frame(
+        &mut app,
+        &context,
+        &mut tick,
+        vec![egui::Event::PointerMoved(hover)],
+    );
+    // A new egui tooltip area first performs an invisible sizing pass. Keep
+    // the pointer in place for the next frame before inspecting its paint.
+    output = input_frame(&mut app, &context, &mut tick, Vec::new());
+    let after = cursor_columns(&output, color);
+    for (rect, x) in before {
+        let (_, current_x) = after
+            .iter()
+            .find(|(current_rect, _)| *current_rect == rect)
+            .expect("shared cursor remains painted");
+        assert!(
+            (current_x - x).abs() < 0.5,
+            "hover must not move a pinned shared cursor"
+        );
+    }
+    assert_eq!(app.active_cursor(), Some(pinned));
+    let mut inspected_time = None;
+    for clipped in &output.shapes {
+        visit(&clipped.shape, &mut |shape| {
+            if let egui::Shape::Text(text) = shape {
+                inspected_time = text
+                    .galley
+                    .text()
+                    .lines()
+                    .find_map(|line| {
+                        line.strip_prefix("x = ")
+                            .and_then(|time| time.parse::<f64>().ok())
+                    })
+                    .or(inspected_time);
+            }
+        });
+    }
+    assert!(
+        (inspected_time.expect("hover tooltip still reports its local time") - pinned).abs() > 1.0
+    );
+    Ok(())
+}
+
+#[test]
+fn workspace_controls_respond_to_pointer_and_keyboard_input() -> Result<()> {
+    let (data, replay) = synthetic_result()?;
+    let (mut app, context) = workspace(data, replay, UiTheme::Dark, WorkspaceLayout::MapAndPlots);
+    let mut output = settled_frame(&mut app, &context, VIEWPORT);
+    let mut tick = 0;
+    let position = painted_label_center(&output, "±3σ");
+    output = click_at(&mut app, &context, &mut tick, position);
+    assert!(
+        !app.show_uncertainty,
+        "Uncertainty checkbox should hide bands"
+    );
+    let position = painted_label_center(&output, "±3σ");
+    output = click_at(&mut app, &context, &mut tick, position);
+    assert!(
+        app.show_uncertainty,
+        "Uncertainty checkbox should restore bands"
+    );
+
+    let position = painted_label_center(&output, "Layout");
+    output = click_at(&mut app, &context, &mut tick, position);
+    let position = painted_label_center(&output, "Plots beside map");
+    click_at(&mut app, &context, &mut tick, position);
+    assert_eq!(app.workspace.layout, WorkspaceLayout::SideBySide);
+    // Close the layout popup with an outside click before another menu opens.
+    output = click_at(&mut app, &context, &mut tick, egui::pos2(400.0, 65.0));
+
+    let position = painted_label_center(&output, "Plots · 2");
+    output = click_at(&mut app, &context, &mut tick, position);
+    let position = painted_label_center(&output, "Car roll · deg");
+    click_at(&mut app, &context, &mut tick, position);
+    assert!(app.workspace.plots.contains(&AnalysisPlot::Roll));
+    assert_eq!(app.workspace.plots.len(), 3);
+    output = click_at(&mut app, &context, &mut tick, egui::pos2(400.0, 65.0));
+
+    let position = painted_label_center(&output, "Arrange");
+    output = click_at(&mut app, &context, &mut tick, position);
+    let position = painted_label_center(&output, "Move later");
+    output = click_at(&mut app, &context, &mut tick, position);
+    assert_eq!(app.workspace.plots[0], AnalysisPlot::MountPitch);
+    assert_eq!(app.workspace.plots[1], AnalysisPlot::Heading);
+
+    let position = painted_label_center(&output, "Timeline") + egui::vec2(260.0, 0.0);
+    click_at(&mut app, &context, &mut tick, position);
+    let pinned = app
+        .workspace
+        .pinned_t_s
+        .expect("Timeline click should pin a time");
+    let [start, end] = app.workspace.recording_range.expect("recording range");
+    assert!(pinned > start && pinned < end);
+    input_frame(
+        &mut app,
+        &context,
+        &mut tick,
+        vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert_eq!(
+        app.workspace.pinned_t_s, None,
+        "Escape should release the cursor"
+    );
+    output = input_frame(
+        &mut app,
+        &context,
+        &mut tick,
+        vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    let position = painted_label_center(&output, "Layout");
+    output = click_at(&mut app, &context, &mut tick, position);
+    let position = painted_label_center(&output, "Map focus");
+    click_at(&mut app, &context, &mut tick, position);
+    assert_eq!(app.workspace.layout, WorkspaceLayout::MapOnly);
+    output = click_at(&mut app, &context, &mut tick, egui::pos2(400.0, 65.0));
+    let position = painted_label_center(&output, "Timeline") + egui::vec2(260.0, 0.0);
+    click_at(&mut app, &context, &mut tick, position);
+    assert!(app.workspace.pinned_t_s.is_some());
+    output = input_frame(
+        &mut app,
+        &context,
+        &mut tick,
+        vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert_eq!(
+        app.active_cursor(),
+        None,
+        "Map focus must not retain a stale cursor after Escape"
+    );
+    let position = painted_label_center(&output, "Timeline") + egui::vec2(320.0, 0.0);
+    output = click_at(&mut app, &context, &mut tick, position);
+    assert!(app.workspace.pinned_t_s.is_some());
+    let position = painted_label_center(&output, "Pinned");
+    click_at(&mut app, &context, &mut tick, position);
+    assert_eq!(
+        app.active_cursor(),
+        None,
+        "Pinned control should release cursor in Map focus"
+    );
+    Ok(())
+}
+
+#[test]
+fn workspace_layouts_produce_finite_visible_geometry() -> Result<()> {
+    let (data, replay) = synthetic_result()?;
+    assert!(
+        data.navigation_cmp_att
+            .iter()
+            .any(|trace| trace.name == "Navigation yaw [deg]" && trace.points.len() > 10),
+        "visual fixture must initialize navigation"
+    );
+    for theme in [UiTheme::Dark, UiTheme::Light] {
+        for layout in [
+            WorkspaceLayout::MapAndPlots,
+            WorkspaceLayout::SideBySide,
+            WorkspaceLayout::MapOnly,
+        ] {
+            for viewport in [VIEWPORT, [1024, 768]] {
+                let (mut app, context) = workspace(data.clone(), replay.clone(), theme, layout);
+                let output = settled_frame(&mut app, &context, viewport);
+                let primitives = context.tessellate(output.shapes, output.pixels_per_point);
+                assert!(!primitives.is_empty(), "workspace did not paint");
+                let mut visible_vertices = 0;
+                for (primitive_index, primitive) in primitives.iter().enumerate() {
+                    assert!(
+                        primitive.clip_rect.is_finite(),
+                        "{theme:?} {layout:?} {viewport:?} primitive {primitive_index}: {:?}",
+                        primitive.clip_rect
+                    );
+                    if let egui::epaint::Primitive::Mesh(mesh) = &primitive.primitive {
+                        assert!(mesh.is_valid());
+                        for (vertex_index, vertex) in mesh.vertices.iter().enumerate() {
+                            assert!(
+                                vertex.pos.is_finite(),
+                                "{theme:?} {layout:?} {viewport:?} primitive {primitive_index} vertex {vertex_index}/{}: {vertex:?}; clip {:?}; texture {:?}",
+                                mesh.vertices.len(),
+                                primitive.clip_rect,
+                                mesh.texture_id
+                            );
+                            if primitive.clip_rect.contains(vertex.pos) {
+                                visible_vertices += 1;
+                            }
+                        }
+                    }
+                }
+                assert!(
+                    visible_vertices > 100,
+                    "workspace produced no useful content"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a native wgpu adapter; writes screenshots for visual inspection"]
+fn render_workspace_screenshots() -> Result<()> {
+    let output_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/visual-qa");
+    std::fs::create_dir_all(&output_dir)?;
+    let (data, replay) = synthetic_result()?;
+    let mut renderer = pollster::block_on(OffscreenRenderer::new())?;
+    for (theme, theme_name) in [(UiTheme::Dark, "dark"), (UiTheme::Light, "light")] {
+        for (layout, layout_name) in [
+            (WorkspaceLayout::MapAndPlots, "map-plots"),
+            (WorkspaceLayout::SideBySide, "side-by-side"),
+        ] {
+            for viewport in [VIEWPORT, [1024, 768]] {
+                let (mut app, context) = workspace(data.clone(), replay.clone(), theme, layout);
+                let output = settled_frame(&mut app, &context, viewport);
+                let path = output_dir.join(format!(
+                    "workspace-{theme_name}-{layout_name}-{}x{}.png",
+                    viewport[0], viewport[1]
+                ));
+                renderer.save(&context, output, viewport, &path)?;
+                println!("Rendered {}", path.display());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a native wgpu adapter; replays bundled data and requests public map tiles"]
+fn render_geographic_workspace_screenshots() -> Result<()> {
+    let output_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/visual-qa");
+    std::fs::create_dir_all(&output_dir)?;
+    let (data, replay) = recorded_result()?;
+    let mut renderer = pollster::block_on(OffscreenRenderer::new())?;
+    for (theme, theme_name) in [(UiTheme::Dark, "dark"), (UiTheme::Light, "light")] {
+        let (mut app, context) = workspace(
+            data.clone(),
+            replay.clone(),
+            theme,
+            WorkspaceLayout::MapAndPlots,
+        );
+        app.map_tiles = super::maps::map_tiles_from_token("", theme, context.clone());
+        app.workspace.pinned_t_s = Some(70.0);
+        app.workspace.select_range(Some([45.0, 105.0]));
+        if let Some(run) = &mut app.workspace.applied {
+            run.label = "Parking-lot figure eight 001".to_owned();
+        }
+        let mut output = egui::FullOutput::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        // Give the actual map provider time to fetch and decode tiles. A failed
+        // provider still renders the real geographic overlay for inspection.
+        for index in 0..240 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(VIEWPORT[0] as f32, VIEWPORT[1] as f32),
+                )),
+                time: Some(index as f64 / 20.0),
+                ..Default::default()
+            };
+            output.append(context.run(input, |ctx| app.update(ctx, &mut frame)));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let path = output_dir.join(format!("workspace-geographic-{theme_name}.png"));
+        let tile_texture_updates = output
+            .textures_delta
+            .set
+            .iter()
+            .filter(|(id, _)| *id != egui::TextureId::Managed(0))
+            .count();
+        renderer.save(&context, output, VIEWPORT, &path)?;
+        println!(
+            "Rendered {} (tile texture updates: {}, provider requests in progress: {})",
+            path.display(),
+            tile_texture_updates,
+            app.map_tiles.stats().in_progress
+        );
+    }
+    Ok(())
+}
+
+struct OffscreenRenderer {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    renderer: egui_wgpu::Renderer,
+}
+
+impl OffscreenRenderer {
+    async fn new() -> Result<Self> {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::LowPower,
+                force_fallback_adapter: false,
+                compatible_surface: None,
+            })
+            .await
+            .context("No offscreen graphics adapter; install a software Vulkan driver if needed")?;
+        println!("Visual QA adapter: {:?}", adapter.get_info());
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("visual-qa-device"),
+                ..Default::default()
+            })
+            .await?;
+        let renderer = egui_wgpu::Renderer::new(
+            &device,
+            wgpu::TextureFormat::Rgba8Unorm,
+            egui_wgpu::RendererOptions::PREDICTABLE,
+        );
+        Ok(Self {
+            device,
+            queue,
+            renderer,
+        })
+    }
+
+    fn save(
+        &mut self,
+        context: &egui::Context,
+        output: egui::FullOutput,
+        viewport: [u32; 2],
+        path: &Path,
+    ) -> Result<()> {
+        for (id, delta) in &output.textures_delta.set {
+            self.renderer
+                .update_texture(&self.device, &self.queue, *id, delta);
+        }
+        let paint_jobs = context.tessellate(output.shapes, output.pixels_per_point);
+        let size = wgpu::Extent3d {
+            width: viewport[0],
+            height: viewport[1],
+            depth_or_array_layers: 1,
+        };
+        let target = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("visual-qa-target"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = target.create_view(&Default::default());
+        let row_bytes = viewport[0] * 4;
+        let padded_row_bytes = row_bytes.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("visual-qa-readback"),
+            size: u64::from(padded_row_bytes) * u64::from(viewport[1]),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let screen = egui_wgpu::ScreenDescriptor {
+            size_in_pixels: viewport,
+            pixels_per_point: output.pixels_per_point,
+        };
+        let commands = self.renderer.update_buffers(
+            &self.device,
+            &self.queue,
+            &mut encoder,
+            &paint_jobs,
+            &screen,
+        );
+        {
+            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("visual-qa-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            self.renderer
+                .render(&mut pass.forget_lifetime(), &paint_jobs, &screen);
+        }
+        encoder.copy_texture_to_buffer(
+            target.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded_row_bytes),
+                    rows_per_image: None,
+                },
+            },
+            size,
+        );
+        self.queue.submit(
+            commands
+                .into_iter()
+                .chain(std::iter::once(encoder.finish())),
+        );
+        let (sender, receiver) = mpsc::channel();
+        readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let _ = sender.send(result);
+            });
+        self.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(Duration::from_secs(30)),
+        })?;
+        receiver.recv_timeout(Duration::from_secs(30))??;
+        let mapped = readback.slice(..).get_mapped_range();
+        let pixels: Vec<u8> = mapped
+            .chunks_exact(padded_row_bytes as usize)
+            .flat_map(|row| row[..row_bytes as usize].iter().copied())
+            .collect();
+        image::save_buffer(
+            path,
+            &pixels,
+            viewport[0],
+            viewport[1],
+            image::ColorType::Rgba8,
+        )?;
+        drop(mapped);
+        readback.unmap();
+        for id in &output.textures_delta.free {
+            self.renderer.free_texture(id);
+        }
+        Ok(())
+    }
+}

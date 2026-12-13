@@ -20,7 +20,7 @@ use crate::visualizer::math::{ecef_to_ned, lla_to_ecef, quat_rpy_deg};
 use crate::visualizer::model::{
     HeadingSample, MapCursorSample, PlotData, RoadEventKind, RoadEventSample, RoadSegmentSample,
     StateContribution, StateCorrelation, Trace, TripEventCountsSample, TripSummarySample,
-    UpdateInspectorSample, VisualizerMountMode,
+    UpdateInspectorSample, VisualizerMountMode, time_gap_limit_from_steps,
 };
 use crate::visualizer::pipeline::reference::{
     final_reference_mount_rpy, mount_series_from_legacy_samples, reference_mount_seed_q_cs,
@@ -62,6 +62,15 @@ struct RoadEventMotionTraces {
     lateral_accel_mps2: Vec<[f64; 2]>,
     roughness_rms_mps2: Vec<[f64; 2]>,
     roughness_vertical_bandpass_mps2: Vec<[f64; 2]>,
+}
+
+/// Display uncertainties derived from the 21-coordinate navigation covariance.
+/// Euler marginals are separate projections, not additional filter states.
+#[derive(Default)]
+struct NavigationUncertaintyTraces {
+    state_sigma: [Vec<[f64; 2]>; 21],
+    car_euler_sigma: [Vec<[f64; 2]>; 3],
+    mount_euler_sigma: [Vec<[f64; 2]>; 3],
 }
 
 struct VisualLongitudinalAccelEma {
@@ -221,34 +230,104 @@ impl<'a> GenericReplayRunContext<'a> {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct ReplayOutputSampling {
     imu_stride: usize,
+    // Original input indices and timestamps on either side of a missing interval.
+    imu_gaps: Vec<(usize, [f64; 2])>,
 }
 
 impl ReplayOutputSampling {
     fn for_replay(replay: &GenericReplayInput) -> Self {
         #[cfg(target_arch = "wasm32")]
-        {
-            let imu_stride = replay
-                .imu
-                .len()
-                .div_ceil(WEB_BUILD_MAX_POINTS_PER_TRACE)
-                .max(1);
-            Self { imu_stride }
-        }
+        let point_limit = WEB_BUILD_MAX_POINTS_PER_TRACE;
         #[cfg(not(target_arch = "wasm32"))]
-        {
-            let _ = replay;
-            Self { imu_stride: 1 }
+        let point_limit = usize::MAX;
+        Self::for_imu(&replay.imu, point_limit)
+    }
+
+    fn for_imu(imu: &[GenericImuSample], point_limit: usize) -> Self {
+        let imu_stride = imu.len().div_ceil(point_limit.max(1)).max(1);
+        let mut imu_gaps = Vec::new();
+        if imu_stride > 1 {
+            let limit =
+                time_gap_limit_from_steps(imu.windows(2).map(|pair| pair[1].t_s - pair[0].t_s));
+            if limit > 0.0 {
+                imu_gaps.extend(imu.windows(2).enumerate().filter_map(|(index, pair)| {
+                    let [before, after] = [pair[0].t_s, pair[1].t_s];
+                    (before.is_finite() && after.is_finite() && after - before > limit)
+                        .then_some((index + 1, [before, after]))
+                }));
+            }
+        }
+        Self {
+            imu_stride,
+            imu_gaps,
         }
     }
 
-    fn keep_imu(self, index: usize, total: usize) -> bool {
+    fn keep_imu(&self, index: usize, total: usize) -> bool {
         self.imu_stride <= 1
             || index == 0
             || index + 1 == total
             || index.is_multiple_of(self.imu_stride)
+            || self
+                .imu_gaps
+                .binary_search_by_key(&index, |gap| gap.0)
+                .is_ok()
+            || self
+                .imu_gaps
+                .binary_search_by_key(&(index + 1), |gap| gap.0)
+                .is_ok()
+    }
+
+    fn preserve_imu_gaps(&self, data: &mut PlotData) {
+        if self.imu_gaps.is_empty() {
+            return;
+        }
+        // The filter still receives every input sample. Only the sampled render
+        // product gains missing-data boundaries; independent reference/GNSS
+        // channels must not inherit an IMU recording gap.
+        for group in [
+            &mut data.imu_raw_gyro,
+            &mut data.imu_raw_accel,
+            &mut data.vehicle_motion_gyro,
+            &mut data.vehicle_motion_accel,
+            &mut data.navigation_cmp_pos,
+            &mut data.navigation_cmp_vel,
+            &mut data.navigation_cmp_att,
+            &mut data.navigation_bias_gyro,
+            &mut data.navigation_bias_accel,
+            &mut data.navigation_cov_bias,
+            &mut data.navigation_cov_nonbias,
+            &mut data.navigation_mount_sigma,
+            &mut data.navigation_misalignment,
+        ] {
+            for trace in group {
+                if trace.points.is_empty()
+                    || !(trace.name.starts_with("Navigation ")
+                        || trace.name.starts_with("Raw IMU "))
+                {
+                    continue;
+                }
+                let points = std::mem::take(&mut trace.points);
+                trace.points.reserve(points.len() + self.imu_gaps.len());
+                let mut gaps = self.imu_gaps.iter().peekable();
+                for point in points {
+                    while let Some((_, [before, after])) = gaps.peek()
+                        && *after <= point[0]
+                    {
+                        if trace.points.last().is_some_and(|previous| {
+                            previous[0] <= *before && previous[1].is_finite()
+                        }) {
+                            trace.points.push([0.5 * before + 0.5 * after, f64::NAN]);
+                        }
+                        gaps.next();
+                    }
+                    trace.points.push(point);
+                }
+            }
+        }
     }
 }
 
@@ -522,7 +601,7 @@ fn build_generic_replay_plot_data_impl(
     let mut navigation_baz = Vec::new();
     let mut navigation_motion_gyro: [Vec<[f64; 2]>; 3] = std::array::from_fn(|_| Vec::new());
     let mut navigation_motion_accel: [Vec<[f64; 2]>; 3] = std::array::from_fn(|_| Vec::new());
-    let mut navigation_cov: [Vec<[f64; 2]>; 21] = std::array::from_fn(|_| Vec::new());
+    let mut navigation_cov = NavigationUncertaintyTraces::default();
     let mut navigation_mount_dx: [Vec<[f64; 2]>; 3] = std::array::from_fn(|_| Vec::new());
     let mut navigation_nhc_mount_dx: [Vec<[f64; 2]>; 6] = std::array::from_fn(|_| Vec::new());
     let mut navigation_nhc_innovation: [Vec<[f64; 2]>; 2] = std::array::from_fn(|_| Vec::new());
@@ -1090,42 +1169,54 @@ fn build_generic_replay_plot_data_impl(
         navigation_cov_bias: vec![
             Trace {
                 name: "Navigation accelerometer correction sigma X [m/s^2]".to_string(),
-                points: navigation_cov[9].clone(),
+                points: navigation_cov.state_sigma[9].clone(),
             },
             Trace {
                 name: "Navigation accelerometer correction sigma Y [m/s^2]".to_string(),
-                points: navigation_cov[10].clone(),
+                points: navigation_cov.state_sigma[10].clone(),
             },
             Trace {
                 name: "Navigation accelerometer correction sigma Z [m/s^2]".to_string(),
-                points: navigation_cov[11].clone(),
+                points: navigation_cov.state_sigma[11].clone(),
             },
             Trace {
                 name: "Navigation gyro correction sigma X [deg/s]".to_string(),
-                points: sigma_rad_points_to_deg(&navigation_cov[12]),
+                points: sigma_rad_points_to_deg(&navigation_cov.state_sigma[12]),
             },
             Trace {
                 name: "Navigation gyro correction sigma Y [deg/s]".to_string(),
-                points: sigma_rad_points_to_deg(&navigation_cov[13]),
+                points: sigma_rad_points_to_deg(&navigation_cov.state_sigma[13]),
             },
             Trace {
                 name: "Navigation gyro correction sigma Z [deg/s]".to_string(),
-                points: sigma_rad_points_to_deg(&navigation_cov[14]),
+                points: sigma_rad_points_to_deg(&navigation_cov.state_sigma[14]),
             },
         ],
         navigation_cov_nonbias: navigation_nonbias_sigma_traces(&navigation_cov),
         navigation_mount_sigma: vec![
             Trace {
                 name: "Navigation mount psi_c X sigma [deg]".to_string(),
-                points: sigma_rad_points_to_deg(&navigation_cov[15]),
+                points: sigma_rad_points_to_deg(&navigation_cov.state_sigma[15]),
             },
             Trace {
                 name: "Navigation mount psi_c Y sigma [deg]".to_string(),
-                points: sigma_rad_points_to_deg(&navigation_cov[16]),
+                points: sigma_rad_points_to_deg(&navigation_cov.state_sigma[16]),
             },
             Trace {
                 name: "Navigation mount psi_c Z sigma [deg]".to_string(),
-                points: sigma_rad_points_to_deg(&navigation_cov[17]),
+                points: sigma_rad_points_to_deg(&navigation_cov.state_sigma[17]),
+            },
+            Trace {
+                name: "Navigation mount roll sigma [deg]".to_string(),
+                points: sigma_rad_points_to_deg(&navigation_cov.mount_euler_sigma[0]),
+            },
+            Trace {
+                name: "Navigation mount pitch sigma [deg]".to_string(),
+                points: sigma_rad_points_to_deg(&navigation_cov.mount_euler_sigma[1]),
+            },
+            Trace {
+                name: "Navigation mount yaw sigma [deg]".to_string(),
+                points: sigma_rad_points_to_deg(&navigation_cov.mount_euler_sigma[2]),
             },
         ],
         navigation_mount_dx: ["X", "Y", "Z"]
@@ -1217,6 +1308,7 @@ fn build_generic_replay_plot_data_impl(
     );
     populate_navigation_road_event_motion(&mut data, &road_event_motion);
     add_auxiliary_generic_traces_impl(&mut data, &ctx, None, None, &mut progress);
+    output_sampling.preserve_imu_gaps(&mut data);
     progress.complete();
     Ok(data)
 }
@@ -2050,7 +2142,7 @@ fn append_navigation_sample(
     accel_bias_x: &mut Vec<[f64; 2]>,
     accel_bias_y: &mut Vec<[f64; 2]>,
     accel_bias_z: &mut Vec<[f64; 2]>,
-    cov: &mut [Vec<[f64; 2]>; 21],
+    cov: &mut NavigationUncertaintyTraces,
     mount_dx: &mut [Vec<[f64; 2]>; 3],
     _nhc_mount_dx: &mut [Vec<[f64; 2]>; 6],
     _nhc_innovation: &mut [Vec<[f64; 2]>; 2],
@@ -2100,8 +2192,40 @@ fn append_navigation_sample(
     accel_bias_x.push([t_s, f64::from(navigation.accelerometer_correction[0])]);
     accel_bias_y.push([t_s, f64::from(navigation.accelerometer_correction[1])]);
     accel_bias_z.push([t_s, f64::from(navigation.accelerometer_correction[2])]);
-    for (i, trace) in cov.iter_mut().enumerate() {
-        trace.push([t_s, f64::from(navigation.covariance[i][i]).sqrt()]);
+    // Position and velocity means are displayed in the first-GNSS NED frame.
+    // Their bands must use the same basis as those means, retaining off-diagonal
+    // terms even if the initialization anchor differs from the display origin.
+    let display_rotation = match (fusion.anchor_lla_debug(), ref_gnss) {
+        (Some(anchor), Some(reference)) => ned_frame_rotation(
+            [f64::from(anchor[0]), f64::from(anchor[1])],
+            [reference.lat_deg, reference.lon_deg],
+        ),
+        _ => [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+    };
+    for offset in [0, 3] {
+        let block = std::array::from_fn(|i| {
+            std::array::from_fn(|j| navigation.covariance[offset + i][offset + j])
+        });
+        let sigma = transformed_marginal_sigmas(display_rotation, block);
+        for (axis, sigma) in sigma.into_iter().enumerate() {
+            cov.state_sigma[offset + axis].push([t_s, sigma]);
+        }
+    }
+    for (i, trace) in cov.state_sigma.iter_mut().enumerate().skip(6) {
+        trace.push([t_s, valid_sigma(f64::from(navigation.covariance[i][i]))]);
+    }
+    // NavigationSolution already transports the full sensor/mount covariance
+    // to a left car-attitude error in its fixed NED anchor. Both this error and
+    // the left mounting error are destination-frame tangents, not Euler angles.
+    let car_covariance =
+        std::array::from_fn(|i| std::array::from_fn(|j| navigation.covariance[6 + i][6 + j]));
+    let mount_covariance =
+        std::array::from_fn(|i| std::array::from_fn(|j| navigation.covariance[15 + i][15 + j]));
+    let car_sigma = euler_sigma_rad([r, p, y], car_covariance, EulerErrorFrame::Destination);
+    let mount_sigma = euler_sigma_rad([mr, mp, my], mount_covariance, EulerErrorFrame::Destination);
+    for axis in 0..3 {
+        cov.car_euler_sigma[axis].push([t_s, car_sigma[axis]]);
+        cov.mount_euler_sigma[axis].push([t_s, mount_sigma[axis]]);
     }
     if let Some(report) = fusion.diagnostics() {
         for axis in 0..3 {
@@ -2290,7 +2414,79 @@ fn sigma_rad_points_to_deg(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
     points.iter().map(|p| [p[0], p[1].to_degrees()]).collect()
 }
 
-fn navigation_nonbias_sigma_traces(covariance: &[Vec<[f64; 2]>; 21]) -> Vec<Trace> {
+#[derive(Clone, Copy)]
+enum EulerErrorFrame {
+    /// Right rotation error: C_true = C_nominal Exp(psi_source).
+    #[cfg(test)]
+    Source,
+    /// Left rotation error: C_true = Exp(psi_destination) C_nominal.
+    Destination,
+}
+
+/// First-order ZYX Euler marginal sigmas, in radians. The full covariance is
+/// transformed, including off-diagonal terms. Euler coordinates are undefined
+/// at gimbal lock; a nonfinite result is an explicit missing band sample.
+fn euler_sigma_rad(
+    rpy_deg: [f64; 3],
+    rotation_covariance: [[f32; 3]; 3],
+    frame: EulerErrorFrame,
+) -> [f64; 3] {
+    let [_, pitch, yaw] = rpy_deg.map(f64::to_radians);
+    let (sp, cp) = pitch.sin_cos();
+    if !rpy_deg.iter().all(|v| v.is_finite()) || cp.abs() < 1.0e-6 {
+        return [f64::NAN; 3];
+    }
+    let jacobian = match frame {
+        #[cfg(test)]
+        EulerErrorFrame::Source => {
+            let (sr, cr) = rpy_deg[0].to_radians().sin_cos();
+            [
+                [1.0, sr * sp / cp, cr * sp / cp],
+                [0.0, cr, -sr],
+                [0.0, sr / cp, cr / cp],
+            ]
+        }
+        EulerErrorFrame::Destination => {
+            let (sy, cy) = yaw.sin_cos();
+            [
+                [cy / cp, sy / cp, 0.0],
+                [-sy, cy, 0.0],
+                [cy * sp / cp, sy * sp / cp, 1.0],
+            ]
+        }
+    };
+    transformed_marginal_sigmas(jacobian, rotation_covariance)
+}
+
+fn transformed_marginal_sigmas(jacobian: [[f64; 3]; 3], covariance: [[f32; 3]; 3]) -> [f64; 3] {
+    std::array::from_fn(|axis| {
+        let mut variance = 0.0;
+        for i in 0..3 {
+            for j in 0..3 {
+                variance += jacobian[axis][i] * covariance[i][j] as f64 * jacobian[axis][j];
+            }
+        }
+        valid_sigma(variance)
+    })
+}
+
+fn valid_sigma(variance: f64) -> f64 {
+    if variance.is_finite() && variance >= 0.0 {
+        variance.sqrt()
+    } else {
+        f64::NAN
+    }
+}
+
+fn ned_frame_rotation(source_lat_lon: [f64; 2], display_lat_lon: [f64; 2]) -> [[f64; 3]; 3] {
+    let source = ecef_to_ned_matrix(source_lat_lon[0], source_lat_lon[1]);
+    let display = ecef_to_ned_matrix(display_lat_lon[0], display_lat_lon[1]);
+    std::array::from_fn(|i| {
+        std::array::from_fn(|j| (0..3).map(|k| display[i][k] * source[j][k]).sum())
+    })
+}
+
+fn navigation_nonbias_sigma_traces(covariance: &NavigationUncertaintyTraces) -> Vec<Trace> {
     [
         (0, "position N", "m", false),
         (1, "position E", "m", false),
@@ -2309,11 +2505,20 @@ fn navigation_nonbias_sigma_traces(covariance: &[Vec<[f64; 2]>; 21]) -> Vec<Trac
     .map(|(i, label, unit, angular)| Trace {
         name: format!("Navigation {label} sigma [{unit}]"),
         points: if angular {
-            sigma_rad_points_to_deg(&covariance[i])
+            sigma_rad_points_to_deg(&covariance.state_sigma[i])
         } else {
-            covariance[i].clone()
+            covariance.state_sigma[i].clone()
         },
     })
+    .chain(
+        ["roll", "pitch", "yaw"]
+            .into_iter()
+            .enumerate()
+            .map(|(axis, label)| Trace {
+                name: format!("Navigation car attitude {label} sigma [deg]"),
+                points: sigma_rad_points_to_deg(&covariance.car_euler_sigma[axis]),
+            }),
+    )
     .collect()
 }
 
@@ -2527,6 +2732,150 @@ mod tests {
     use super::*;
 
     #[test]
+    fn wasm_output_sampling_preserves_original_imu_holes_before_transport() {
+        use crate::visualizer::model::trace_time_gap_limit;
+        use crate::visualizer::replay_job::{
+            WEB_TRANSPORT_MAX_POINTS_PER_TRACE, decimate_for_transport,
+        };
+
+        let count: usize = 72_000;
+        let gap_index: usize = 36_007;
+        let imu: Vec<_> = (0..count)
+            .map(|index| GenericImuSample {
+                t_s: index as f64 * 0.01 + if index >= gap_index { 0.2 } else { 0.0 },
+                gyro_radps: [0.0; 3],
+                accel_mps2: [0.0; 3],
+            })
+            .collect();
+        // This is the constructor and budget used by the WASM replay path.
+        let sampling = ReplayOutputSampling::for_imu(&imu, WEB_TRANSPORT_MAX_POINTS_PER_TRACE);
+        assert_eq!(sampling.imu_stride, 12);
+        assert_eq!(sampling.imu_gaps.len(), 1);
+        assert!(!(gap_index - 1).is_multiple_of(sampling.imu_stride));
+        assert!(!gap_index.is_multiple_of(sampling.imu_stride));
+        assert!(sampling.keep_imu(gap_index - 1, count));
+        assert!(sampling.keep_imu(gap_index, count));
+        let points: Vec<_> = imu
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| sampling.keep_imu(*index, count))
+            .map(|(_, sample)| [sample.t_s, 1.0])
+            .collect();
+        let before = imu[gap_index - 1].t_s;
+        let after = imu[gap_index].t_s;
+        // Retained cadence alone cannot recognize this original 0.21s hole.
+        assert!(after - before < trace_time_gap_limit(&points));
+        let trace = |name: &str| Trace {
+            name: name.to_owned(),
+            points: points.clone(),
+        };
+        let mut data = PlotData {
+            imu_raw_gyro: vec![trace("Raw IMU gyro X [deg/s]")],
+            navigation_cmp_att: vec![
+                trace("Navigation roll [deg]"),
+                trace("Reference roll [deg]"),
+            ],
+            navigation_cov_nonbias: vec![trace("Navigation car attitude roll sigma [deg]")],
+            ..Default::default()
+        };
+        sampling.preserve_imu_gaps(&mut data);
+        decimate_for_transport(&mut data, WEB_TRANSPORT_MAX_POINTS_PER_TRACE);
+        for trace in [
+            &data.imu_raw_gyro[0],
+            &data.navigation_cmp_att[0],
+            &data.navigation_cov_nonbias[0],
+        ] {
+            let breaks: Vec<_> = trace
+                .points
+                .iter()
+                .enumerate()
+                .filter(|(_, point)| !point[1].is_finite())
+                .map(|(index, _)| index)
+                .collect();
+            assert_eq!(breaks.len(), 1, "{}", trace.name);
+            let gap = breaks[0];
+            assert_eq!(trace.points[gap - 1][0], before, "{}", trace.name);
+            assert_eq!(trace.points[gap + 1][0], after, "{}", trace.name);
+            assert!(trace.points.windows(2).all(|pair| pair[0][0] < pair[1][0]));
+        }
+        assert!(
+            data.navigation_cmp_att[1]
+                .points
+                .iter()
+                .all(|point| point[1].is_finite())
+        );
+    }
+
+    #[test]
+    fn euler_sigma_propagation_matches_quaternion_finite_differences() {
+        use crate::eval::gnss_ins::{quat_from_rpy_alg_deg, quat_mul};
+        let covariance = [
+            [0.04, 0.006, -0.003],
+            [0.006, 0.02, 0.005],
+            [-0.003, 0.005, 0.01],
+        ];
+        for rpy in [[23.0, -31.0, 67.0], [-152.0, 58.0, 133.0]] {
+            let q = quat_from_rpy_alg_deg(rpy[0], rpy[1], rpy[2]);
+            for frame in [EulerErrorFrame::Source, EulerErrorFrame::Destination] {
+                let mut numeric = [[0.0; 3]; 3];
+                let epsilon: f64 = 1.0e-6;
+                for axis in 0..3 {
+                    let evaluate = |sign: f64| {
+                        let mut dq = [epsilon.cos(), 0.0, 0.0, 0.0];
+                        dq[axis + 1] = sign * epsilon.sin();
+                        let perturbed = match frame {
+                            EulerErrorFrame::Source => quat_mul(q, dq),
+                            EulerErrorFrame::Destination => quat_mul(dq, q),
+                        };
+                        let (r, p, y) = q_cs_to_mount_rpy(perturbed);
+                        [r, p, y]
+                    };
+                    let plus = evaluate(1.0);
+                    let minus = evaluate(-1.0);
+                    for row in 0..3 {
+                        numeric[row][axis] =
+                            wrap_deg(plus[row] - minus[row]).to_radians() / (4.0 * epsilon);
+                    }
+                }
+                let expected = transformed_marginal_sigmas(numeric, covariance);
+                let actual = euler_sigma_rad(rpy, covariance, frame);
+                for axis in 0..3 {
+                    assert!(
+                        (actual[axis] - expected[axis]).abs() < 1.0e-8,
+                        "axis {axis}: {actual:?} vs {expected:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mount_left_error_is_not_a_car_body_euler_sigma() {
+        let covariance = [[0.01, 0.0, 0.0], [0.0, 0.04, 0.0], [0.0, 0.0, 0.09]];
+        let mount = euler_sigma_rad([0.0, 0.0, 90.0], covariance, EulerErrorFrame::Destination);
+        let car = euler_sigma_rad([0.0, 0.0, 90.0], covariance, EulerErrorFrame::Source);
+        assert!((mount[0] - 0.2).abs() < 1.0e-7);
+        assert!((mount[1] - 0.1).abs() < 1.0e-7);
+        assert!((car[0] - 0.1).abs() < 1.0e-7);
+        assert!(
+            euler_sigma_rad([0.0, 90.0, 0.0], covariance, EulerErrorFrame::Source)
+                .iter()
+                .all(|s| s.is_nan())
+        );
+    }
+
+    #[test]
+    fn display_ned_covariance_rotates_between_runtime_anchor_and_display_reference() {
+        let rotation = ned_frame_rotation([0.0, 0.0], [0.0, 90.0]);
+        let covariance = [[1.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 9.0]];
+        let sigmas = transformed_marginal_sigmas(rotation, covariance);
+        // North is unchanged; east/down exchange under this 90-degree anchor rotation.
+        for (actual, expected) in sigmas.into_iter().zip([1.0, 3.0, 2.0]) {
+            assert!((actual - expected).abs() < 1.0e-12);
+        }
+    }
+
+    #[test]
     fn car_motion_applies_corrections_with_the_navigation_sign() {
         let navigation = sensor_fusion::NavigationSolution {
             epoch_s: 1.0,
@@ -2673,20 +3022,28 @@ mod tests {
 
     #[test]
     fn navigation_nonbias_sigma_traces_use_named_states_and_physical_units() {
-        let mut navigation_cov: [Vec<[f64; 2]>; 21] = std::array::from_fn(|_| Vec::new());
-        navigation_cov[6] = vec![[1.0, std::f64::consts::PI / 180.0]];
-        navigation_cov[3] = vec![[1.0, 2.5]];
-        navigation_cov[0] = vec![[1.0, 12.0]];
+        let mut navigation_cov = NavigationUncertaintyTraces::default();
+        navigation_cov.state_sigma[6] = vec![[1.0, std::f64::consts::PI / 180.0]];
+        navigation_cov.state_sigma[3] = vec![[1.0, 2.5]];
+        navigation_cov.state_sigma[0] = vec![[1.0, 12.0]];
+        navigation_cov.state_sigma[18] = vec![[1.0, 0.004]];
+        navigation_cov.car_euler_sigma[0] = vec![[1.0, std::f64::consts::PI / 90.0]];
 
         let traces = navigation_nonbias_sigma_traces(&navigation_cov);
 
-        assert_eq!(traces.len(), 12);
+        assert_eq!(traces.len(), 15);
         assert_eq!(traces[6].name, "Navigation attitude N sigma [deg]");
         assert_eq!(traces[3].name, "Navigation velocity N sigma [m/s]");
         assert_eq!(traces[0].name, "Navigation position N sigma [m]");
         assert!((traces[6].points[0][1] - 1.0).abs() < 1.0e-12);
         assert_eq!(traces[3].points[0][1], 2.5);
         assert_eq!(traces[0].points[0][1], 12.0);
+        // Euler projections are extra display coordinates, never aliases for
+        // the actual delay/height/rear-distance state slots 18..20.
+        assert_eq!(traces[9].name, "Navigation GNSS/IMU delay sigma [s]");
+        assert_eq!(traces[9].points[0][1], 0.004);
+        assert_eq!(traces[12].name, "Navigation car attitude roll sigma [deg]");
+        assert!((traces[12].points[0][1] - 2.0).abs() < 1e-12);
     }
 
     #[test]

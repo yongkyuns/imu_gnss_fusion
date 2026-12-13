@@ -15,7 +15,7 @@ Open `http://localhost:8080`. The browser visualizer can generate built-in synth
 
 The wasm build enables WebGPU with a WebGL2 fallback through `wgpu`, so browsers that do not expose `navigator.gpu` can still run the visualizer when WebGL2 is available.
 
-The overview page embeds the map beside the primary plots. Browser and native maps are rendered by the Rust `walkers` egui widget, so map interaction stays inside the same canvas as the rest of the visualizer. The app has light and dark themes; the map source follows the selected theme. Without a Mapbox token, maps use CARTO Positron for light theme and CARTO Dark Matter for dark theme, with OpenStreetMap/CARTO attribution. With a Mapbox token, maps use Mapbox Light or Mapbox Dark to match the app theme.
+The Workspace displays the route map together with selected analysis plots. Browser and native maps are rendered by the Rust `walkers` egui widget, so map interaction stays inside the same canvas as the rest of the visualizer. Without a Mapbox token, maps use the standard OpenStreetMap raster tiles and show a visible copyright link. Light theme retains the original tiles; dark theme adds a restrained shade while preserving street-label contrast. With a Mapbox token, maps use Mapbox Light or Mapbox Dark and show both provider and OpenStreetMap attribution.
 
 ```text
 http://localhost:8080/?theme=light&mapbox_token=<token>
@@ -30,7 +30,7 @@ window.IMU_GNSS_FUSION_LOCAL_CONFIG = {
 };
 ```
 
-Native visualizer builds use the same map fallback behavior: set `MAPBOX_ACCESS_TOKEN` for Mapbox tiles, or leave it unset for CARTO Positron/Dark Matter. Set `IMU_GNSS_FUSION_THEME=light` or `IMU_GNSS_FUSION_THEME=dark` to choose the startup theme.
+Native visualizer builds use the same default: set `MAPBOX_ACCESS_TOKEN` for Mapbox tiles, or leave it unset for OpenStreetMap. Native requests use an application-specific user agent and a persistent HTTP cache under the platform cache directory; browser requests use the browser's cache and user agent. Tiles are requested for interactive viewing without region prefetch or offline downloads. Set `IMU_GNSS_FUSION_THEME=light` or `IMU_GNSS_FUSION_THEME=dark` to choose the startup theme.
 
 ## Experimental dataset manifest
 

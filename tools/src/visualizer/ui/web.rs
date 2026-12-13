@@ -23,19 +23,12 @@ use crate::visualizer::stats::map_center_from_traces;
 use crate::visualizer::theme::UiTheme;
 
 use super::App;
-use super::state::DataOrigin;
+use super::state::{DataOrigin, NamedText};
 
-pub(super) const WEB_MIN_POINTS_PER_TRACE: usize = 80;
 pub(super) const WEB_MAX_POINTS_PER_TRACE: usize = 2500;
 const WEB_DATASET_MANIFEST_URL: &str = "datasets/manifest.json";
 
-#[derive(Clone)]
-pub(super) struct NamedText {
-    pub(super) name: String,
-    pub(super) text: String,
-}
-
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 pub(super) struct WebDatasetEntry {
     #[serde(default)]
     pub(super) id: Option<String>,
@@ -636,25 +629,25 @@ pub(super) async fn web_fetch_dataset(
     let label = entry.display_label();
     let imu = web_fetch_dataset_csv(&manifest_url, &entry, "imu")
         .await
-        .map(|(name, text)| NamedText { name, text })?;
+        .map(|(name, text)| NamedText::new(name, text))?;
     let gnss = web_fetch_dataset_csv(&manifest_url, &entry, "gnss")
         .await
-        .map(|(name, text)| NamedText { name, text })?;
+        .map(|(name, text)| NamedText::new(name, text))?;
     let reference_attitude =
         web_fetch_optional_dataset_csv(&manifest_url, &entry, "reference_attitude")
             .await?
-            .map(|(name, text)| NamedText { name, text });
+            .map(|(name, text)| NamedText::new(name, text));
     let reference_mount = web_fetch_optional_dataset_csv(&manifest_url, &entry, "reference_mount")
         .await?
-        .map(|(name, text)| NamedText { name, text });
+        .map(|(name, text)| NamedText::new(name, text));
     let reference_position =
         web_fetch_optional_dataset_csv(&manifest_url, &entry, "reference_position")
             .await?
-            .map(|(name, text)| NamedText { name, text });
+            .map(|(name, text)| NamedText::new(name, text));
     let reference_motion =
         web_fetch_optional_dataset_csv(&manifest_url, &entry, "reference_motion")
             .await?
-            .map(|(name, text)| NamedText { name, text });
+            .map(|(name, text)| NamedText::new(name, text));
     Ok(WebDatasetFiles {
         label,
         imu,
@@ -1145,13 +1138,57 @@ pub(super) fn draw_web_run_button(
     } else {
         ui.add_enabled(
             enabled,
-            egui::Button::new("Run").min_size(egui::vec2(width, height)),
+            egui::Button::new(text)
+                .fill(ui.visuals().selection.bg_fill)
+                .min_size(egui::vec2(width, height)),
         )
         .clicked()
     }
 }
 
 impl App {
+    /// Small input description for applied-run history; never copies CSV payloads.
+    pub(super) fn web_input_snapshot(&self) -> serde_json::Value {
+        match self.web_input_mode {
+            WebInputMode::Synthetic => {
+                let (motion_label, motion_text) = self.web_scenario.scenario_text();
+                let (velocity_fault, fault_window) = self.web_scenario.early_fault();
+                serde_json::json!({
+                    "kind": "synthetic",
+                    "scenario": motion_label,
+                    "motionText": motion_text,
+                    "noise": self.web_synthetic_noise.cli_value(),
+                    "seed": 1,
+                    "imuHz": 100,
+                    "gnssHz": 2,
+                    "gnssTimeShiftMs": 0,
+                    "mountRpyDeg": self.web_scenario.mount_rpy_deg(),
+                    "earlyVelocityFaultNedMps": velocity_fault,
+                    "earlyFaultWindowS": fault_window,
+                })
+            }
+            WebInputMode::RealData => match self.web_real_data_source {
+                WebRealDataSource::ManifestDataset => serde_json::json!({
+                    "kind": "recording",
+                    "manifest": self.web_datasets.manifest_url,
+                    "dataset": self.web_datasets.datasets.get(self.web_datasets.selected),
+                }),
+                WebRealDataSource::DroppedCsv => {
+                    let file = |input: &Option<NamedText>| input.as_ref().map(NamedText::snapshot);
+                    serde_json::json!({
+                        "kind": "local CSV",
+                        "imu": file(&self.web_imu_csv),
+                        "gnss": file(&self.web_gnss_csv),
+                        "referenceAttitude": file(&self.web_reference_attitude_csv),
+                        "referenceMount": file(&self.web_reference_mount_csv),
+                        "referencePosition": file(&self.web_reference_position_csv),
+                        "referenceMotion": file(&self.web_reference_motion_csv),
+                    })
+                }
+            },
+        }
+    }
+
     pub(super) fn draw_web_bulk_loading_page(&self, ctx: &egui::Context) {
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.vertical_centered_justified(|ui| {
@@ -1253,6 +1290,7 @@ impl App {
                                 self.web_datasets.selected = idx;
                                 self.start_web_dataset_load(ctx);
                             } else {
+                                self.workspace.show_experiment = true;
                                 self.web_status = format!(
                                     "Dataset manifest loaded, but '{auto_id}' was not found"
                                 );
@@ -1260,6 +1298,7 @@ impl App {
                         }
                     }
                     Err(err) => {
+                        self.workspace.show_experiment = true;
                         self.web_datasets.datasets.clear();
                         self.web_datasets.selected = 0;
                         self.web_status = format!("Dataset manifest failed: {err}");
@@ -1285,6 +1324,7 @@ impl App {
                         self.start_web_replay_build(label, imu_name, gnss_name, ctx);
                     }
                     Err(err) => {
+                        self.workspace.show_experiment = true;
                         self.web_status = format!("Dataset load failed: {err}");
                     }
                 }
@@ -1361,12 +1401,16 @@ impl App {
                             };
                         }
                         Err(err) => {
+                            self.workspace.show_experiment = true;
                             self.pending_run_key = None;
+                            self.workspace.pending = None;
                             self.web_status = format!("Replay result decode failed: {err}");
                         }
                     },
                     Err(err) => {
+                        self.workspace.show_experiment = true;
                         self.pending_run_key = None;
+                        self.workspace.pending = None;
                         self.web_status = format!("CSV replay failed: {err}");
                     }
                 }
@@ -1382,7 +1426,6 @@ impl App {
         };
         self.web_input_mode = WebInputMode::RealData;
         self.web_real_data_source = WebRealDataSource::DroppedCsv;
-        self.data_origin = DataOrigin::Real;
         self.start_web_replay_build(
             "CSV replay".to_string(),
             imu.name.clone(),
@@ -1449,6 +1492,10 @@ impl App {
         let label = job.label().to_string();
         let run_key = job.run_key();
         let run_cfg = self.tuning_cfg;
+        self.workspace.pending = Some(super::workspace_state::RunSnapshot {
+            label: label.clone(),
+            settings: self.current_settings_snapshot(),
+        });
         self.web_run_started_time_s = web_now_s();
         self.web_run_estimated_duration_s = estimated_duration_s;
         self.finish_web_replay_worker();
@@ -1468,6 +1515,9 @@ impl App {
         let worker = match Worker::new_with_options(&worker_url, &worker_options) {
             Ok(worker) => worker,
             Err(err) => {
+                self.workspace.show_experiment = true;
+                self.pending_run_key = None;
+                self.workspace.pending = None;
                 self.web_status =
                     format!("Failed to start replay worker: {}", js_error_string(err));
                 return;
@@ -1583,6 +1633,9 @@ impl App {
         );
 
         if let Err(err) = worker.post_message(&request) {
+            self.workspace.show_experiment = true;
+            self.pending_run_key = None;
+            self.workspace.pending = None;
             self.web_status = format!("Failed to start replay: {}", js_error_string(err));
             worker.terminate();
             return;
@@ -1708,10 +1761,7 @@ impl App {
                 }
             };
             let lower = file.name.to_ascii_lowercase();
-            let named = NamedText {
-                name: file.name.clone(),
-                text,
-            };
+            let named = NamedText::new(file.name.clone(), text);
             if lower.contains("reference_attitude") || lower.contains("ref_att") {
                 self.web_reference_attitude_csv = Some(named);
             } else if lower.contains("reference_mount") || lower.contains("ref_mount") {
@@ -1732,8 +1782,9 @@ impl App {
         }
         self.web_input_mode = WebInputMode::RealData;
         self.web_real_data_source = WebRealDataSource::DroppedCsv;
-        self.data_origin = DataOrigin::Real;
+        self.workspace.show_experiment = true;
         self.web_status =
-            "Dropped file(s) staged. Select Experimental/real data, then click Run.".to_string();
+            "Files staged. Provide imu.csv and gnss.csv, then choose Run evaluation.".to_string();
+        self.update_settings_changed();
     }
 }
