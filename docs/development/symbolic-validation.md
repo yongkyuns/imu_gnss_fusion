@@ -77,6 +77,22 @@ These tests validate equations, numerical behavior and explicitly constructed
 scenarios. They do not establish actual noise tuning, road applicability,
 global mounting convergence or embedded execution cost.
 
+## Finite-precision regressions
+
+Focused runtime checks distinguish unrepresentable results from avoidable
+intermediate overflow. UDU marginal tests combine large unit-upper entries with
+small diagonal pivots whose weighted covariance remains finite. Output-variance
+projection retains cancellation between correlated state errors in square-root
+columns rather than subtracting rounded dense covariance entries.
+
+Quaternion-normalization derivatives are compared with a double-precision
+reference under finite scales from $10^{-30}$ to $10^{30}$. A separate
+large-input regression checks the yaw-equivariance of the nonlinear prediction:
+finite intermediate quaternion magnitudes must not silently collapse its
+attitude derivative to zero. These tests exercise numerical range; they do not
+establish physical vehicle operation at those extreme inputs or replace the
+model's motion and sampling assumptions.
+
 ## Recorded local-prior regression
 
 The separate release-mode gate replays all nine committed reference recordings:
@@ -123,9 +139,9 @@ considered-parameter checks pass.
 | `urban-mixed-turns-nominal-001` | 1.394 |
 | `parking-lot-figure8-nominal-001` | 0.341 |
 | `urban-stop-go-large-mount-001` | 1.793 |
-| `mixed-road-long-drive-large-mount-001` | 1.832 |
-| `mixed-road-long-drive-large-mount-002` | 0.992 |
-| `covered-parking-urban-drive-gnss-outage-001` | 0.612 |
+| `mixed-road-long-drive-large-mount-001` | 1.833 |
+| `mixed-road-long-drive-large-mount-002` | 0.993 |
+| `covered-parking-urban-drive-gnss-outage-001` | 0.613 |
 
 The reference outputs are estimates from another system, rather than
 independent field ground truth. The retrospective installation prior makes

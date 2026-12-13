@@ -266,6 +266,7 @@ fn nonfinite_packets_and_late_gnss_do_not_poison_subsequent_input() {
         stream.process_gnss(bad_gnss).error,
         Some(RuntimeError::InvalidInput)
     );
+    assert!(stream.health().navigation_usable);
     assert_eq!(stream.process_gnss(fix(0.03)).error, None);
     assert_eq!(stream.process_imu(imu(0.03, raw)).error, None);
     assert_eq!(stream.navigation().unwrap().epoch_s(), 0.03);
@@ -403,6 +404,95 @@ fn invalid_packet_does_not_clear_the_missing_imu_reinitialization_requirement() 
 }
 
 #[test]
+fn failed_core_aperture_latches_its_cause_and_requires_an_explicit_new_prior() {
+    let (config, state, prior, raw) = fixture(0., 0., 0.);
+    let mut stream = SensorFusion::from_prior(config, state, prior, 0.).unwrap();
+    assert_eq!(stream.process_imu(imu(0., raw)).error, None);
+    let unrepresentable = ImuInput {
+        specific_force: [f32::MAX; 3],
+        ..raw
+    };
+    assert!(unrepresentable.is_finite());
+    let failed = stream.process_imu(imu(0.01, unrepresentable));
+    let cause = failed.error.expect("finite but unrepresentable aperture");
+    assert!(matches!(cause, RuntimeError::Filter(_)));
+    assert!(!failed.navigation_usable);
+    assert_eq!(stream.navigation().unwrap().epoch_s(), 0.);
+    assert_eq!(stream.navigation().unwrap().state(), &state);
+    assert_eq!(
+        stream.navigation().unwrap().covariance().to_covariance(),
+        prior.to_covariance()
+    );
+
+    let mut malformed = fix(0.02);
+    malformed.pos_std_m[0] = f32::NAN;
+    assert_eq!(
+        stream.process_gnss(malformed).error,
+        Some(RuntimeError::InvalidInput)
+    );
+    assert!(!stream.health().navigation_usable);
+    // Neither a packet error, a corrected timestamp retry, later data, nor
+    // flushing can conceal the first failed physical aperture.
+    for update in [
+        stream.process_imu(imu(0.01, raw)),
+        stream.process_imu(imu(0.02, raw)),
+        stream.process_gnss(fix(0.02)),
+        stream.end_trip(),
+    ] {
+        assert_eq!(update.error, Some(cause));
+        assert!(!update.navigation_usable);
+    }
+    assert_eq!(stream.navigation().unwrap().epoch_s(), 0.);
+    assert_eq!(stream.navigation().unwrap().state(), &state);
+    assert_eq!(
+        stream.navigation().unwrap().covariance().to_covariance(),
+        prior.to_covariance()
+    );
+    // A caller can reconstruct explicitly from a justified prior and a valid
+    // replacement input; the stopped object never silently skips the interval.
+    let mut recovered = SensorFusion::from_prior(config, state, prior, 0.).unwrap();
+    assert_eq!(recovered.process_imu(imu(0.01, raw)).error, None);
+    assert_eq!(recovered.navigation().unwrap().epoch_s(), 0.01);
+    assert!(recovered.health().navigation_usable);
+}
+
+#[test]
+fn health_uses_reported_car_attitude_with_sensor_mount_cross_covariance() {
+    let (mut config, state, _, _) = fixture(0., 0., 0.);
+    config.health.attitude_sigma_rad = 0.1;
+    let c_ec = state.car_attitude().matrix();
+    let mut shared = [[0.; 6]; 21];
+    for r in 0..3 {
+        for c in 0..3 {
+            shared[6 + r][c] = 0.5 * c_ec[r][c];
+            shared[6 + r][3 + c] = 0.01 * c_ec[r][c];
+        }
+        shared[15 + r][r] = 0.5;
+    }
+    let common_prior = Udu::from_factor_in_place(&mut shared, 6).unwrap();
+    let common = SensorFusion::from_prior(config, state, common_prior, 0.).unwrap();
+    assert!(common_prior.variances()[6..9].iter().all(|v| *v > 0.24));
+    assert!(common.health().navigation_usable);
+    assert!((common.health().metrics.attitude_sigma_max_deg.to_radians() - 0.01).abs() < 2e-6);
+
+    let mut variance = [0.; 21];
+    variance[6..9].fill(0.01_f32.powi(2));
+    variance[15..18].fill(0.5_f32.powi(2));
+    let independent =
+        SensorFusion::from_prior(config, state, Udu::from_diagonal(variance).unwrap(), 0.).unwrap();
+    assert!(!independent.health().navigation_usable);
+    for stream in [&common, &independent] {
+        let solution = stream.solution().unwrap();
+        let expected = (6..9)
+            .map(|axis| solution.covariance[axis][axis])
+            .fold(0., f32::max)
+            .sqrt();
+        let reported = stream.health().metrics.attitude_sigma_max_deg.to_radians();
+        assert!((reported - expected).abs() < 2e-6);
+    }
+}
+
+#[test]
 fn conflicting_fix_in_one_aperture_is_reported_without_blocking_later_input() {
     let (config, state, prior, raw) = fixture(0., 1., 0.);
     let mut stream = SensorFusion::from_prior(config, state, prior, 0.).unwrap();
@@ -494,6 +584,271 @@ fn automatic_bootstrap_with_velocity(
     assert!(update.navigation_started);
     assert!((stream.navigation().unwrap().epoch_s() - 0.05).abs() < 1e-15);
     (stream, input)
+}
+
+#[test]
+fn stationary_bootstrap_honors_manual_considered_calibration_means_and_uncertainty() {
+    let (mut config, mut truth, _, _) = fixture(0., 1., 0.);
+    config.initialization.mount_mode = sensor_fusion::MountMode::Manual([1., 0., 0., 0.]);
+    config.initialization.gravity_duration_s = 0.025;
+    config.initialization.gravity_residual_std_mps2 = 0.02;
+    config.initialization.heading_prior_rad = Some(0.);
+    config.initialization.prior_std[6..9].fill(0.01);
+    config.initialization.prior_std[15..18].fill(0.15);
+    config.filter.calibration.mounting = false;
+    config.filter.calibration.accelerometer_correction = false;
+    let tilt = 0.08_f32;
+    truth.q_cs = Rotation::new([(tilt / 2.).cos(), (tilt / 2.).sin(), 0., 0.]).unwrap();
+    truth.q_es = math::ned_to_ecef(0., 0.)
+        .unwrap()
+        .compose(&Rotation::<Ned, Car>::identity())
+        .compose(&truth.q_cs);
+    let input = ImuInput {
+        specific_force: truth
+            .q_es
+            .inverse()
+            .rotate(Vector3::new(
+                prediction::gravity(truth.x_e.components).0.map(|x| -x),
+            ))
+            .components,
+        angular_rate: truth
+            .q_es
+            .inverse()
+            .rotate(Vector3::new(math::EARTH_RATE))
+            .components,
+    };
+    let mut stream = SensorFusion::with_config(config).unwrap();
+    assert_eq!(stream.process_gnss(fix(0.)).error, None);
+    for time in [0., 0.01, 0.02, 0.03, 0.04, 0.05, 0.06] {
+        assert_eq!(stream.process_imu(imu(time, input)).error, None);
+    }
+    let update = stream.process_gnss(fix(0.05));
+    assert_eq!(update.error, None);
+    assert!(update.navigation_started);
+    let initialized = stream.navigation().unwrap();
+    assert_eq!(
+        initialized.state().q_cs,
+        Rotation::<Car, Sensor>::identity()
+    );
+    assert_eq!(initialized.state().b_f.components, [0.; 3]);
+    let covariance = initialized.covariance().to_covariance();
+    for axis in (9..12).chain(15..18) {
+        let expected = config.initialization.prior_std[axis].powi(2);
+        assert!((covariance[axis][axis] - expected).abs() < expected * 2e-5);
+    }
+    // Holding these means does not delete their observation sensitivity or
+    // treat their uncertainty as zero. The induced cross-block remains.
+    assert!(
+        covariance[6..9]
+            .iter()
+            .any(|row| row[15..18].iter().any(|x| x.abs() > 1e-7))
+    );
+}
+
+#[test]
+fn delayed_heading_selects_a_recent_disjoint_gravity_window_after_history_wraps() {
+    let (mut config, truth, _, _) = fixture(0., 1., 0.);
+    let sample_period = 0.01;
+    let duration = 20.;
+    let rate = 0.01_f32;
+    config.initialization.delay_s = 0.2;
+    config.initialization.heading_prior_rad = None;
+    config.initialization.gravity_duration_s = 0.025;
+    config.initialization.gravity_residual_std_mps2 = 0.02;
+    config.initialization.prior_std[6..9].fill(0.001);
+    config.initialization.prior_std[9..12].fill(0.001);
+    config.filter.noise.imu =
+        SpectralDensity::diagonal([1e-6, 1e-6, 1e-6, 2.5e-5, 2.5e-5, 2.5e-5]).unwrap();
+    let q_en = math::ned_to_ecef(0., 0.).unwrap();
+    let mut stream = SensorFusion::with_config(config).unwrap();
+    assert_eq!(stream.process_gnss(fix(0.)).error, None);
+    for step in 0..=2000 {
+        let time = f64::from(step) * sample_period;
+        let roll = rate * time as f32;
+        let q_ns =
+            Rotation::<Ned, Sensor>::new([(roll / 2.).cos(), (roll / 2.).sin(), 0., 0.]).unwrap();
+        let q_es = q_en.compose(&q_ns);
+        let mut angular_rate = q_es
+            .inverse()
+            .rotate(Vector3::new(math::EARTH_RATE))
+            .components;
+        angular_rate[0] += rate;
+        let input = ImuInput {
+            specific_force: q_es
+                .inverse()
+                .rotate(Vector3::new(
+                    prediction::gravity(truth.x_e.components).0.map(|x| -x),
+                ))
+                .components,
+            angular_rate,
+        };
+        assert_eq!(stream.process_imu(imu(time, input)).error, None);
+        if step > 0 && step % 10 == 0 {
+            // The receiver timestamp is 0.2s later than physical acquisition.
+            // Its arrival here also trails that acquisition by 0.2s, requiring
+            // a window older than several newly completed 25ms windows.
+            let mut sample = fix(time);
+            if step == 2000 {
+                sample.heading_rad = Some(0.);
+            }
+            assert_eq!(stream.process_gnss(sample).error, None);
+        }
+        if step < 2000 {
+            assert!(stream.navigation().is_none());
+        }
+    }
+    let filter = stream.navigation().expect("delayed heading can initialize");
+    let expected_epoch = duration - f64::from(config.initialization.delay_s);
+    assert_eq!(filter.epoch_s(), expected_epoch);
+    let true_roll = rate * expected_epoch as f32;
+    let c_ns = q_en.inverse().compose(&filter.state().q_es).matrix();
+    let estimated_roll = c_ns[2][1].atan2(c_ns[2][2]);
+    // A fresh completed window can lag by at most two window spans including
+    // aperture rounding. The one-step local gravity correction has the usual
+    // |theta-sin(theta)| <= |theta|^3/6 remainder. The declared force-noise and
+    // nuisance-bias levels contribute less than 1e-4 rad here.
+    let temporal_lag =
+        2. * rate * (config.initialization.gravity_duration_s + sample_period as f32);
+    let local_remainder = true_roll.powi(3) / 6.;
+    let bound = temporal_lag + local_remainder + 1e-4;
+    assert!(
+        (estimated_roll - true_roll).abs() < bound,
+        "sensor roll={estimated_roll}, current truth={true_roll}, bound={bound}"
+    );
+}
+
+#[test]
+fn detected_motion_clears_completed_and_partial_startup_windows() {
+    let (mut config, mut truth, _, raw) = fixture(0., 1., 0.);
+    config.initialization.heading_prior_rad = None;
+    config.initialization.gravity_duration_s = 0.025;
+    config.initialization.prior_std[6..9].fill(0.001);
+    config.initialization.prior_std[9..12].fill(0.001);
+    let mut stream = SensorFusion::with_config(config).unwrap();
+    assert_eq!(stream.process_gnss(fix(0.)).error, None);
+    for time in [0., 0.01, 0.02, 0.03, 0.04] {
+        assert_eq!(stream.process_imu(imu(time, raw)).error, None);
+    }
+    let motion = ImuInput {
+        angular_rate: [0.2, 0., 0.],
+        ..raw
+    };
+    assert_eq!(stream.process_imu(imu(0.05, motion)).error, None);
+    truth.q_cs = Rotation::new([(0.08_f32 / 2.).cos(), (0.08_f32 / 2.).sin(), 0., 0.]).unwrap();
+    truth.q_es = math::ned_to_ecef(0., 0.)
+        .unwrap()
+        .compose(&Rotation::<Ned, Car>::identity())
+        .compose(&truth.q_cs);
+    let tilted = ImuInput {
+        specific_force: truth
+            .q_es
+            .inverse()
+            .rotate(Vector3::new(
+                prediction::gravity(truth.x_e.components).0.map(|x| -x),
+            ))
+            .components,
+        angular_rate: truth
+            .q_es
+            .inverse()
+            .rotate(Vector3::new(math::EARTH_RATE))
+            .components,
+    };
+    for time in [0.06, 0.07] {
+        assert_eq!(stream.process_imu(imu(time, tilted)).error, None);
+    }
+    let mut sample = fix(0.07);
+    sample.heading_rad = Some(0.);
+    assert_eq!(stream.process_gnss(sample).error, None);
+    assert!(
+        stream.navigation().is_none(),
+        "old gravity history was invalidated"
+    );
+    for time in [0.08, 0.09] {
+        assert_eq!(stream.process_imu(imu(time, tilted)).error, None);
+    }
+    sample.t_s = 0.09;
+    assert_eq!(stream.process_gnss(sample).error, None);
+    let state = stream.navigation().expect("new qualified window").state();
+    let c_ns = math::ned_to_ecef(0., 0.)
+        .unwrap()
+        .inverse()
+        .compose(&state.q_es)
+        .matrix();
+    assert!((c_ns[2][1].atan2(c_ns[2][2]) - 0.08).abs() < 0.003);
+}
+
+#[test]
+fn accepted_motion_fix_invalidates_gravity_but_a_rejected_packet_does_not() {
+    for accepted_motion in [false, true] {
+        let (mut config, _, _, raw) = fixture(0., 1., 0.);
+        config.initialization.heading_prior_rad = None;
+        config.initialization.gravity_duration_s = 0.025;
+        let mut stream = SensorFusion::with_config(config).unwrap();
+        assert_eq!(stream.process_gnss(fix(0.)).error, None);
+        for time in [0., 0.01, 0.02, 0.03, 0.04, 0.05] {
+            assert_eq!(stream.process_imu(imu(time, raw)).error, None);
+        }
+        let mut motion = fix(0.051);
+        motion.vel_ned_mps[0] = 1.;
+        if !accepted_motion {
+            motion.pos_std_m[0] = f32::NAN;
+        }
+        assert_eq!(
+            stream.process_gnss(motion).error,
+            (!accepted_motion).then_some(RuntimeError::InvalidInput)
+        );
+        // No IMU packet intervenes. A subsequent stopped fix cannot revive a
+        // window invalidated by accepted motion; a rejected packet contributes
+        // no evidence and leaves the previous qualification intact.
+        let mut stopped = fix(0.052);
+        stopped.heading_rad = Some(0.);
+        let update = stream.process_gnss(stopped);
+        assert_eq!(update.error, None);
+        assert_eq!(update.navigation_started, !accepted_motion);
+    }
+}
+
+#[test]
+fn refreshed_gravity_uses_the_selected_windows_actual_mean_variance() {
+    let (mut config, state, _, raw) = fixture(0., 1., 0.);
+    let q_force = 1e-4;
+    config.initialization.gravity_duration_s = 0.025;
+    config.initialization.gravity_residual_std_mps2 = 0.;
+    config.initialization.heading_prior_rad = None;
+    config.initialization.prior_std.fill(0.);
+    config.initialization.prior_std[15..17].fill(0.2);
+    config.filter.noise.imu =
+        SpectralDensity::diagonal([q_force, q_force, q_force, 0., 0., 0.]).unwrap();
+    let mut stream = SensorFusion::with_config(config).unwrap();
+    assert_eq!(stream.process_gnss(fix(0.)).error, None);
+    for step in 0..=9 {
+        assert_eq!(
+            stream.process_imu(imu(f64::from(step) * 0.01, raw)).error,
+            None
+        );
+    }
+    // Completed windows end at .03, .06, .09. The delayed physical epoch .05
+    // requires the first window and an independent .04-.05 gyro aperture.
+    // Its actual duration is .03, not the requested .025 or current accumulator.
+    let mut sample = fix(0.05);
+    sample.heading_rad = Some(0.);
+    assert_eq!(stream.process_gnss(sample).error, None);
+    let filter = stream
+        .navigation()
+        .expect("supported historical gravity window");
+    assert_eq!(filter.epoch_s(), 0.05);
+    let gravity_squared = prediction::gravity(state.x_e.components)
+        .0
+        .iter()
+        .map(|g| g * g)
+        .sum::<f32>();
+    let expected = 1. / (1. / 0.2_f32.powi(2) + gravity_squared / (q_force / 0.03));
+    for variance in &filter.covariance().variances()[15..17] {
+        assert!(
+            (variance - expected).abs() < expected * 3e-5 + 1e-9,
+            "variance={variance}, expected={expected}"
+        );
+    }
 }
 
 #[test]

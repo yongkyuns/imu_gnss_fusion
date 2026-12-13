@@ -2,7 +2,7 @@
 use crate::diagnostics::*;
 use crate::fusion_types::*;
 use crate::navigation::covariance::Udu;
-use crate::navigation::initialization::{GravityObservation, refine_gravity_prior};
+use crate::navigation::initialization::{GravityObservation, refine_gravity_prior_with_policy};
 use crate::navigation::math::{self, Car, Ecef, Ned, Position, Rotation, Sensor, Vector3};
 use crate::navigation::prediction::ImuInput;
 use crate::navigation::{
@@ -12,6 +12,16 @@ use crate::navigation::{
 
 const IMU_CAPACITY: usize = 64;
 const GNSS_CAPACITY: usize = 8;
+// At most one completed qualification window per retained raw aperture, plus
+// the preceding window whose independent following gyro aperture is retained.
+const GRAVITY_CAPACITY: usize = IMU_CAPACITY + 1;
+
+#[derive(Clone, Copy, Debug, Default)]
+struct GravityWindow {
+    mean_specific_force: [f32; 3],
+    duration_s: f32,
+    end_s: f64,
+}
 
 #[derive(Clone, Copy, Debug)]
 struct Anchor {
@@ -40,8 +50,9 @@ pub struct SensorFusion {
     latest_gnss: Option<GnssSample>,
     gravity_sum: [f32; 3],
     gravity_duration_s: f32,
-    gravity_mean: Option<[f32; 3]>,
-    gravity_epoch_s: Option<f64>,
+    gravity: [GravityWindow; GRAVITY_CAPACITY],
+    gravity_head: usize,
+    gravity_len: usize,
     report: Option<StepReport>,
     fault: Option<RuntimeError>,
     initial_epoch_s: f64,
@@ -120,8 +131,9 @@ impl SensorFusion {
             latest_gnss: None,
             gravity_sum: [0.; 3],
             gravity_duration_s: 0.,
-            gravity_mean: None,
-            gravity_epoch_s: None,
+            gravity: [GravityWindow::default(); GRAVITY_CAPACITY],
+            gravity_head: 0,
+            gravity_len: 0,
             report: None,
             fault: None,
             initial_epoch_s: 0.,
@@ -266,16 +278,39 @@ impl SensorFusion {
         };
         let variance = filter.covariance().variances();
         let limits = self.config.health;
-        let attitude_sigma = max_sigma(&variance[6..9]);
+        // Health describes the reported car attitude, including the mounting
+        // uncertainty and its correlation with the sensor attitude.
+        let attitude_variance = self.anchor.and_then(|anchor| {
+            let q_ne = anchor.q_en.inverse();
+            let c_ne = q_ne.matrix();
+            let c_nc = q_ne.compose(&filter.state().car_attitude()).matrix();
+            let mut map = [[0.; 21]; 3];
+            for r in 0..3 {
+                for c in 0..3 {
+                    map[r][6 + c] = c_ne[r][c];
+                    map[r][15 + c] = -c_nc[r][c];
+                }
+            }
+            filter.covariance().projected_variances(&map).ok()
+        });
+        let attitude_sigma = attitude_variance.map_or(f32::INFINITY, |v| max_sigma(&v));
         let mount_sigma = max_sigma(&variance[15..18]);
-        let numeric_bad = !variance.iter().all(|x| x.is_finite() && *x >= 0.);
+        let processing_numeric_failure = matches!(
+            self.fault,
+            Some(RuntimeError::Filter(
+                navigation::FilterError::Model(_) | navigation::FilterError::Numerical(_)
+            ))
+        );
+        let numeric_bad = processing_numeric_failure
+            || attitude_variance.is_none()
+            || !variance.iter().all(|x| x.is_finite() && *x >= 0.);
         let uncertain = max_sigma(&variance[0..3]) > limits.position_sigma_m
             || max_sigma(&variance[3..6]) > limits.velocity_sigma_mps
             || attitude_sigma > limits.attitude_sigma_rad;
         let stale = self
             .last_accepted_gnss_s
             .is_none_or(|t| filter.epoch_s() - t > f64::from(limits.gnss_stale_s));
-        let stopped = matches!(self.fault, Some(RuntimeError::ImuGap));
+        let stopped = self.fault.is_some();
         let mut reasons = 0;
         if !self.mount_ready() {
             reasons |= FUSION_HEALTH_REASON_MOUNT_NOT_READY;
@@ -289,7 +324,7 @@ impl SensorFusion {
         if numeric_bad {
             reasons |= FUSION_HEALTH_REASON_NUMERIC_INVALID;
         }
-        if stopped {
+        if self.fault == Some(RuntimeError::ImuGap) {
             reasons |= FUSION_HEALTH_REASON_SLEEP_GAP;
         }
         let usable = !numeric_bad && !uncertain && !stopped;
@@ -333,10 +368,11 @@ impl SensorFusion {
         was_ready: bool,
         was_initialized: bool,
     ) -> Update {
-        if let Some(error) = error
-            && self.fault != Some(RuntimeError::ImuGap)
-        {
-            self.fault = Some(error);
+        // Rejected packets do not poison the stream. A missing physical input
+        // or a failed core step is sticky until a new valid prior is supplied.
+        // The core-step path records its exact root cause inside drain().
+        if error == Some(RuntimeError::ImuGap) && self.fault.is_none() {
+            self.fault = error;
         }
         let health = self.health();
         let event = self.report.map_or(0, |r| {
@@ -390,11 +426,11 @@ impl SensorFusion {
         {
             return Err(RuntimeError::InvalidInput);
         }
+        if let Some(error) = self.fault {
+            return Err(error);
+        }
         if self.latest_imu.is_some_and(|p| sample.t_s <= p.t_s) {
             return Err(RuntimeError::NonMonotonicInput);
-        }
-        if matches!(self.fault, Some(RuntimeError::ImuGap)) {
-            return Err(RuntimeError::ImuGap);
         }
         if self.filter.is_some() && self.imu_len == IMU_CAPACITY {
             return Err(RuntimeError::BufferFull);
@@ -407,7 +443,7 @@ impl SensorFusion {
         {
             return Err(RuntimeError::ImuGap);
         }
-        let had_gravity = self.gravity_mean.is_some();
+        let had_gravity = self.gravity_len > 0;
         if let Some(previous) = previous {
             let duration = (sample.t_s - previous.t_s) as f32;
             if duration > self.config.filter.max_interval_s && self.filter.is_some() {
@@ -484,11 +520,17 @@ impl SensorFusion {
 
     fn accept_gnss(&mut self, sample: GnssSample) -> Result<(), RuntimeError> {
         let observation = to_ecef(sample)?;
+        if let Some(error) = self.fault {
+            return Err(error);
+        }
         if self.latest_gnss.is_some_and(|g| sample.t_s <= g.t_s) {
             return Err(RuntimeError::NonMonotonicInput);
         }
         if self.filter.is_none() {
             self.latest_gnss = Some(sample);
+            if !stationary_gnss(sample, self.config.initialization.max_stationary_speed_mps) {
+                self.clear_gravity_qualification();
+            }
             return self.try_initialize(sample);
         }
         let filter = self
@@ -507,6 +549,16 @@ impl SensorFusion {
         Ok(())
     }
 
+    fn clear_gravity_qualification(&mut self) {
+        self.gravity_sum = [0.; 3];
+        self.gravity_duration_s = 0.;
+        self.gravity_head = 0;
+        self.gravity_len = 0;
+        self.imu.fill(None);
+        self.imu_head = 0;
+        self.imu_len = 0;
+    }
+
     fn accumulate_gravity(&mut self, sample: ImuSample, duration: f32) {
         let i = self.config.initialization;
         let stationary = self
@@ -516,16 +568,7 @@ impl SensorFusion {
             && (norm(sample.accel_mps2) - 9.80665).abs() <= i.max_gravity_error_mps2
             && duration <= self.config.filter.max_interval_s;
         if !stationary {
-            self.gravity_sum = [0.; 3];
-            self.gravity_duration_s = 0.;
-            self.gravity_mean = None;
-            self.gravity_epoch_s = None;
-            self.imu.fill(None);
-            self.imu_head = 0;
-            self.imu_len = 0;
-            return;
-        }
-        if self.gravity_mean.is_some() {
+            self.clear_gravity_qualification();
             return;
         }
         for k in 0..3 {
@@ -533,13 +576,28 @@ impl SensorFusion {
         }
         self.gravity_duration_s += duration;
         if self.gravity_duration_s >= i.gravity_duration_s {
-            self.gravity_mean = Some(self.gravity_sum.map(|v| v / self.gravity_duration_s));
-            self.gravity_epoch_s = Some(sample.t_s);
+            let window = GravityWindow {
+                mean_specific_force: self.gravity_sum.map(|v| v / self.gravity_duration_s),
+                duration_s: self.gravity_duration_s,
+                end_s: sample.t_s,
+            };
+            let index = if self.gravity_len == GRAVITY_CAPACITY {
+                let index = self.gravity_head;
+                self.gravity_head = (self.gravity_head + 1) % GRAVITY_CAPACITY;
+                index
+            } else {
+                let index = (self.gravity_head + self.gravity_len) % GRAVITY_CAPACITY;
+                self.gravity_len += 1;
+                index
+            };
+            self.gravity[index] = window;
+            self.gravity_sum = [0.; 3];
+            self.gravity_duration_s = 0.;
         }
     }
 
     fn try_initialize(&mut self, gnss: GnssSample) -> Result<(), RuntimeError> {
-        let (Some(gravity_mean), Some(imu)) = (self.gravity_mean, self.latest_imu) else {
+        let Some(imu) = self.latest_imu else {
             return Ok(());
         };
         let i = self.config.initialization;
@@ -550,10 +608,6 @@ impl SensorFusion {
             return Ok(());
         };
         let epoch = gnss.t_s - f64::from(i.delay_s);
-        // The startup likelihood and propagation use disjoint input apertures.
-        if self.gravity_epoch_s.is_some_and(|end| epoch < end) {
-            return Ok(());
-        }
         if epoch > imu.t_s + f64::from(self.config.filter.max_interval_s) {
             return Ok(());
         }
@@ -563,18 +617,21 @@ impl SensorFusion {
                 return Ok(());
             }
         }
-        let mut startup_imu = None;
-        for offset in 0..self.imu_len {
-            if let Some(entry) = self.imu[(self.imu_head + offset) % IMU_CAPACITY]
-                && entry.interval.end_s <= epoch
-                && self
-                    .gravity_epoch_s
-                    .is_some_and(|end| entry.interval.start_s >= end)
-            {
-                startup_imu = Some(entry);
-            }
-        }
+        let startup_imu = (0..self.imu_len)
+            .rev()
+            .filter_map(|offset| self.imu[(self.imu_head + offset) % IMU_CAPACITY])
+            .find(|entry| entry.interval.end_s <= epoch);
         let Some(startup_imu) = startup_imu else {
+            return Ok(());
+        };
+        // Select by physical epoch, not packet arrival: delayed fixes can need
+        // an older completed window. The selected window, lever-rate aperture,
+        // and subsequent propagation never reuse a physical input sample.
+        let gravity = (0..self.gravity_len)
+            .rev()
+            .map(|offset| self.gravity[(self.gravity_head + offset) % GRAVITY_CAPACITY])
+            .find(|window| window.end_s <= startup_imu.interval.start_s);
+        let Some(gravity) = gravity else {
             return Ok(());
         };
         let observation = to_ecef(gnss)?;
@@ -622,7 +679,7 @@ impl SensorFusion {
         let white = self.config.filter.noise.imu.intensity();
         let gravity_covariance = core::array::from_fn(|r| {
             core::array::from_fn(|c| {
-                white[r][c] / self.gravity_duration_s
+                white[r][c] / gravity.duration_s
                     + if r == c {
                         i.gravity_residual_std_mps2 * i.gravity_residual_std_mps2
                     } else {
@@ -631,13 +688,14 @@ impl SensorFusion {
             })
         });
         let covariance = MeasurementCovariance::correlated(gravity_covariance).map_err(numeric)?;
-        let (refined, prior) = refine_gravity_prior(
+        let (refined, prior) = refine_gravity_prior_with_policy(
             &state,
             &prior,
             GravityObservation {
-                mean_specific_force_s: gravity_mean,
+                mean_specific_force_s: gravity.mean_specific_force,
                 covariance,
             },
+            self.config.filter.calibration,
         )
         .map_err(|_| RuntimeError::InvalidInput)?;
         state = refined;
@@ -748,6 +806,9 @@ impl SensorFusion {
     }
 
     fn drain(&mut self, watermark: f64) -> Result<(), RuntimeError> {
+        if let Some(error) = self.fault {
+            return Err(error);
+        }
         while self.imu_len > 0 {
             let entry = self.imu[self.imu_head].ok_or(RuntimeError::InvalidInput)?;
             if entry.interval.end_s > watermark {
@@ -775,14 +836,21 @@ impl SensorFusion {
                     observation = Some(g);
                 }
             }
-            let report = filter.step_with_aperture(
+            let report = match filter.step_with_aperture(
                 entry.interval,
                 Observations {
                     gnss: observation,
                     constraints: entry.validity,
                 },
                 entry.measured_aperture_s,
-            )?;
+            ) {
+                Ok(report) => report,
+                Err(error) => {
+                    let error = RuntimeError::Filter(error);
+                    self.fault = Some(error);
+                    return Err(error);
+                }
+            };
             if observation.is_some()
                 && !report.timing_rejected
                 && report.diagnostics.blocks[..2].iter().any(|b| b.accepted)

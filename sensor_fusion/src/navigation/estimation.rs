@@ -192,6 +192,15 @@ pub fn condition<const C: usize>(
 pub fn condition_unrestricted<const C: usize>(
     joint: &mut JointFactor<C>,
 ) -> Result<Correction, NumericalError> {
+    condition_initialization(joint, &[false; ERROR_DIM])
+}
+
+/// Conditions one initialization likelihood while honoring explicitly considered
+/// coordinates. Observation Jacobians and all prior cross-covariances remain.
+pub(crate) fn condition_initialization<const C: usize>(
+    joint: &mut JointFactor<C>,
+    considered: &[bool; ERROR_DIM],
+) -> Result<Correction, NumericalError> {
     if joint.rows > MAX_OBSERVATIONS || joint.columns > C {
         return Err(NumericalError::InvalidDimension);
     }
@@ -203,7 +212,7 @@ pub fn condition_unrestricted<const C: usize>(
     condition_selected(
         joint,
         &selected,
-        &[false; ERROR_DIM],
+        considered,
         UpdateDiagnostics {
             accepted_rows: joint.rows as u8,
             ..UpdateDiagnostics::default()

@@ -5,7 +5,7 @@
 //! factors instead of this independent-window helper. Gravity cannot determine
 //! heading or distinguish mounting tilt from vehicle bank without a prior.
 
-use super::config::MeasurementCovariance;
+use super::config::{CalibrationPolicy, MeasurementCovariance};
 use super::covariance::{NumericalError, Udu};
 use super::estimation::{self, JointFactor};
 use super::measurement::gravity_initialization;
@@ -44,6 +44,18 @@ pub fn refine_gravity_prior(
     prior: &Udu<21>,
     observation: GravityObservation,
 ) -> Result<(NominalState, Udu<21>), InitializationError> {
+    refine_gravity_prior_with_policy(state, prior, observation, CalibrationPolicy::estimate_all())
+}
+
+/// Refine the same joint prior with an explicit calibration policy. A considered
+/// coordinate keeps its supplied mean and uncertainty; its physical sensitivity
+/// and covariance connections still enter the observation distribution.
+pub fn refine_gravity_prior_with_policy(
+    state: &NominalState,
+    prior: &Udu<21>,
+    observation: GravityObservation,
+    calibration: CalibrationPolicy,
+) -> Result<(NominalState, Udu<21>), InitializationError> {
     state.validate()?;
     if !observation
         .mean_specific_force_s
@@ -67,7 +79,7 @@ pub fn refine_gravity_prior(
     }
     joint.rows = 3;
     joint.columns = 24;
-    let update = estimation::condition_unrestricted(&mut joint)?;
+    let update = estimation::condition_initialization(&mut joint, &calibration.considered())?;
     let nominal = state.inject(&update.delta)?;
     let covariance = update
         .covariance

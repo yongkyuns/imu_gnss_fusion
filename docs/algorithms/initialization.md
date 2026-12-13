@@ -29,6 +29,13 @@ conditioning and full rotation reset. A window reused for propagation requires
 common noise factors; it cannot be supplied to this independent-window helper
 as another independent observation.
 
+`refine_gravity_prior_with_policy` also applies an explicit calibration policy.
+The streaming bootstrap uses this entry point, so considered mounting and
+correction means remain fixed from the first likelihood, including a manual
+mounting prior. Their uncertainty and physical observation sensitivities remain
+in the joint calculation. The estimate-all helper is available for a supplied
+prior whose coordinates are all to be refined.
+
 A gravity seed determines sensor tilt. It does not determine sensor heading or
 uniquely distinguish mounting tilt from vehicle bank. `gravity_alignment`
 therefore takes an external yaw, and any provisional car-level assumption must
@@ -40,13 +47,23 @@ A moving start supplies a complete local prior through `from_prior`.
 The bootstrap requires stationary qualification to remain valid at
 initialization. Motion invalidates a previously accumulated gravity mean; the
 facade does not wait for vehicle motion and reuse an old gravity direction as
-though it were current. Its lever-rate gyro aperture is separate from the
-gravity window, ends no later than the initial physical GNSS epoch, and is
-consumed before normal propagation. This prevents acceleration/gyro noise or
-initialization inputs from being counted again as independent observations.
+though it were current. While waiting for heading, it completes successive
+nonoverlapping qualification windows instead of freezing the first mean. Each
+record retains its measured duration and end epoch. Loss of qualification
+clears both completed windows and the current partial accumulation.
+
+At the physical GNSS epoch, the initializer selects the newest completed window
+that precedes an available independent lever-rate gyro aperture. That gyro
+aperture ends no later than the initial epoch and is consumed before normal
+propagation. Delayed observations can select an older window; arrival time does
+not replace the acquisition epoch. Only the selected window supplies a gravity
+likelihood. Other cached means are never additional observations. This preserves
+the separation of gravity, lever-rate and propagation input noise.
 
 The initial gravity covariance uses the measured-mean intensity divided by the
-window duration plus `gravity_residual_std_mps2` squared. That declared residual
+selected window's actual duration plus `gravity_residual_std_mps2` squared.
+The requested minimum duration and the unfinished next window are not used as
+its averaging time. That declared residual
 acceleration uncertainty is distinct from `max_gravity_error_mps2`, the
 stationarity acceptance threshold.
 

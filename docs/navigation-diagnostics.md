@@ -18,6 +18,10 @@ statistical rejection. Input errors and a statistically rejected receiver block
 must not be conflated: the latter can leave prediction and valid constraints
 active.
 
+A failure while processing an aperture is sticky: later calls retain its root
+cause and navigation is unusable until explicitly reconstructed from a valid
+prior. Invalid packets rejected before queuing remain recoverable input errors.
+
 GNSS velocity has dimension three for a full receiver velocity and dimension two
 for a horizontal observation. When velocity is unavailable, its block is absent,
 not rejected. Inspect the reported dimension together with the appropriate
@@ -28,6 +32,8 @@ A presentation snapshot provides local NED position, velocity and car attitude,
 sensor-to-car mounting and the transformed covariance. Inspect the solution's
 actual epoch when plotting delayed output. A numerically small covariance is
 conditional on the model and does not establish physical calibration quality.
+The health attitude standard deviation uses this same reported car-attitude
+uncertainty, including sensor/mount cross covariance.
 
 See [](runtime-state-and-persistence.md), [](algorithms/observability.md) and
 [](testing.md).

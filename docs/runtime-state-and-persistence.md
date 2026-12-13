@@ -12,6 +12,13 @@ construction profile specifies fixed buffering latency. Intervals are processed
 only after the stream watermark passes their end; GNSS is associated using
 $t_g-\hat\tau$. `NavigationSolution.epoch_s` reports the resulting lag.
 
+Before initialization, 65 completed gravity windows retain their means, actual
+durations and end epochs for delayed-epoch selection. This capacity follows from
+the 64 retained raw apertures plus one preceding window; each completed window
+consumes at least one aperture. The records occupy 1,560 bytes before queue
+indices, about 1.5 KiB of additional facade storage. The filter core and its
+per-interval state size are unaffected, and no queue allocates memory.
+
 Select latency to cover expected packet lateness and positive clock offset while
 remaining within queue capacity at the actual sensor rate. Capacity and lateness
 failures are explicit. Increasing latency does not create a general
@@ -47,6 +54,14 @@ calculation. A facade call may drain several already-buffered intervals; inspect
 its output epoch and returned error rather than assuming one API call always
 corresponds to one committed interval.
 
+An unsupported IMU gap or a failure while processing a core aperture stops the
+stream. The facade retains its last valid state and covariance, reports
+`navigation_usable = false`, and returns the original failure on subsequent
+valid input or flushing. Construct a new object with a justified prior before
+continuing; the failed physical interval is never silently skipped. A malformed
+packet rejected before queuing does not stop an otherwise valid stream and
+does not clear an existing processing failure.
+
 ## Startup and coarse alignment
 
 `SensorFusion::from_prior` accepts the caller's valid local state and joint prior
@@ -54,7 +69,12 @@ at an exact epoch. The convenience bootstrap instead requires a qualified
 stationary gravity window and an independent heading or explicit heading prior.
 It refines one joint startup distribution, including correction uncertainty.
 Moving startup requires a supplied prior; an old gravity window is not reused
-after detected motion while waiting for course.
+after detected motion while waiting for heading.
+While heading is unavailable, fresh nonoverlapping qualification windows
+replace older candidates in bounded history. Startup selects one window and an
+independent following gyro aperture at or before the physical receiver epoch.
+Explicitly considered calibration means remain fixed during this first
+likelihood as well as subsequent navigation.
 
 Coarse alignment uses the same state, covariance and full accepted joint gain
 as navigation. The configured turn excitation and tilt uncertainty criteria
@@ -70,6 +90,11 @@ mounting phase describe different aspects of readiness; coarse alignment can
 have a propagated state whose usability is governed by the configured
 uncertainty limits.
 
+The attitude limit and `attitude_sigma_max_deg` refer to the reported car
+attitude in the fixed local NED frame. Its covariance includes both sensor and
+mounting uncertainty and their cross covariance. A shared sensor/mount rotation
+can cancel in car attitude; independent mounting uncertainty cannot be omitted.
+
 | State | Meaning in the current runtime |
 | --- | --- |
 | `NotReady` | No initialized navigation state. |
@@ -77,7 +102,7 @@ uncertainty limits.
 | `Running` | Navigation is usable, GNSS is fresh and coarse criteria are met. |
 | `DegradedDeadReckoning` | GNSS is stale while the retained navigation uncertainty remains usable. |
 | `Degraded` | The configured uncertainty or numerical criteria do not support usable navigation. |
-| `AwaitingGnssReseed` | An unsupported IMU gap prevents continued propagation. A fresh validated initialization is required. |
+| `AwaitingGnssReseed` | An unsupported IMU gap or failed core aperture prevents continued processing. A fresh validated initialization is required. |
 
 The public `Stable` enum value is retained for interface continuity, but this
 baseline does not issue a qualified calibration-persistence verdict:

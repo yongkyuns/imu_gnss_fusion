@@ -72,7 +72,7 @@ impl<const N: usize> Udu<N> {
         for j in (0..N).rev() {
             let mut diagonal = covariance[j][j];
             for k in j + 1..N {
-                diagonal -= result.upper[j][k] * result.upper[j][k] * result.diagonal[k];
+                diagonal -= result.upper[j][k] * result.diagonal[k] * result.upper[j][k];
             }
             finite(diagonal)?;
             if diagonal < 0.0 {
@@ -82,7 +82,7 @@ impl<const N: usize> Udu<N> {
             for i in 0..j {
                 let mut off_diagonal = covariance[i][j];
                 for k in j + 1..N {
-                    off_diagonal -= result.upper[i][k] * result.upper[j][k] * result.diagonal[k];
+                    off_diagonal -= result.upper[i][k] * result.diagonal[k] * result.upper[j][k];
                 }
                 if diagonal == 0.0 {
                     if off_diagonal != 0.0 {
@@ -220,10 +220,40 @@ impl<const N: usize> Udu<N> {
         let mut result = [0.0; N];
         for i in 0..N {
             for j in i..N {
-                result[i] += self.upper[i][j] * self.upper[i][j] * self.diagonal[j];
+                // Weight first: U can be large when D describes a small-unit
+                // coordinate, even though the resulting marginal is finite.
+                result[i] += self.upper[i][j] * self.diagonal[j] * self.upper[i][j];
             }
         }
         result
+    }
+
+    /// Marginal variances of `map * error`, retaining every cross-covariance.
+    ///
+    /// Projects one square-root column at a time, avoiding a dense covariance
+    /// and a full factor transformation when only output uncertainties are needed.
+    pub fn projected_variances<const M: usize>(
+        &self,
+        map: &[[f32; N]; M],
+    ) -> Result<[f32; M], NumericalError> {
+        for row in map {
+            for &value in row {
+                finite(value)?;
+            }
+        }
+        let mut result = [0.0; M];
+        for j in 0..N {
+            let scale = libm::sqrtf(self.diagonal[j]);
+            let column: [f32; N] = core::array::from_fn(|i| self.upper[i][j] * scale);
+            for i in 0..M {
+                let projected = dot(&map[i], &column);
+                result[i] += projected * projected;
+            }
+        }
+        for &value in &result {
+            finite(value)?;
+        }
+        Ok(result)
     }
 
     /// Reconstructs `P` for diagnostics and independent numerical comparisons.
@@ -443,6 +473,29 @@ mod tests {
     }
 
     #[test]
+    fn finite_marginals_do_not_overflow_large_unit_upper_entries() {
+        // A small-unit coordinate can be perfectly correlated with a normal
+        // one. U is large, while both D and every marginal are representable.
+        let mut rows = [[1.0_f32, 0.0], [1.0e-20, 0.0]];
+        let factor = Udu::from_factor_in_place(&mut rows, 2).unwrap();
+        let covariance = factor.to_covariance();
+        let variances = factor.variances();
+        assert!(variances.iter().all(|value| value.is_finite()));
+        assert_eq!(variances[0], covariance[0][0]);
+        assert_eq!(variances[1], covariance[1][1]);
+        assert!((variances[0] - 1.0).abs() < 2.0e-5);
+        assert!(variances[1] > 0.0);
+
+        // Dense input factorization must use the same safe product ordering.
+        // The slight diagonal margin keeps this rounded matrix positive definite.
+        let input = [[1.0001_f32, 1.0e-20], [1.0e-20, 1.0e-40]];
+        let restored = Udu::from_covariance(&input).unwrap().to_covariance();
+        assert!((restored[0][0] - input[0][0]).abs() < 2.0e-7);
+        assert_eq!(restored[0][1], input[0][1]);
+        assert_eq!(restored[1][1], input[1][1]);
+    }
+
+    #[test]
     fn semidefinite_directions_remain_exact() {
         let mut rows = [[2.0, 0.0], [0.0, 0.0]];
         let factor = Udu::from_factor_in_place(&mut rows, 2).unwrap();
@@ -476,5 +529,21 @@ mod tests {
                 assert!((transformed[i][j] as f64 - expected).abs() < 2.0e-6);
             }
         }
+    }
+
+    #[test]
+    fn projected_variances_retain_cancellation_of_correlated_errors() {
+        // Two uncertain coordinates share the same latent error. Their
+        // difference has only the independent residual variance.
+        let mut rows = [[10.0_f32, 0.002, 0.0], [10.0, 0.0, 0.003]];
+        let prior = Udu::from_factor_in_place(&mut rows, 3).unwrap();
+        let map = [[1.0, -1.0], [1.0, 1.0]];
+        let variances = prior.projected_variances(&map).unwrap();
+        assert!((variances[0] - 13.0e-6).abs() < 1.0e-10);
+        assert!((f64::from(variances[1]) - 400.000013).abs() < 5.0e-5);
+        assert_eq!(
+            prior.projected_variances(&[[f32::NAN, 0.0]]),
+            Err(NumericalError::NonFinite)
+        );
     }
 }

@@ -48,7 +48,7 @@ estimate.
 
 | Object | Bytes | Role |
 | --- | ---: | --- |
-| `SensorFusion` | 8,568 | Persistent facade, core and bounded input queues. |
+| `SensorFusion` | 10,112 | Persistent facade, core, bounded input queues and startup gravity-window history. |
 | `NavigationFilter` | 2,480 | Persistent state, covariance and construction configuration. |
 | `Udu<21>` | 1,848 | One covariance factor. |
 | `NominalState` | 104 | One mixed-precision physical state. |
@@ -56,8 +56,8 @@ estimate.
 | `Prediction` | 3,120 | Temporary RK2 states and derivatives. |
 | `JointFactor<65>` | 8,128 | Temporary common error/observation factor. |
 
-Across 2,000 physical apertures, mean host time was 72.357 microseconds per
-prediction-only aperture and 123.310 microseconds with 100 Hz constraints and
+Across 2,000 physical apertures, mean host time was 72.007 microseconds per
+prediction-only aperture and 122.532 microseconds with 100 Hz constraints and
 10 Hz GNSS. These are observed mean host timings, not worst-case execution
 times. Temporary object sizes do not measure peak stack: compiler allocation,
 inlining, simultaneous live values and other call frames affect that quantity.
@@ -75,10 +75,12 @@ following stack space explicitly in individual functions:
 | `estimation::condition_selected<65>` | 4,908 |
 | `estimation::marginal<65>` | 3,180 |
 | `Udu::from_factor_in_place<21, 33>` | 1,900 |
-| `refine_gravity_prior` | 16,212 |
+| `refine_gravity_prior_with_policy` | 16,236 |
+| `refine_gravity_prior` convenience wrapper | 16 |
 | `NavigationFilter::condition` | 21,300 |
 | `NavigationFilter::step_with_aperture` | 15,964 |
-| `SensorFusion::try_initialize` | 27,932 |
+| `SensorFusion::try_initialize` | 27,964 |
+| `SensorFusion::health` | 372 |
 
 These numbers sum the compiler's `.pad` directives. They exclude saved
 registers and callee frames, and therefore do not provide a peak stack bound.
