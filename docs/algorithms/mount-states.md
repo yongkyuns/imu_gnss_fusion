@@ -101,14 +101,19 @@ Automatic mount mode therefore uses `align` as a reduced estimator before EKF
 initialization. Align estimates only $q_{bv}$ and a 3 by 3 local mount
 covariance. It uses broader-capture cues:
 
-- static accelerometer tilt samples to seed and refine roll/pitch;
+- low-dynamic accelerometer samples to seed tilt once;
 - GNSS-derived horizontal acceleration to constrain yaw;
-- planar turn-gyro consistency to refine roll/pitch during turns.
+- planar turn-gyro NHC as the only subsequent tilt observation.
 
-Align does not run NHC and does not estimate vehicle position, velocity,
-navigation attitude, or IMU biases. It provides an initial physical mount seed
-for the local EKF. The split is particularly relevant for yaw, because gravity
-does not observe yaw.
+Align's turn-gyro NHC constrains vehicle roll and pitch angular rates.
+The runtime EKF's NHC constrains lateral and vertical velocity. Align does not
+estimate vehicle position, velocity, navigation attitude, or IMU biases.
+It provides an initial physical mount seed for the local EKF. The split is
+particularly relevant for yaw, because gravity does not observe yaw.
+
+Align uses vehicle-local right mount errors; the runtime EKF uses body-local
+left mount errors. Covariance handoff applies
+$P_b=C_{bv}P_vC_{bv}^{T}$ before seeding the EKF mount block.
 
 The handoff covariance is the covariance of the reduced align model. It is not
 an independent validation that mount, vehicle attitude, road bank, and IMU bias

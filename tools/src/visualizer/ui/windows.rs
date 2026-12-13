@@ -67,20 +67,14 @@ impl App {
                                     defaults.use_align_mount_covariance_on_seed;
                                 self.tuning_cfg.r_vehicle_speed = defaults.r_vehicle_speed;
                                 self.tuning_cfg.mount_align_rw_var = defaults.mount_align_rw_var;
-                                self.tuning_cfg.align_handoff_delay_s =
-                                    defaults.align_handoff_delay_s;
                                 self.tuning_cfg.r_zero_vel = defaults.r_zero_vel;
-                                self.tuning_cfg.vehicle_meas_lpf_cutoff_hz =
-                                    defaults.vehicle_meas_lpf_cutoff_hz;
-                                self.tuning_cfg.predict_imu_lpf_cutoff_hz =
-                                    defaults.predict_imu_lpf_cutoff_hz;
-                                self.tuning_cfg.predict_imu_decimation =
-                                    defaults.predict_imu_decimation;
                                 self.tuning_cfg.yaw_init_speed_mps = defaults.yaw_init_speed_mps;
                                 self.tuning_cfg.noise.ekf = defaults.noise.ekf;
                             }
                             TuningPanel::Align => {
                                 self.tuning_cfg.align = defaults.align;
+                                self.tuning_cfg.align_handoff_delay_s =
+                                    defaults.align_handoff_delay_s;
                             }
                             TuningPanel::RoadEvents => {
                                 self.tuning_cfg.harsh_behavior_preset =

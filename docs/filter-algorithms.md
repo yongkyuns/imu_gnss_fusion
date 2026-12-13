@@ -14,7 +14,15 @@ The facade owns readiness and dispatch. Align only seeds automatic mount mode; t
 
 ## Align
 
-Align estimates the physical vehicle-to-body mount quaternion $q_{bv}$. It uses static accelerometer tilt samples for roll/pitch initialization/refinement, GNSS-derived horizontal acceleration for yaw, and planar turn gyro windows for roll/pitch refinement. It is not the NHC runtime filter.
+Align estimates the physical vehicle-to-body mount quaternion $q_{bv}$.
+Accelerometer samples initialize tilt once. After this seed, only the
+planar turn-gyro nonholonomic constraint refines tilt. GNSS-derived horizontal
+acceleration supplies a separate scalar yaw observation. The angular-rate
+constraint used by align is distinct from the runtime EKF's velocity NHC.
+
+Both align observations use vehicle-local, right-multiplied mount errors.
+At EKF handoff, the mount covariance is rotated into the EKF's body-local,
+left-multiplied error coordinates.
 
 See [](algorithms/align.md) for the full reduced-estimator formulation.
 

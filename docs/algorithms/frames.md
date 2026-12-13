@@ -84,9 +84,20 @@ q_{bv}^+ &= \delta q(\delta\psi_{bv})\,q_{bv}.
 \end{aligned}
 $$
 
-The standalone align filter also left-multiplies generic small-angle mount
-updates into $q_{bv}$. Its horizontal-acceleration yaw update is the exception:
-it right-multiplies a vehicle-yaw correction, because that update is formulated
-as an angle between horizontal vehicle-frame acceleration vectors.
+The standalone align filter uses vehicle-local right mount errors for both
+turn-gyro tilt and horizontal-acceleration yaw updates:
+
+$$
+q_{bv,\mathrm{true}}=q_{bv}\,\delta q(\delta\rho_v).
+$$
+
+Its tilt covariance and yaw variance therefore refer to vehicle rotation
+axes even when the sensor is mounted sideways. The runtime EKF's left
+mount error is in the body frame, so handoff transforms the covariance:
+
+$$
+\delta\psi_{bv}=C_{bv}\delta\rho_v,\qquad
+P_{b,\mathrm{mount}}=C_{bv}P_{v,\mathrm{align}}C_{bv}^{T}.
+$$
 
 This convention is enforced by coordinate-convention tests in `sensor_fusion`.

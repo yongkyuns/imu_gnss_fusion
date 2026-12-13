@@ -402,7 +402,7 @@ fn assert_shared_auxiliary_groups_close(
             &left.align_res_vel,
             &right.align_res_vel,
             &[
-                "Window speed quality proxy [m/s]",
+                "Window mean speed [m/s]",
                 "Mean gyro norm [rad/s]",
                 "Mean accel norm [m/s^2]",
                 "Horizontal yaw innovation [deg]",
@@ -415,8 +415,8 @@ fn assert_shared_auxiliary_groups_close(
             &left.align_flags,
             &right.align_flags,
             &[
-                "straight window accepted",
-                "turn window accepted",
+                "horizontal yaw observation accepted",
+                "turn gyro NHC observation accepted",
                 "coarse alignment ready",
             ],
         ),
@@ -425,9 +425,8 @@ fn assert_shared_auxiliary_groups_close(
             &left.align_roll_contrib,
             &right.align_roll_contrib,
             &[
-                "gravity roll update [deg]",
-                "horizontal accel roll update [deg]",
-                "turn gyro roll update [deg]",
+                "horizontal accel local roll correction [deg]",
+                "turn gyro NHC local roll correction [deg]",
             ],
         ),
         (
@@ -435,19 +434,15 @@ fn assert_shared_auxiliary_groups_close(
             &left.align_pitch_contrib,
             &right.align_pitch_contrib,
             &[
-                "gravity pitch update [deg]",
-                "horizontal accel pitch update [deg]",
-                "turn gyro pitch update [deg]",
+                "horizontal accel local pitch correction [deg]",
+                "turn gyro NHC local pitch correction [deg]",
             ],
         ),
         (
             "align_yaw_contrib",
             &left.align_yaw_contrib,
             &right.align_yaw_contrib,
-            &[
-                "gravity yaw update [deg]",
-                "horizontal accel yaw update [deg]",
-            ],
+            &["horizontal accel local yaw correction [deg]"],
         ),
         (
             "align_cov",

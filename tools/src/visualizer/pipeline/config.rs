@@ -38,10 +38,6 @@ pub struct FusionTuningConfig {
     pub mount_align_rw_var: f32,
     pub align_handoff_delay_s: f32,
     pub r_zero_vel: f32,
-    pub vehicle_meas_lpf_cutoff_hz: f64,
-    #[serde(default)]
-    pub predict_imu_lpf_cutoff_hz: Option<f64>,
-    pub predict_imu_decimation: usize,
     pub yaw_init_speed_mps: f64,
     #[serde(default)]
     pub harsh_behavior_preset: HarshBehaviorPreset,
@@ -71,9 +67,6 @@ impl Default for FusionTuningConfig {
             mount_align_rw_var: 0.0,
             align_handoff_delay_s: 0.0,
             r_zero_vel: 0.0,
-            vehicle_meas_lpf_cutoff_hz: 35.0,
-            predict_imu_lpf_cutoff_hz: None,
-            predict_imu_decimation: 1,
             yaw_init_speed_mps: 0.0 / 3.6,
             harsh_behavior_preset: HarshBehaviorPreset::Balanced,
             noise: NoiseConfig::default(),
@@ -192,7 +185,6 @@ mod tests {
             r_vehicle_roll_prior: 0.21,
             use_align_mount_covariance_on_seed: true,
             harsh_behavior_preset: HarshBehaviorPreset::Conservative,
-            predict_imu_lpf_cutoff_hz: Some(120.0),
             ..Default::default()
         };
         cfg.align.min_speed_mps = 1.5;
@@ -223,10 +215,6 @@ mod tests {
         assert_eq!(
             decoded.use_align_mount_covariance_on_seed,
             cfg.use_align_mount_covariance_on_seed
-        );
-        assert_eq!(
-            decoded.predict_imu_lpf_cutoff_hz,
-            cfg.predict_imu_lpf_cutoff_hz
         );
         assert_eq!(decoded.harsh_behavior_preset, cfg.harsh_behavior_preset);
         assert_eq!(decoded.align.min_speed_mps, cfg.align.min_speed_mps);
@@ -274,14 +262,11 @@ mod tests {
             "mountUpdateYawRateGateDps": 10.0,
             "alignHandoffDelayS": 0.0,
             "rZeroVel": 0.0,
-            "vehicleMeasLpfCutoffHz": 35.0,
-            "predictImuDecimation": 1,
             "yawInitSpeedMps": 0.0,
         });
 
         let decoded: FusionTuningConfig = serde_json::from_value(json).unwrap();
 
-        assert_eq!(decoded.predict_imu_lpf_cutoff_hz, None);
         assert_eq!(decoded.r_body_vel_z, default_r_body_vel_z());
         assert_eq!(decoded.r_vehicle_roll_prior, default_r_vehicle_roll_prior());
         assert_eq!(decoded.nhc_update_period_s, default_nhc_update_period_s());

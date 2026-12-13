@@ -153,30 +153,6 @@ pub(super) fn draw_ekf_tuning(
             &mut noise.accel_bias_rw_var,
         );
         mount_rw_controls(ui, noise);
-        drag_usize(
-            ui,
-            "Predict IMU decimation",
-            &mut cfg.predict_imu_decimation,
-            1.0,
-            1..=32,
-        );
-        let mut lpf_on = cfg.predict_imu_lpf_cutoff_hz.is_some();
-        let response = ui.checkbox(&mut lpf_on, "Predict IMU LPF");
-        let changed = response.changed();
-        help_response(response, "Predict IMU LPF");
-        if changed {
-            cfg.predict_imu_lpf_cutoff_hz = lpf_on.then_some(150.0);
-        }
-        if let Some(cutoff) = cfg.predict_imu_lpf_cutoff_hz.as_mut() {
-            drag_f64(ui, "Predict IMU LPF cutoff Hz", cutoff, 1.0, 1.0..=500.0);
-        }
-        drag_f64(
-            ui,
-            "Vehicle measurement LPF Hz",
-            &mut cfg.vehicle_meas_lpf_cutoff_hz,
-            1.0,
-            1.0..=500.0,
-        );
     });
 }
 
@@ -189,6 +165,24 @@ pub(super) fn draw_align_tuning(ui: &mut egui::Ui, cfg: &mut FusionTuningConfig)
         0.0..=600.0,
     );
     let align = &mut cfg.align;
+    ui.collapsing("Gravity initialization", |ui| {
+        let mut stationary_gyro = align.max_stationary_gyro_radps.to_degrees();
+        drag_f32(
+            ui,
+            "Max stationary gyro deg/s",
+            &mut stationary_gyro,
+            0.1,
+            0.0..=90.0,
+        );
+        align.max_stationary_gyro_radps = stationary_gyro.to_radians();
+        drag_f32(
+            ui,
+            "Max static accel norm err",
+            &mut align.max_stationary_accel_norm_err_mps2,
+            0.01,
+            0.0..=10.0,
+        );
+    });
     ui.collapsing("Process and observation noise", |ui| {
         let mut q_roll = align.q_mount_std_rad[0].to_degrees();
         let mut q_pitch = align.q_mount_std_rad[1].to_degrees();
@@ -203,8 +197,8 @@ pub(super) fn draw_align_tuning(ui: &mut egui::Ui, cfg: &mut FusionTuningConfig)
         ];
         drag_f32(
             ui,
-            "Gravity std m/s^2",
-            &mut align.r_gravity_std_mps2,
+            "Accel sample std m/s^2",
+            &mut align.r_accel_std_mps2,
             0.01,
             0.001..=10.0,
         );
@@ -213,10 +207,10 @@ pub(super) fn draw_align_tuning(ui: &mut egui::Ui, cfg: &mut FusionTuningConfig)
         drag_f32(ui, "Horizontal yaw std deg", &mut horiz, 0.1, 0.001..=90.0);
         drag_f32(
             ui,
-            "Turn gyro roll/pitch std deg/s",
+            "Turn gyro NHC std deg/s",
             &mut turn_gyro,
             0.001,
-            0.0..=10.0,
+            0.001..=10.0,
         );
         align.r_horiz_yaw_std_rad = horiz.to_radians();
         align.r_turn_gyro_std_radps = turn_gyro.to_radians();
@@ -247,90 +241,22 @@ pub(super) fn draw_align_tuning(ui: &mut egui::Ui, cfg: &mut FusionTuningConfig)
     ui.collapsing("Motion gates", |ui| {
         drag_f32(
             ui,
-            "Gravity LPF alpha",
-            &mut align.gravity_lpf_alpha,
-            0.01,
-            0.0..=1.0,
-        );
-        drag_f32(
-            ui,
             "Min speed m/s",
             &mut align.min_speed_mps,
             0.05,
             0.0..=20.0,
         );
         let mut turn_rate = align.min_turn_rate_radps.to_degrees();
-        let mut stationary_gyro = align.max_stationary_gyro_radps.to_degrees();
         drag_f32(ui, "Min turn rate deg/s", &mut turn_rate, 0.1, 0.0..=90.0);
-        drag_f32(
-            ui,
-            "Max stationary gyro deg/s",
-            &mut stationary_gyro,
-            0.1,
-            0.0..=90.0,
-        );
         align.min_turn_rate_radps = turn_rate.to_radians();
-        align.max_stationary_gyro_radps = stationary_gyro.to_radians();
         drag_f32(
             ui,
-            "Min lat accel m/s^2",
-            &mut align.min_lat_acc_mps2,
+            "Min horizontal accel m/s^2",
+            &mut align.min_horiz_accel_mps2,
             0.01,
             0.0..=20.0,
-        );
-        drag_f32(
-            ui,
-            "Min long accel m/s^2",
-            &mut align.min_long_acc_mps2,
-            0.01,
-            0.0..=20.0,
-        );
-        drag_f32(
-            ui,
-            "Max static accel norm err",
-            &mut align.max_stationary_accel_norm_err_mps2,
-            0.01,
-            0.0..=10.0,
         );
     });
-    ui.collapsing("Turn consistency", |ui| {
-        drag_usize(
-            ui,
-            "Min windows",
-            &mut align.turn_consistency_min_windows,
-            1.0,
-            0..=100,
-        );
-        drag_f32(
-            ui,
-            "Min fraction",
-            &mut align.turn_consistency_min_fraction,
-            0.01,
-            0.0..=1.0,
-        );
-        drag_f32(
-            ui,
-            "Max abs lat err m/s^2",
-            &mut align.turn_consistency_max_abs_lat_err_mps2,
-            0.01,
-            0.0..=20.0,
-        );
-        drag_f32(
-            ui,
-            "Max rel lat err",
-            &mut align.turn_consistency_max_rel_lat_err,
-            0.01,
-            0.0..=10.0,
-        );
-    });
-    help_response(
-        ui.checkbox(&mut align.use_gravity, "Use static tilt samples"),
-        "Use static tilt samples",
-    );
-    help_response(
-        ui.checkbox(&mut align.use_turn_gyro, "Use turn gyro updates"),
-        "Use turn gyro updates",
-    );
 }
 
 pub(super) fn draw_road_event_tuning(ui: &mut egui::Ui, cfg: &mut FusionTuningConfig) {
@@ -593,23 +519,6 @@ fn drag_f64(
     });
 }
 
-fn drag_usize(
-    ui: &mut egui::Ui,
-    label: &str,
-    value: &mut usize,
-    speed: f64,
-    range: std::ops::RangeInclusive<usize>,
-) {
-    ui.horizontal(|ui| {
-        help_label(ui, label);
-        ui.add(
-            egui::Slider::new(value, range)
-                .step_by(speed)
-                .clamping(egui::SliderClamping::Always),
-        );
-    });
-}
-
 fn help_label(ui: &mut egui::Ui, label: &str) {
     let response = ui.add_sized(
         [190.0, ui.spacing().interact_size.y],
@@ -721,18 +630,6 @@ fn tuning_help(label: &str) -> Option<&'static str> {
         "Mount yaw RW deg/sqrt(hr)" => Some(
             "Residual mount-yaw random-walk density.\nHigher: yaw mount adapts more through turns.\nLower: yaw mount is smoother but slower to recover.",
         ),
-        "Predict IMU decimation" => Some(
-            "Prediction cadence divisor for IMU samples.\nHigher: less compute, but lower effective prediction rate and more discretization error.\nLower: more faithful IMU propagation with higher compute cost.",
-        ),
-        "Predict IMU LPF" => Some(
-            "Low-pass filter IMU samples before EKF prediction.\nOn: reduces high-frequency vibration/noise.\nOff: preserves raw dynamics but can inject more vibration into prediction.",
-        ),
-        "Predict IMU LPF cutoff Hz" => Some(
-            "Cutoff for prediction IMU low-pass filtering.\nHigher: preserves faster motion and more noise.\nLower: smoother prediction input, but can attenuate real fast dynamics.",
-        ),
-        "Vehicle measurement LPF Hz" => Some(
-            "Low-pass cutoff for vehicle-motion measurements used by the visualizer/replay path.\nHigher: less smoothing.\nLower: smoother measurements with more delay.",
-        ),
         "Align handoff delay s" => Some(
             "How long align must remain coarse-ready before EKF starts.\nHigher: waits for a more stable seed.\nLower: initializes EKF earlier with less confirmation.",
         ),
@@ -745,17 +642,17 @@ fn tuning_help(label: &str) -> Option<&'static str> {
         "Mount q yaw deg" => Some(
             "Align process noise standard deviation for mount yaw.\nHigher: align yaw can move more between windows.\nLower: align yaw is smoother/stiffer.",
         ),
-        "Gravity std m/s^2" => Some(
-            "Align static-tilt observation standard deviation.\nHigher: tilt samples are weaker.\nLower: tilt samples are stronger, but more sensitive to acceleration/vibration.",
+        "Accel sample std m/s^2" => Some(
+            "Per-sample accelerometer standard deviation used in horizontal yaw uncertainty.\nThe window mean accounts for sample count. This does not update tilt after gravity initialization.",
         ),
         "Horizontal yaw std deg" => Some(
             "Align horizontal-acceleration yaw observation standard deviation.\nHigher: yaw observations are weaker.\nLower: yaw observations pull mount more aggressively.",
         ),
-        "Turn gyro roll/pitch std deg/s" => Some(
-            "Align turn gyro roll/pitch observation standard deviation.\nHigher: yaw-rate consistency is trusted less.\nLower: turn gyro consistency pushes roll/pitch harder. This update does not observe mount yaw.",
+        "Turn gyro NHC std deg/s" => Some(
+            "Standard deviation of the zero vehicle roll/pitch rate constraint during turns.\nHigher: weaker tilt correction.\nLower: stronger tilt correction. This update does not observe mount yaw.",
         ),
         "Smooth after coarse ready" => Some(
-            "Continue refining align after coarse readiness.\nOn: align keeps adapting after initial seed.\nOff: align behaves closer to coarse-only handoff.",
+            "Scale process and observation noise after coarse readiness.\nOn: apply the refinement scales below.\nOff: keep the same observation and process noise before and after readiness.",
         ),
         "Process noise scale" => Some(
             "Scale for align post-coarse process noise.\nHigher: post-coarse align remains more adaptive.\nLower: post-coarse align becomes smoother/stiffer.",
@@ -763,44 +660,20 @@ fn tuning_help(label: &str) -> Option<&'static str> {
         "Observation std scale" => Some(
             "Scale for align post-coarse observation standard deviations.\nHigher: post-coarse observations are weaker and smoother.\nLower: post-coarse observations cause stronger corrections.",
         ),
-        "Gravity LPF alpha" => Some(
-            "Align gravity low-pass filter alpha.\nHigher: gravity estimate follows samples faster but is noisier.\nLower: smoother gravity estimate with more lag.",
-        ),
         "Min speed m/s" => Some(
             "Minimum speed for align motion windows.\nHigher: rejects slow/noisy motion but uses fewer windows.\nLower: accepts more data, including weaker or noisier observations.",
         ),
         "Min turn rate deg/s" => Some(
-            "Minimum yaw rate for turn-based align updates.\nHigher: only strong turns contribute.\nLower: more turns contribute, including weak/noisy ones.",
+            "Minimum GNSS course-rate magnitude for turn-gyro NHC tilt observations.\nHigher: only stronger turns contribute.\nLower: weaker turns also contribute.",
         ),
         "Max stationary gyro deg/s" => Some(
             "Maximum gyro norm accepted as stationary for tilt initialization.\nHigher: easier stationary detection but more risk during slight motion.\nLower: stricter stationary detection and potentially delayed tilt initialization.",
         ),
-        "Min lat accel m/s^2" => Some(
-            "Minimum lateral acceleration for turn observability.\nHigher: only stronger turns update align.\nLower: weaker turns can update but may be noisier.",
-        ),
-        "Min long accel m/s^2" => Some(
-            "Minimum longitudinal acceleration for accel/brake observability.\nHigher: only stronger accel/brake windows update align.\nLower: weaker longitudinal motion can update but may be noisier.",
+        "Min horizontal accel m/s^2" => Some(
+            "Minimum GNSS and IMU horizontal acceleration magnitudes for a yaw observation.\nHigher: requires stronger acceleration.\nLower: admits weaker yaw cues, weighted by propagated measurement uncertainty.",
         ),
         "Max static accel norm err" => Some(
             "Maximum acceleration-norm error accepted as stationary.\nHigher: easier stationary tilt initialization but more contamination from motion.\nLower: stricter tilt initialization and possible initialization delay.",
-        ),
-        "Min windows" => Some(
-            "Minimum number of turn windows required for consistency gating.\nHigher: more evidence before accepting turn updates.\nLower: faster acceptance with less confirmation.",
-        ),
-        "Min fraction" => Some(
-            "Minimum fraction of consistent turn windows.\nHigher: stricter turn consistency.\nLower: more permissive and faster, but more prone to bad updates.",
-        ),
-        "Max abs lat err m/s^2" => Some(
-            "Maximum absolute lateral-acceleration consistency error.\nHigher: accepts less consistent turns.\nLower: stricter rejection of turns that do not match the model.",
-        ),
-        "Max rel lat err" => Some(
-            "Maximum relative lateral-acceleration consistency error.\nHigher: more permissive turn acceptance.\nLower: stricter turn acceptance.",
-        ),
-        "Use static tilt samples" => Some(
-            "Enable align static accelerometer tilt samples.\nOn: roll/pitch can initialize from stationary samples.\nOff: removes this tilt contribution from align.",
-        ),
-        "Use turn gyro updates" => Some(
-            "Enable align turn gyro roll/pitch observations.\nOn: turn yaw-rate consistency contributes to mount roll/pitch alignment.\nOff: align ignores turn gyro consistency. This does not observe mount yaw.",
         ),
         _ => None,
     }

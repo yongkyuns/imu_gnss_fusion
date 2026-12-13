@@ -90,6 +90,31 @@ The facade owns:
 - vehicle-speed updates,
 - public accessors and diagnostics.
 
+### Alignment Boundary
+
+The facade forms an IMU mean for each GNSS interval and passes that mean,
+the two GNSS velocities, their reported uncertainties, and the interval
+duration to the standalone aligner. The aligner owns the observation models,
+covariance, and coarse-readiness decision.
+
+Automatic alignment has three observation responsibilities:
+
+1. Accepted low-dynamic accelerometer samples seed vehicle down once.
+2. Planar turn-gyro NHC is the only later tilt observation.
+3. IMU/GNSS horizontal acceleration supplies a scalar yaw observation.
+
+There is no continuous gravity-vector filter in coarse alignment.
+Yaw confidence follows propagated sensor and tilt uncertainty.
+The turn constraint concerns angular rate; runtime EKF NHC concerns velocity.
+Align uses vehicle-local mount errors, and the facade rotates its covariance
+into the EKF's body-local mount coordinates at handoff.
+
+Host adapters preserve raw input samples. Replay and visualizer tuning
+expose estimator configuration; they do not introduce a second IMU
+filtering or decimation path.
+
+### Runtime Continuity
+
 The facade also owns runtime continuity policy. Keeping the same `SensorFusion`
 object preserves navigation state, covariance, mount, biases, and diagnostics
 across normal stream pauses. The next IMU timestamp classifies the gap as short,

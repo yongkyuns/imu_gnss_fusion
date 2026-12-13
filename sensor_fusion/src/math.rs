@@ -23,10 +23,6 @@ pub(crate) fn asin_f32(x: f32) -> f32 {
     libm::asinf(x)
 }
 
-pub(crate) fn ceil_f32(x: f32) -> f32 {
-    libm::ceilf(x)
-}
-
 pub(crate) fn sq_f32(x: f32) -> f32 {
     x * x
 }

@@ -1,332 +1,372 @@
 \documentclass[11pt]{article}
 \usepackage[margin=1in]{geometry}
-\usepackage{amsmath,amssymb,bm}
+\usepackage{amsmath,amssymb}
 \usepackage[T1]{fontenc}
-\usepackage[utf8]{inputenc}
 \usepackage{lmodern}
-\usepackage{booktabs}
-\usepackage{longtable}
-\usepackage{array}
-\usepackage{enumitem}
+\usepackage{booktabs,longtable,array,calc}
+\usepackage{xurl}
 \usepackage{hyperref}
-
-\title{Align Filter and Non-Holonomic Mount Observations}
+\setlength{\emergencystretch}{2em}
+\providecommand{\tightlist}{\setlength{\itemsep}{0pt}\setlength{\parskip}{0pt}}
+\title{Coarse Mount Alignment}
 \author{sensor\_fusion documentation}
-\date{\today}
-
-\newcommand{\R}{\mathbb{R}}
-\newcommand{\crossmat}[1]{\left[#1\right]_\times}
-\newcommand{\T}{^{T}}
-\newcommand{\dq}{\delta q}
-
+\date{}
 \begin{document}
 \maketitle
 \tableofcontents
 \newpage
-
 \section{Scope}
+Align estimates the physical vehicle-to-body mount quaternion \(q_{bv}\)
+before the runtime EKF initializes in automatic mount mode. Its nominal
+state is the mount quaternion; it does not estimate navigation state or
+IMU biases.
 
-This document records the estimator formulation implemented by
-\path{sensor_fusion/src/align/mod.rs}. The align filter is a standalone IMU-to-vehicle
-mount estimator. It estimates the mount quaternion and its three-dimensional
-small-angle covariance. The runtime fusion pipeline uses this mount as the
-coarse seed for EKF initialization.
-
-\section{Frames and Quaternion Convention}
-
-\begin{longtable}{>{\raggedright\arraybackslash}p{0.12\linewidth} >{\raggedright\arraybackslash}p{0.78\linewidth}}
-\toprule
-\textbf{Symbol} & \textbf{Meaning} \\
-\midrule
-\(n\) & Local navigation frame, NED: north, east, down. GNSS velocities supplied to align are in this frame. \\
-\(b\) & Raw IMU body frame. Mean gyroscope and accelerometer samples are expressed in this frame. \\
-\(v\) & Vehicle frame, FRD: forward, right, down. The non-holonomic assumption constrains lateral and vertical vehicle velocity. \\
-\bottomrule
+\begin{longtable}[]{@{}
+  >{\raggedright\arraybackslash}p{(\columnwidth - 2\tabcolsep) * \real{0.5000}}
+  >{\raggedright\arraybackslash}p{(\columnwidth - 2\tabcolsep) * \real{0.5000}}@{}}
+\toprule\noalign{}
+\begin{minipage}[b]{\linewidth}\raggedright
+Input
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Role
+\end{minipage} \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+Initial low-dynamic accelerometer samples & Seed vehicle-down direction
+once. \\
+Mean gyroscope during planar turns & Refine tilt through the turn-gyro
+nonholonomic constraint. \\
+IMU and GNSS horizontal acceleration & Estimate mount yaw with a scalar
+angle observation. \\
 \end{longtable}
 
-The project algorithm notes use active rotation matrices
-\begin{equation}
-  x_a = C_{ab} x_b ,
-\end{equation}
-where \(C_{ab}\) maps a vector from frame \(b\) into frame \(a\). Quaternions
-use the same direction:
-\begin{equation}
-  R(q_{ab})=C_{ab},\qquad
-  R(q_1 \otimes q_2)=R(q_1)R(q_2).
-\end{equation}
+After initialization, accelerometer samples contribute only to the yaw
+observation and its uncertainty. Stationary windows do not correct tilt
+or reduce tilt covariance. The turn-gyro constraint is an angular-rate
+model; the runtime EKF separately applies lateral and vertical
+\textbf{velocity} NHC.
 
-The align state stores the public physical vehicle-to-body mount \(q_{bv}\).
-Its rotation matrix is \(C_{bv}=R(q_{bv})\):
-\begin{equation}
-  x_b = C_{bv} x_v .
-\end{equation}
-The body/sensor-to-vehicle rotation is the transpose:
-\begin{equation}
-  x_v = C_{vb} x_b = C_{bv}\T x_b .
-\end{equation}
+This document describes \path{sensor_fusion/src/align/mod.rs}. Related
+frame and estimator-boundary definitions are maintained in
+\path{docs/algorithms/frames.md} and \path{docs/algorithms/mount-states.md}.
 
-For small-angle corrections, the implementation uses
-\begin{equation}
-  \dq(\delta\theta) \simeq
-  \begin{bmatrix}1 & \frac{1}{2}\delta\theta\T\end{bmatrix}\T .
-\end{equation}
-General roll/pitch/yaw mount corrections are left-injected,
-\begin{equation}
-  q_{bv}^{+}=\dq(\delta\theta)\otimes q_{bv}^{-},
-\end{equation}
-while the horizontal acceleration update applies a vehicle-frame yaw correction on
-the right,
-\begin{equation}
-  q_{bv}^{+}=q_{bv}^{-}\otimes q_z(\delta\psi_v).
-\end{equation}
+\section{State And Error Coordinates}\label{state-and-error-coordinates}
 
-\section{State and Covariance}
-
-The nominal state is only the mount quaternion:
-\begin{equation}
-  x = q_{bv}\in \mathbb{S}^{3}.
-\end{equation}
-The covariance is defined on a three-state small-angle error:
-\begin{equation}
-  \delta x =
-  \begin{bmatrix}
-  \delta\phi & \delta\theta & \delta\psi
-  \end{bmatrix}\T \in \R^3,
-  \qquad
-  P\in\R^{3\times 3}.
-\end{equation}
-The state order is roll, pitch, yaw of the mount error. Standard-deviation
-configuration fields are one-sigma values; the filter stores variances in \(P\).
-
-\section{Stationary Initialization}
-
-Given stationary accelerometer samples \(f_{b,k}\), the tilt-initialization mean is
-\begin{equation}
-  \bar f_b=\frac{1}{N}\sum_{k=1}^{N}f_{b,k}.
-\end{equation}
-At rest, the measured specific force is approximately opposite vehicle down, so
-the vehicle down axis expressed in body coordinates is initialized as
-\begin{equation}
-  \hat z_v^b = -\frac{\bar f_b}{\|\bar f_b\|}.
-\end{equation}
-The forward axis is chosen by projecting a reference body \(x\)-axis into the
-plane orthogonal to \(\hat z_v^b\):
-\begin{equation}
-  \tilde x_v^b = x_{\mathrm{ref}} -
-  \hat z_v^b(\hat z_v^b)\T x_{\mathrm{ref}},
-  \qquad
-  \hat x_v^b=\frac{\tilde x_v^b}{\|\tilde x_v^b\|}.
-\end{equation}
-If the projection degenerates, the code switches to a body \(y\)-axis reference.
-The lateral axis is
-\begin{equation}
-  \hat y_v^b =
-  \frac{\hat z_v^b \times \hat x_v^b}
-       {\|\hat z_v^b \times \hat x_v^b\|},
-  \qquad
-  \hat x_v^b \leftarrow
-  \frac{\hat y_v^b \times \hat z_v^b}
-       {\|\hat y_v^b \times \hat z_v^b\|}.
-\end{equation}
-The tilt-only mount matrix uses these axes as body-frame columns:
-\begin{equation}
-  C_{bv}^{\mathrm{tilt}} =
-  \begin{bmatrix}
-  \hat x_v^b & \hat y_v^b & \hat z_v^b
-  \end{bmatrix}.
-\end{equation}
-No yaw seed is applied during stationary initialization. Gravity only observes
-tilt, so the yaw degree of freedom remains broad until horizontal motion
-provides a yaw cue.
-After initialization the covariance is reset to conservative roll, pitch, and
-yaw uncertainty:
-\begin{equation}
-  \sigma_{\phi,\theta,\psi,0} =
-  \begin{bmatrix}10^\circ & 10^\circ & 60^\circ\end{bmatrix}.
-\end{equation}
-This keeps the static tilt seed useful without treating the initial
-tilt estimate as calibrated mount accuracy.
-
-\section{Prediction}
-
-Align prediction does not mechanize attitude with gyro integration. The nominal
-mount is constant:
-\begin{equation}
-  q_{bv,k+1}^{-}=q_{bv,k}^{+}.
-\end{equation}
-Only the diagonal covariance receives random-walk process noise:
-\begin{equation}
-  P_{ii,k+1}^{-}=P_{ii,k}^{+}+\sigma_{q,i}^{2}\Delta t,
-  \qquad i\in\{\phi,\theta,\psi\}.
-\end{equation}
-
-\section{Shared Observation Linearization}
-
-For a window mean gyroscope \(\omega_b\) and a body-frame acceleration-like
-vector \(a_b\), the code predicts vehicle-frame channels as
-\begin{equation}
-  h(q_{bv}) =
-  \begin{bmatrix}
-  \omega_v \\ a_v
-  \end{bmatrix}
-  =
-  \begin{bmatrix}
-  C_{vb}\omega_b \\ C_{vb}a_b
-  \end{bmatrix},
-  \qquad C_{vb}=C_{bv}\T .
-\end{equation}
-With the implemented left small-angle perturbation of \(q_{bv}\), the generated
-Jacobian rows used by the Kalman updates are
-\begin{equation}
-  H_\omega = C_{vb}\crossmat{\omega_b},
-  \qquad
-  H_a = C_{vb}\crossmat{a_b}.
-\end{equation}
-Masked rows zero selected columns when an observation should not update yaw or
-when yaw receives an extra scalar scale.
-
-Scalar and two-row updates use standard linear Kalman equations:
-\begin{align}
-  r &= z-h(\hat x),\\
-  S &= HPH\T+R,\\
-  K &= PH\T S^{-1},\\
-  \delta x &= Kr,\\
-  P^{+} &\leftarrow (I-KH)P^{-}.
-\end{align}
-After each update, the small angle is injected into \(q_{bv}\) and \(P\) is
-symmetrized. The implementation uses the simplified covariance update above,
-not the Joseph form.
-
-\section{Static Tilt Refinement}
-
-Stationary windows are detected by low gyro norm, accelerometer norm near
-standard gravity, and near-zero GNSS speed. During such windows, the low-pass
-accelerometer vector is updated:
-\begin{equation}
-  g_{b,\mathrm{lp}}^{+}
-  =(1-\alpha)g_{b,\mathrm{lp}}^{-}+\alpha\bar f_b .
-\end{equation}
-The tilt observation rotates this vector into the vehicle frame:
-\begin{equation}
-  g_v=C_{vb}g_{b,\mathrm{lp}} .
-\end{equation}
-For a level stationary vehicle, the constrained channels are
-\begin{equation}
-  g_{v,y}\approx 0,\qquad g_{v,z}\approx -\|g_{b,\mathrm{lp}}\|.
-\end{equation}
-The current implementation applies the \(y\) and \(z\) rows with a roll/pitch
-mask, so yaw is not directly updated by the static accelerometer direction.
-
-\section{GNSS-Derived Horizontal Heading Observation}
-
-For consecutive GNSS velocities \(v_{n,k-1}\) and \(v_{n,k}\),
-\begin{equation}
-  a_n=\frac{v_{n,k}-v_{n,k-1}}{\Delta t}.
-\end{equation}
-Using the midpoint horizontal velocity direction
-\begin{equation}
-  \hat t=\frac{[v_N,v_E]\T}{\sqrt{v_N^2+v_E^2}},
-  \qquad
-  \hat \ell=\begin{bmatrix}-\hat t_E & \hat t_N\end{bmatrix}\T ,
-\end{equation}
-the GNSS longitudinal and lateral accelerations are
-\begin{equation}
-  a_{\mathrm{long}}=\hat t\T a_{n,NE},
-  \qquad
-  a_{\mathrm{lat}}=\hat\ell\T a_{n,NE}.
-\end{equation}
-
-The body accelerometer vector is first stripped of its gravity-axis component.
-Using the current mount, the body gravity axis is
-\begin{equation}
-  \hat g_b=-C_{bv}e_z,
-\end{equation}
-and the horizontal body acceleration is
-\begin{equation}
-  a_{b,h}=\bar f_b-\hat g_b\hat g_b\T\bar f_b .
-\end{equation}
-It is then expressed in the vehicle frame:
-\begin{equation}
-  a_{v,h}=C_{vb}a_{b,h}.
-\end{equation}
-
-When speed and acceleration gates pass, align compares the two horizontal
-directions by
-\begin{equation}
-  e_\psi =
-  \operatorname{atan2}
-  \left(
-    a_{v,h,x}a_{\mathrm{lat}} - a_{v,h,y}a_{\mathrm{long}},
-    a_{v,h,x}a_{\mathrm{long}} + a_{v,h,y}a_{\mathrm{lat}}
-  \right).
-\end{equation}
-The residual is treated as a vehicle-frame yaw observation:
-\begin{equation}
-  \delta\psi_v=-K_\psi e_\psi,\qquad
-  K_\psi=\frac{P_{\psi\psi}}{P_{\psi\psi}+R_\psi}.
-\end{equation}
-The yaw correction is right-injected as \(q_{bv}^{+}=q_{bv}^{-}\otimes
-q_z(\delta\psi_v)\). Roll/yaw and pitch/yaw cross-covariances are zeroed after
-this scalar yaw update.
-
-The yaw observation variance is not only a fixed tuning value. The
-implementation combines:
-\begin{itemize}[leftmargin=1.5em]
-\item configured model noise for unmodeled road and suspension effects,
-\item GNSS acceleration covariance propagated from previous/current GNSS
-velocity one-sigma values,
-\item IMU mean-acceleration covariance scaled by the number of IMU samples in
-the window,
-\item current tilt covariance propagated through the horizontal acceleration
-projection Jacobian.
-\end{itemize}
-This keeps the yaw update as a one-dimensional observable-subspace correction
-while making the confidence respond to source uncertainty.
-
-\section{Turn Consistency and Planar-Gyro Observation}
-
-Turn windows require minimum speed, course rate, and lateral acceleration.
-Before turn-derived motion windows receive nominal trust, a ring buffer checks
-\begin{equation}
-  a_{\mathrm{lat}}\approx v\,\dot\chi
-\end{equation}
-for sign and magnitude consistency over several retained windows.
-
-When the turn gyro path is enabled, the body gyro mean is rotated into vehicle
+The mount quaternion maps vehicle coordinates into raw sensor
 coordinates:
-\begin{equation}
-  \omega_v=C_{vb}\bar\omega_b .
-\end{equation}
-The planar-motion constraint is
-\begin{equation}
-  \omega_{v,x}\approx 0,\qquad \omega_{v,y}\approx 0.
-\end{equation}
-This update affects roll and pitch. Yaw is intentionally not updated by this
-path; yaw information is supplied by the horizontal acceleration observation
-above.
 
-\section{Readiness and Known Limitations}
+\[
+x_b=C_{bv}x_v,\qquad C_{bv}=R(q_{bv}),\qquad C_{vb}=C_{bv}^{T}.
+\]
 
-The align filter reports coarse alignment ready after yaw has been observed and
-the one-sigma roll, pitch, and yaw covariances are below
-\begin{equation}
-  \sigma_{\mathrm{ready}} =
-  \begin{bmatrix}5^\circ & 5^\circ & 8^\circ\end{bmatrix}.
-\end{equation}
-When automatic mount mode initializes the EKF, the default runtime behavior is
-to copy align's \(3\times3\) local mount covariance into the EKF residual mount
-state covariance. The visualizer exposes this as the \emph{Use align mount
-covariance} option so the handoff can be compared against fixed EKF mount
-sigma settings.
+Align uses a vehicle-local, right-multiplied error:
 
-Important limitations of the current model are:
-\begin{itemize}[leftmargin=1.5em]
-\item Gravity observes roll and pitch only during stationary windows.
-\item Horizontal acceleration is projected into a heading/yaw residual; it does not
-directly solve a complete vector mount least-squares problem.
-\item The mount process model is a random walk with no vehicle dynamics.
-\item The yaw update is a scalar vehicle-frame correction, while other mount
-updates use left-injected body-frame small angles.
+\[
+q_{bv,\mathrm{true}}=q_{bv}\,\delta q(\delta\rho_v),
+\qquad
+\delta\rho_v=
+\begin{bmatrix}\delta\rho_x&\delta\rho_y&\delta\rho_z\end{bmatrix}^{T}.
+\]
+
+Covariance consists of a two-dimensional tilt block and separate yaw
+variance:
+
+\[
+P_v=\begin{bmatrix}P_{\mathrm{tilt}}&0\\0&P_{\psi\psi}\end{bmatrix}.
+\]
+
+These axes are local vehicle rotation axes, not raw sensor Euler angles.
+Both observations use the same error convention, including for sideways
+or inverted sensor mounts.
+
+A fresh Align instance has one-sigma uncertainties \([20,20,60]^\circ\).
+Gravity initialization sets them to \([10,10,60]^\circ\). Yaw remains
+broad because gravity does not observe it.
+
+\section{Initialization From Gravity}\label{initialization-from-gravity}
+
+The facade accumulates low-dynamic samples before calling
+\texttt{initialize\_\allowbreak{}from\_\allowbreak{}stationary}. Its detector uses smoothed gyro
+norm and accelerometer norm error, with low-speed or steady-motion GNSS
+hints. By default it requires 100 accepted samples. Failed gates reset
+the accumulated initialization samples.
+
+Given mean specific force \(\bar f_b\), vehicle down in body coordinates
+is:
+
+\[
+z_v^b=-\frac{\bar f_b}{\|\bar f_b\|}.
+\]
+
+A body reference axis is projected into its normal plane:
+
+\[
+\begin{aligned}
+x_v^b&=\operatorname{normalize}
+\left(x_{\mathrm{ref}}-z_v^b(z_v^b\cdot x_{\mathrm{ref}})\right),\\
+y_v^b&=\operatorname{normalize}(z_v^b\times x_v^b).
+\end{aligned}
+\]
+
+The initializer uses body X as the reference, falling back to body Y if
+the projection degenerates. These orthogonal axes define \(C_{bv}\). The
+horizontal reference fixes an arbitrary yaw until motion supplies a yaw
+observation.
+
+This is a one-time gravity seed for each initialization cycle. The
+aligner keeps no low-pass gravity vector and applies no subsequent
+gravity updates. Vehicle grade, road bank, and acceleration during
+initialization can bias the seed, which is assigned a broad tilt
+covariance.
+
+\section{Windows And Prediction}\label{windows-and-prediction}
+
+Each \texttt{AlignWindowSummary} supplies duration, mean raw-body gyro
+and specific force, consecutive GNSS velocities and their one-sigma
+uncertainties, and the number of IMU samples in the mean. IMU averages
+and GNSS differences must refer to the same interval. Durations and
+sample counts must be positive, vectors must be finite, and reported
+standard deviations must be finite and nonnegative. Malformed windows
+leave the aligner unchanged.
+
+The physical mount is constant between windows. Prediction inflates only
+the covariance diagonal:
+
+\[
+P_{v,ii}^{-}=P_{v,ii}^{+}+q_i^2\Delta t.
+\]
+
+Optional post-coarse refinement settings scale process noise and
+observation model standard deviations after readiness. They do not
+introduce another observation or filter the input vectors.
+
+\section{Turn-Gyro Tilt Update}\label{turn-gyro-tilt-update}
+
+Planar vehicle turning provides an angular-rate nonholonomic constraint:
+
+\[
+\omega_v=C_{vb}\bar\omega_b,\qquad
+\omega_{v,x}\simeq0,\qquad\omega_{v,y}\simeq0.
+\]
+
+The residual and tilt Jacobian are:
+
+\[
+r_\omega=-\begin{bmatrix}\omega_{v,x}\\\omega_{v,y}\end{bmatrix},
+\qquad
+H_{\mathrm{tilt}}=
+\begin{bmatrix}0&-\omega_{v,z}\\\omega_{v,z}&0\end{bmatrix}.
+\]
+
+This follows from the right-error linearization
+\(C_{vb}^{+}\bar\omega_b\simeq\omega_v+[\omega_v]_\times\delta\rho_v\),
+restricted to the two tilt coordinates. With
+\(R_\omega=\sigma_\omega^2I_2\):
+
+\[
+\begin{aligned}
+S&=H_{\mathrm{tilt}}P_{\mathrm{tilt}}H_{\mathrm{tilt}}^T+R_\omega,\\
+K&=P_{\mathrm{tilt}}H_{\mathrm{tilt}}^TS^{-1},\\
+\delta\rho_{\mathrm{tilt}}&=Kr_\omega,\\
+q_{bv}^{+}&=q_{bv}\,\delta q
+\left(\begin{bmatrix}
+\delta\rho_{\mathrm{tilt},x}\\
+\delta\rho_{\mathrm{tilt},y}\\
+0
+\end{bmatrix}\right).
+\end{aligned}
+\]
+
+The dedicated two-row update uses Joseph-form tilt covariance:
+
+\[
+P_{\mathrm{tilt}}^{+}=
+(I-KH_{\mathrm{tilt}})P_{\mathrm{tilt}}(I-KH_{\mathrm{tilt}})^T
++KR_\omega K^T.
+\]
+
+Yaw variance is unchanged. There is no accelerometer measurement row.
+
+A turn requires speed above \texttt{min\_\allowbreak{}speed\_\allowbreak{}mps}, absolute GNSS
+course rate above \texttt{min\_\allowbreak{}turn\_\allowbreak{}rate\_\allowbreak{}radps}, and mean gyro
+magnitude above the same angular-rate threshold. Defaults are
+\(0.83\,\mathrm{m/s}\) and \(2^\circ/\mathrm{s}\). Course rate uses
+consecutive velocity directions:
+
+\[
+\dot\chi=\frac{\operatorname{wrap}(\chi_k-\chi_{k-1})}{\Delta t}.
+\]
+
+The model standard deviation \texttt{r\_\allowbreak{}turn\_\allowbreak{}gyro\_\allowbreak{}std\_\allowbreak{}radps} defaults
+to \(2^\circ/\mathrm{s}\). The gate establishes turn excitation; it does
+not prove that a particular road or suspension motion satisfies the
+planar model.
+
+\section{Horizontal-Acceleration Yaw
+Update}\label{horizontal-acceleration-yaw-update}
+
+Consecutive GNSS velocities give:
+
+\[
+a_n=\frac{v_{n,k}-v_{n,k-1}}{\Delta t}.
+\]
+
+Let \(\hat t\) be the normalized horizontal midpoint velocity,
+\(\hat\ell=[-\hat t_E,\hat t_N]^T\), and \(B\) contain rows \(\hat t^T\)
+and \(\hat\ell^T\). The path-aligned GNSS and vehicle-frame IMU vectors
+are:
+
+\[
+a_g=B\,a_{n,NE},\qquad
+a_i=\begin{bmatrix}e_x^T\\e_y^T\end{bmatrix}C_{vb}\bar f_b.
+\]
+
+Selecting vehicle XY removes the component along vehicle Z without a
+separate gravity-vector filter. The signed angle residual is:
+
+\[
+r_\psi=\operatorname{atan2}
+\left(a_{i,x}a_{g,y}-a_{i,y}a_{g,x},\;
+a_{i,x}a_{g,x}+a_{i,y}a_{g,y}\right).
+\]
+
+The scalar update is:
+
+\[
+\begin{aligned}
+K_\psi&=\frac{P_{\psi\psi}}{P_{\psi\psi}+R_{\mathrm{eff}}},\\
+q_{bv}^{+}&=q_{bv}\,q_z(-K_\psi r_\psi),\\
+P_{\psi\psi}^{+}&=(1-K_\psi)P_{\psi\psi}.
+\end{aligned}
+\]
+
+Right multiplication by vehicle yaw preserves \(C_{bv}e_z\), so this
+observation cannot change the estimated vehicle-down direction.
+
+The tilt uncertainty ellipse is re-expressed in the corrected vehicle
+axes. With \(\delta\psi=-K_\psi r_\psi\):
+
+\[
+A=R_2(-\delta\psi),\qquad
+P_{\mathrm{tilt}}^{+}=A P_{\mathrm{tilt}} A^T.
+\]
+
+This rotation preserves the tilt covariance eigenvalues; it does not add
+tilt information. An isotropic tilt covariance is unchanged.
+
+The observation requires speed above \texttt{min\_\allowbreak{}speed\_\allowbreak{}mps} and both
+horizontal acceleration norms above \texttt{min\_\allowbreak{}horiz\_\allowbreak{}accel\_\allowbreak{}mps2},
+defaulting to \(0.18\,\mathrm{m/s^2}\). The same model handles
+acceleration, braking, and turning, without straight/turn dominance
+classification, retained-window voting, or empirical quality
+multipliers.
+
+\subsection{Observation Uncertainty}\label{observation-uncertainty}
+
+Let \(D_{v,k}\) be the diagonal N/E covariance from reported GNSS
+velocity standard deviations. Assuming independent endpoint errors:
+
+\[
+\Sigma_g=B\frac{D_{v,k-1}+D_{v,k}}{\Delta t^2}B^T.
+\]
+
+For \(f_v=C_{vb}\bar f_b\), the analytic horizontal tilt Jacobian is:
+
+\[
+J_{\mathrm{tilt}}=\begin{bmatrix}0&-f_{v,z}\\f_{v,z}&0\end{bmatrix}.
+\]
+
+With \(N\) IMU samples and per-sample accelerometer standard deviation
+\(\sigma_f\) from \texttt{r\_\allowbreak{}accel\_\allowbreak{}std\_\allowbreak{}mps2}:
+
+\[
+\Sigma_i=\frac{\sigma_f^2}{N}I_2+
+J_{\mathrm{tilt}}P_{\mathrm{tilt}}J_{\mathrm{tilt}}^T.
+\]
+
+For a horizontal vector \(a\), define its angle gradient:
+
+\[
+j(a)=\frac{[-a_y,\;a_x]}{a_x^2+a_y^2}.
+\]
+
+The effective yaw observation variance is:
+
+\[
+R_{\mathrm{eff}}=\sigma_{\mathrm{model}}^2+
+j(a_i)\Sigma_i j(a_i)^T+j(a_g)\Sigma_g j(a_g)^T.
+\]
+
+\texttt{r\_\allowbreak{}horiz\_\allowbreak{}yaw\_\allowbreak{}std\_\allowbreak{}rad} supplies \(\sigma_{\mathrm{model}}\),
+defaulting to \(1^\circ\). The accelerometer standard deviation defaults
+to \(4\,\mathrm{m/s^2}\); it is an uncertainty term for yaw, not a
+gravity observation setting. The projection treats GNSS path axes as
+fixed and uses an independent-sample approximation for the IMU mean.
+
+\section{Readiness And EKF Handoff}\label{readiness-and-ekf-handoff}
+
+Readiness requires a yaw observation and one-sigma gates:
+
+\[
+\sigma_{\mathrm{tilt},x}\le5^\circ,\qquad
+\sigma_{\mathrm{tilt},y}\le5^\circ,\qquad
+\sigma_\psi\le8^\circ.
+\]
+
+Gravity initialization alone cannot meet these gates. After the seed,
+only turn-gyro observations can shrink the tilt uncertainty ellipse. A
+stationary or straight trajectory can remain unready even when yaw has
+become accurate.
+
+The facade can require a continuous readiness duration using
+\texttt{align\_\allowbreak{}handoff\_\allowbreak{}delay\_\allowbreak{}s}; its default is zero. EKF
+initialization also requires a usable GNSS seed.
+
+The EKF uses body-local, left-multiplied mount errors. Handoff therefore
+transforms the covariance:
+
+\[
+\delta\rho_b=C_{bv}\delta\rho_v,\qquad
+P_{b,\mathrm{mount}}=C_{bv}P_vC_{bv}^{T}.
+\]
+
+This is the default automatic-mode covariance handoff. When disabled,
+the EKF uses its configured mount initialization sigmas.
+
+\section{Assumptions And Remaining
+Boundaries}\label{assumptions-and-remaining-boundaries}
+
+\begin{itemize}
+\tightlist
+\item
+  Gravity initialization assumes that accepted mean specific force
+  provides a useful vehicle-down seed. Grade, bank, and sustained
+  acceleration can bias it.
+\item
+  Turn-gyro tilt assumes approximately planar angular motion. Vehicle
+  roll/pitch rates, gyro bias, and road bank can violate this reduced
+  model.
+\item
+  Yaw estimation treats GNSS course as vehicle forward direction.
+  Reverse travel and sideslip can violate that relationship.
+\item
+  Covariance describes uncertainty within the model. Readiness is not an
+  independent accuracy check; convergence regressions must compare with
+  a separate reference.
 \end{itemize}
+
+Further interface cleanup can separate the coarse seed from the evolving
+EKF mount in facade accessors, and encapsulate alignment state so cached
+readiness cannot become inconsistent with externally modified
+covariance. These changes concern ownership rather than additional
+observation models.
+
+The facade's gravity-seed detector is also a separate startup-latency
+opportunity: its sample-count requirement and EMA coefficients depend on
+input rate. Qualification should distinguish time waiting for this seed
+from convergence after the seed, before changing those detection
+criteria.
 
 \end{document}

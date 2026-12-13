@@ -227,6 +227,7 @@ impl SensorFusion {
         self.align_initialized = false;
         self.align_ready_since_t_s = None;
         self.align_prev_gnss = None;
+        self.reset_interval_summary();
         self.last_align_window = None;
         self.last_align_trace = None;
         if self.internal_align_enabled {
@@ -358,9 +359,9 @@ impl SensorFusion {
     /// Selects whether automatic EKF initialization copies the align mount covariance.
     ///
     /// When enabled in automatic mount mode, the EKF residual-mount covariance
-    /// block is seeded from the align filter's local roll/pitch/yaw covariance
-    /// at handoff. When disabled, EKF mount covariance uses the configured
-    /// per-axis initial sigmas.
+    /// block is seeded from the align filter's vehicle-local covariance,
+    /// rotated into the EKF body-local error frame at handoff. When disabled,
+    /// EKF mount covariance uses the configured per-axis initial sigmas.
     pub fn set_use_align_mount_covariance_on_seed(&mut self, enabled: bool) {
         self.cfg.use_align_mount_covariance_on_seed = enabled;
     }
@@ -547,7 +548,7 @@ impl SensorFusion {
         if self.internal_align_enabled {
             if self.align_initialized
                 && let Some(prev) = self.align_prev_gnss
-                && let Some(summary) = self.take_interval_summary(prev, local)
+                && let Some(summary) = self.interval_summary(prev, local)
             {
                 let (_score, trace) = self.align.update_window_with_trace(&summary);
                 self.last_align_window = Some(summary);
@@ -557,9 +558,10 @@ impl SensorFusion {
                     self.align_handoff_ready(trace.coarse_alignment_ready, local.t_s);
             }
             self.align_prev_gnss = Some(local);
-        } else {
-            self.reset_interval_summary();
         }
+        // IMU means and GNSS velocity differences must cover the same interval,
+        // including intervals before gravity initialization has completed.
+        self.reset_interval_summary();
 
         if !self.mount_ready {
             return self.update(prev_mount_ready != self.mount_ready, false);
@@ -1061,7 +1063,7 @@ impl SensorFusion {
             let mount_seed_var = sq_f32(MANUAL_MOUNT_SEED_SIGMA_RAD);
             set_covariance_axis_block(&mut raw.p, 15, [mount_seed_var; 3], true);
         } else if use_align_mount_covariance {
-            copy_mount_covariance_block(&mut raw.p, self.align.P);
+            copy_mount_covariance_block(&mut raw.p, self.align.covariance_body());
         }
         self.last_ekf_gnss_fuse_t_s = Some(gnss.t_s);
         self.last_ekf_nhc_t_s = None;
@@ -1296,17 +1298,18 @@ impl SensorFusion {
         self.tilt_init_sample_count >= self.cfg.tilt_init.stationary_samples
     }
 
-    fn take_interval_summary(
-        &mut self,
+    fn interval_summary(
+        &self,
         prev_gnss: crate::ekf::GnssSample,
         curr_gnss: crate::ekf::GnssSample,
     ) -> Option<AlignWindowSummary> {
-        if self.interval_imu_count == 0 {
+        let dt = curr_gnss.t_s - prev_gnss.t_s;
+        if self.interval_imu_count == 0 || !dt.is_finite() || dt <= 0.0 {
             return None;
         }
         let inv = 1.0 / self.interval_imu_count as f32;
         let summary = AlignWindowSummary {
-            dt: (curr_gnss.t_s - prev_gnss.t_s).max(1.0e-3),
+            dt,
             mean_gyro_b: [
                 self.interval_imu_sum_gyro[0] * inv,
                 self.interval_imu_sum_gyro[1] * inv,
@@ -1323,7 +1326,6 @@ impl SensorFusion {
             gnss_vel_curr_std_mps: curr_gnss.vel_std_mps,
             imu_sample_count: self.interval_imu_count,
         };
-        self.reset_interval_summary();
         Some(summary)
     }
 
@@ -1716,6 +1718,75 @@ mod tests {
                 assert_eq!(p[15 + i][15 + j], fusion.align.P[i][j]);
             }
         }
+    }
+
+    #[test]
+    fn ekf_seed_rotates_vehicle_local_mount_covariance_to_body() {
+        let mut fusion = SensorFusion::new();
+        let h = core::f32::consts::FRAC_1_SQRT_2;
+        fusion.align.q_bv = [h, 0.0, h, 0.0]; // Vehicle Z maps to body X.
+        fusion.mount_q_bv = Some(fusion.align.q_bv);
+        fusion.align.P = [
+            [0.11, 0.012, -0.013],
+            [0.012, 0.22, 0.023],
+            [-0.013, 0.023, 0.33],
+        ];
+        let expected = [
+            [0.33, 0.023, 0.013],
+            [0.023, 0.22, -0.012],
+            [0.013, -0.012, 0.11],
+        ];
+
+        fusion.initialize_ekf_from_gnss(ekf_gnss_sample());
+
+        for (i, row) in expected.iter().enumerate() {
+            for (j, value) in row.iter().enumerate() {
+                assert!((fusion.ekf.raw().p[15 + i][15 + j] - value).abs() < 1.0e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn first_alignment_window_contains_only_its_gnss_interval() {
+        let mut fusion = SensorFusion::new();
+        for i in 0..=100 {
+            let t_s = i as f32 * 0.02;
+            fusion.process_imu(ImuSample {
+                t_s,
+                gyro_radps: [0.0; 3],
+                accel_mps2: [if i > 75 { 0.2 } else { 0.1 }, 0.0, -GRAVITY_MPS2],
+            });
+            if i % 25 == 0 {
+                fusion.process_gnss(GnssSample {
+                    t_s,
+                    lat_deg: 43.0,
+                    lon_deg: -79.0,
+                    height_m: 100.0,
+                    vel_ned_mps: [0.0; 3],
+                    pos_std_m: [1.0; 3],
+                    vel_std_mps: [0.1; 3],
+                    heading_rad: None,
+                });
+            }
+        }
+        let window = fusion
+            .align_debug()
+            .expect("gravity initialization completed")
+            .window;
+        assert_eq!(window.imu_sample_count, 25);
+        assert_eq!(window.dt, 0.5);
+        assert!((window.mean_accel_b[0] - 0.2).abs() < 1.0e-6);
+
+        // Reconfiguration must also discard a partially accumulated interval.
+        fusion.process_imu(ImuSample {
+            t_s: 2.02,
+            gyro_radps: [0.0; 3],
+            accel_mps2: [0.3, 0.0, -GRAVITY_MPS2],
+        });
+        fusion.set_align_config(AlignConfig::default());
+        assert_eq!(fusion.interval_imu_count, 0);
+        assert_eq!(fusion.interval_imu_sum_accel, [0.0; 3]);
+        assert!(fusion.align_debug().is_none());
     }
 
     #[test]

@@ -14,7 +14,7 @@ use crate::datasets::generic_replay::{
     GenericReferencePositionSample, GenericReferenceRpySample, fusion_gnss_sample,
     fusion_imu_sample, parse_reference_motion_csv_text,
 };
-use crate::eval::gnss_ins::{as_q64, quat_angle_deg, quat_conj, quat_rotate};
+use crate::eval::gnss_ins::{as_q64, quat_angle_deg, quat_conj, quat_mul, quat_rotate};
 use crate::eval::replay::{ReplayEvent, for_each_event};
 use crate::visualizer::math::{ecef_to_ned, lla_to_ecef, quat_rpy_deg};
 use crate::visualizer::model::{
@@ -1305,12 +1305,9 @@ fn populate_align_traces(
     let mut horiz_angle = Vec::new();
     let mut gnss_accel = Vec::new();
     let mut imu_accel = Vec::new();
-    let mut straight_valid = Vec::new();
+    let mut horiz_valid = Vec::new();
     let mut turn_valid = Vec::new();
     let mut coarse_ready = Vec::new();
-    let mut gravity_roll = Vec::new();
-    let mut gravity_pitch = Vec::new();
-    let mut gravity_yaw = Vec::new();
     let mut horiz_roll = Vec::new();
     let mut horiz_pitch = Vec::new();
     let mut horiz_yaw = Vec::new();
@@ -1376,32 +1373,19 @@ fn populate_align_traces(
             if let Some(v) = trace.horiz_imu_norm_mps2 {
                 imu_accel.push([t, v as f64]);
             }
-            straight_valid.push([t, f64::from(trace.horiz_straight_core_valid)]);
-            turn_valid.push([t, f64::from(trace.horiz_turn_core_valid)]);
+            horiz_valid.push([t, f64::from(trace.horiz_accel_valid)]);
+            turn_valid.push([t, f64::from(trace.turn_gyro_valid)]);
             coarse_ready.push([t, f64::from(trace.coarse_alignment_ready)]);
-            push_update_contrib(
-                t,
-                trace.q_start,
-                trace.after_gravity,
-                &mut gravity_roll,
-                &mut gravity_pitch,
-                &mut gravity_yaw,
-            );
-            push_update_contrib(
-                t,
-                trace.q_start,
-                trace.after_horiz_accel,
-                &mut horiz_roll,
-                &mut horiz_pitch,
-                &mut horiz_yaw,
-            );
-            push_update_contrib_roll_pitch(
-                t,
-                trace.q_start,
+            let horiz = local_update_correction_deg(trace.q_start, trace.after_horiz_accel);
+            horiz_roll.push([t, horiz[0]]);
+            horiz_pitch.push([t, horiz[1]]);
+            horiz_yaw.push([t, horiz[2]]);
+            let turn = local_update_correction_deg(
+                trace.after_horiz_accel.unwrap_or(trace.q_start),
                 trace.after_turn_gyro,
-                &mut turn_roll,
-                &mut turn_pitch,
             );
+            turn_roll.push([t, turn[0]]);
+            turn_pitch.push([t, turn[1]]);
             cov_roll.push([t, (align.P[0][0].max(0.0).sqrt() as f64).to_degrees()]);
             cov_pitch.push([t, (align.P[1][1].max(0.0).sqrt() as f64).to_degrees()]);
             cov_yaw.push([t, (align.P[2][2].max(0.0).sqrt() as f64).to_degrees()]);
@@ -1454,7 +1438,7 @@ fn populate_align_traces(
     }
     data.align_res_vel = vec![
         Trace {
-            name: "Window speed quality proxy [m/s]".to_string(),
+            name: "Window mean speed [m/s]".to_string(),
             points: speed_mid,
         },
         Trace {
@@ -1480,11 +1464,11 @@ fn populate_align_traces(
     ];
     data.align_flags = vec![
         Trace {
-            name: "straight window accepted".to_string(),
-            points: straight_valid,
+            name: "horizontal yaw observation accepted".to_string(),
+            points: horiz_valid,
         },
         Trace {
-            name: "turn window accepted".to_string(),
+            name: "turn gyro NHC observation accepted".to_string(),
             points: turn_valid,
         },
         Trace {
@@ -1494,42 +1478,28 @@ fn populate_align_traces(
     ];
     data.align_roll_contrib = vec![
         Trace {
-            name: "gravity roll update [deg]".to_string(),
-            points: gravity_roll,
-        },
-        Trace {
-            name: "horizontal accel roll update [deg]".to_string(),
+            name: "horizontal accel local roll correction [deg]".to_string(),
             points: horiz_roll,
         },
         Trace {
-            name: "turn gyro roll update [deg]".to_string(),
+            name: "turn gyro NHC local roll correction [deg]".to_string(),
             points: turn_roll,
         },
     ];
     data.align_pitch_contrib = vec![
         Trace {
-            name: "gravity pitch update [deg]".to_string(),
-            points: gravity_pitch,
-        },
-        Trace {
-            name: "horizontal accel pitch update [deg]".to_string(),
+            name: "horizontal accel local pitch correction [deg]".to_string(),
             points: horiz_pitch,
         },
         Trace {
-            name: "turn gyro pitch update [deg]".to_string(),
+            name: "turn gyro NHC local pitch correction [deg]".to_string(),
             points: turn_pitch,
         },
     ];
-    data.align_yaw_contrib = vec![
-        Trace {
-            name: "gravity yaw update [deg]".to_string(),
-            points: gravity_yaw,
-        },
-        Trace {
-            name: "horizontal accel yaw update [deg]".to_string(),
-            points: horiz_yaw,
-        },
-    ];
+    data.align_yaw_contrib = vec![Trace {
+        name: "horizontal accel local yaw correction [deg]".to_string(),
+        points: horiz_yaw,
+    }];
     data.align_cov = vec![
         Trace {
             name: "Align roll sigma [deg]".to_string(),
@@ -2578,43 +2548,22 @@ fn ekf_nonbias_sigma_traces(ekf_cov: &[Vec<[f64; 2]>; 18]) -> Vec<Trace> {
     ]
 }
 
-fn push_update_contrib(
-    t: f64,
-    q_start: [f32; 4],
-    q_after: Option<[f32; 4]>,
-    roll: &mut Vec<[f64; 2]>,
-    pitch: &mut Vec<[f64; 2]>,
-    yaw: &mut Vec<[f64; 2]>,
-) {
+/// Vehicle-local rotation vector for a single update, independent of mount Euler angles.
+fn local_update_correction_deg(q_start: [f32; 4], q_after: Option<[f32; 4]>) -> [f64; 3] {
     let Some(q_after) = q_after else {
-        roll.push([t, 0.0]);
-        pitch.push([t, 0.0]);
-        yaw.push([t, 0.0]);
-        return;
+        return [0.0; 3];
     };
-    let before = quat_rpy_deg(q_start[0], q_start[1], q_start[2], q_start[3]);
-    let after = quat_rpy_deg(q_after[0], q_after[1], q_after[2], q_after[3]);
-    roll.push([t, wrap_deg(after.0 - before.0)]);
-    pitch.push([t, wrap_deg(after.1 - before.1)]);
-    yaw.push([t, wrap_deg(after.2 - before.2)]);
-}
-
-fn push_update_contrib_roll_pitch(
-    t: f64,
-    q_start: [f32; 4],
-    q_after: Option<[f32; 4]>,
-    roll: &mut Vec<[f64; 2]>,
-    pitch: &mut Vec<[f64; 2]>,
-) {
-    let Some(q_after) = q_after else {
-        roll.push([t, 0.0]);
-        pitch.push([t, 0.0]);
-        return;
+    let mut dq = quat_mul(quat_conj(as_q64(q_start)), as_q64(q_after));
+    if dq[0] < 0.0 {
+        dq = dq.map(|v| -v);
+    }
+    let sin_half_angle = dq[1].hypot(dq[2]).hypot(dq[3]);
+    let scale = if sin_half_angle > 1.0e-12 {
+        2.0 * sin_half_angle.atan2(dq[0]) / sin_half_angle
+    } else {
+        2.0
     };
-    let before = quat_rpy_deg(q_start[0], q_start[1], q_start[2], q_start[3]);
-    let after = quat_rpy_deg(q_after[0], q_after[1], q_after[2], q_after[3]);
-    roll.push([t, wrap_deg(after.0 - before.0)]);
-    pitch.push([t, wrap_deg(after.1 - before.1)]);
+    [dq[1], dq[2], dq[3]].map(|v| (v * scale).to_degrees())
 }
 
 fn vec3_norm_f32(v: [f32; 3]) -> f32 {
@@ -2842,6 +2791,29 @@ impl Lcg64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alignment_contributions_use_each_updates_vehicle_local_axes() {
+        use crate::eval::gnss_ins::quat_from_rpy_deg;
+
+        let q_start = quat_from_rpy_deg(25.0, 90.0, -40.0);
+        let q_yaw = quat_mul(q_start, quat_from_rpy_deg(0.0, 0.0, 30.0));
+        let q_turn = quat_mul(q_yaw, quat_from_rpy_deg(4.0, 0.0, 0.0));
+        let yaw =
+            local_update_correction_deg(q_start.map(|v| v as f32), Some(q_yaw.map(|v| v as f32)));
+        let turn =
+            local_update_correction_deg(q_yaw.map(|v| v as f32), Some(q_turn.map(|v| -v as f32)));
+        for (actual, expected) in yaw.into_iter().zip([0.0, 0.0, 30.0]) {
+            assert!((actual - expected).abs() < 1.0e-5);
+        }
+        for (actual, expected) in turn.into_iter().zip([4.0, 0.0, 0.0]) {
+            assert!((actual - expected).abs() < 1.0e-5);
+        }
+        assert_eq!(
+            local_update_correction_deg(q_start.map(|v| v as f32), None),
+            [0.0; 3]
+        );
+    }
 
     #[test]
     fn reference_mount_rpy_round_trips_to_seed_quaternion() {
