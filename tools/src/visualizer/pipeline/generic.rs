@@ -523,7 +523,7 @@ fn build_generic_replay_plot_data_impl(
     let mut ekf_b_fz = Vec::new();
     let mut ekf_motion_gyro: [Vec<[f64; 2]>; 3] = std::array::from_fn(|_| Vec::new());
     let mut ekf_motion_accel: [Vec<[f64; 2]>; 3] = std::array::from_fn(|_| Vec::new());
-    let mut ekf_cov: [Vec<[f64; 2]>; 21] = std::array::from_fn(|_| Vec::new());
+    let mut ekf_cov: [Vec<[f64; 2]>; 24] = std::array::from_fn(|_| Vec::new());
     let mut ekf_mount_dx: [Vec<[f64; 2]>; 3] = std::array::from_fn(|_| Vec::new());
     let mut ekf_nhc_mount_dx: [Vec<[f64; 2]>; 6] = std::array::from_fn(|_| Vec::new());
     let mut ekf_nhc_innovation: [Vec<[f64; 2]>; 2] = std::array::from_fn(|_| Vec::new());
@@ -1031,6 +1031,18 @@ fn build_generic_replay_plot_data_impl(
                 name: "EKF mount psi_c Z sigma [deg]".to_string(),
                 points: sigma_rad_points_to_deg(&ekf_cov[17]),
             },
+            Trace {
+                name: "EKF mount roll sigma [deg]".to_string(),
+                points: sigma_rad_points_to_deg(&ekf_cov[21]),
+            },
+            Trace {
+                name: "EKF mount pitch sigma [deg]".to_string(),
+                points: sigma_rad_points_to_deg(&ekf_cov[22]),
+            },
+            Trace {
+                name: "EKF mount yaw sigma [deg]".to_string(),
+                points: sigma_rad_points_to_deg(&ekf_cov[23]),
+            },
         ],
         ekf_mount_dx: ["X", "Y", "Z"]
             .into_iter()
@@ -1318,6 +1330,7 @@ fn populate_align_traces(
     let mut cov_roll = Vec::new();
     let mut cov_pitch = Vec::new();
     let mut cov_yaw = Vec::new();
+    let mut euler_cov: [Vec<[f64; 2]>; 3] = std::array::from_fn(|_| Vec::new());
 
     for_each_event(&replay.imu, &replay.gnss, |event| match event {
         ReplayEvent::Imu(_, sample) => {
@@ -1390,6 +1403,14 @@ fn populate_align_traces(
             cov_roll.push([t, sigma_deg[0] as f64]);
             cov_pitch.push([t, sigma_deg[1] as f64]);
             cov_yaw.push([t, sigma_deg[2] as f64]);
+            let euler_sigma = euler_sigma_rad(
+                [r, p, y],
+                align.covariance_car(),
+                EulerErrorFrame::Destination,
+            );
+            for axis in 0..3 {
+                euler_cov[axis].push([t, euler_sigma[axis].to_degrees()]);
+            }
         }
     });
 
@@ -1515,6 +1536,16 @@ fn populate_align_traces(
             points: cov_yaw,
         },
     ];
+    data.align_cov
+        .extend(
+            ["roll", "pitch", "yaw"]
+                .into_iter()
+                .zip(euler_cov)
+                .map(|(axis, points)| Trace {
+                    name: format!("Align mount {axis} sigma [deg]"),
+                    points,
+                }),
+        );
 }
 
 fn populate_ekf_bump_pitch_speed(data: &mut PlotData) {
@@ -2217,7 +2248,7 @@ fn append_ekf_sample(
     accel_correction_x: &mut Vec<[f64; 2]>,
     accel_correction_y: &mut Vec<[f64; 2]>,
     accel_correction_z: &mut Vec<[f64; 2]>,
-    cov: &mut [Vec<[f64; 2]>; 21],
+    cov: &mut [Vec<[f64; 2]>; 24],
     mount_dx: &mut [Vec<[f64; 2]>; 3],
     last_update_count: &mut u32,
     nhc_mount_dx: &mut [Vec<[f64; 2]>; 6],
@@ -2272,12 +2303,37 @@ fn append_ekf_sample(
     accel_correction_x.push([t_s, ekf.nominal.b_fx as f64]);
     accel_correction_y.push([t_s, ekf.nominal.b_fy as f64]);
     accel_correction_z.push([t_s, ekf.nominal.b_fz as f64]);
-    for (i, trace) in cov.iter_mut().take(18).enumerate() {
-        trace.push([t_s, ekf.p[i][i].max(0.0).sqrt() as f64]);
+    // Position/velocity plots use the first-GNSS NED basis, which can differ
+    // from the runtime's current local basis after a reanchor.
+    let display_rotation = match (fusion.anchor_lla_debug(), ref_gnss) {
+        (Some(anchor), Some(reference)) => ned_frame_rotation(
+            [anchor[0] as f64, anchor[1] as f64],
+            [reference.lat_deg, reference.lon_deg],
+        ),
+        _ => [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+    };
+    for offset in [0, 3] {
+        let block = std::array::from_fn(|i| std::array::from_fn(|j| ekf.p[offset + i][offset + j]));
+        let sigmas = transformed_marginal_sigmas(display_rotation, block);
+        for axis in 0..3 {
+            cov[offset + axis].push([t_s, sigmas[axis]]);
+        }
     }
-    let car_cov = ekf.car_attitude_covariance();
+    for (i, trace) in cov.iter_mut().enumerate().take(18).skip(6) {
+        trace.push([t_s, valid_sigma(ekf.p[i][i] as f64)]);
+    }
+    // car_attitude_covariance is a right/car-frame rotation error, not RPY.
+    // Keep its sensor/mount cross terms when mapping to Euler coordinates.
+    let car_sigma = euler_sigma_rad(
+        [r, p, y],
+        ekf.car_attitude_covariance(),
+        EulerErrorFrame::Source,
+    );
+    let mount_cov = std::array::from_fn(|i| std::array::from_fn(|j| ekf.p[15 + i][15 + j]));
+    let mount_sigma = euler_sigma_rad([mr, mp, my], mount_cov, EulerErrorFrame::Destination);
     for axis in 0..3 {
-        cov[18 + axis].push([t_s, car_cov[axis][axis].max(0.0).sqrt() as f64]);
+        cov[18 + axis].push([t_s, car_sigma[axis]]);
+        cov[21 + axis].push([t_s, mount_sigma[axis]]);
     }
     let diag = ekf.update_diag;
     if diag.total_updates != *last_update_count {
@@ -2515,7 +2571,77 @@ fn sigma_rad_points_to_deg(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
     points.iter().map(|p| [p[0], p[1].to_degrees()]).collect()
 }
 
-fn ekf_navigation_sigma_traces(ekf_cov: &[Vec<[f64; 2]>; 21]) -> Vec<Trace> {
+#[derive(Clone, Copy)]
+enum EulerErrorFrame {
+    /// Right rotation error: C_true = C_nominal Exp(psi_source).
+    Source,
+    /// Left rotation error: C_true = Exp(psi_destination) C_nominal.
+    Destination,
+}
+
+/// First-order ZYX Euler marginal sigmas, in radians. The full covariance is
+/// transformed, including off-diagonal terms. Euler coordinates are undefined
+/// at gimbal lock; a nonfinite result is an explicit missing band sample.
+fn euler_sigma_rad(
+    rpy_deg: [f64; 3],
+    rotation_covariance: [[f32; 3]; 3],
+    frame: EulerErrorFrame,
+) -> [f64; 3] {
+    let [roll, pitch, yaw] = rpy_deg.map(f64::to_radians);
+    let (sp, cp) = pitch.sin_cos();
+    if !rpy_deg.iter().all(|v| v.is_finite()) || cp.abs() < 1.0e-6 {
+        return [f64::NAN; 3];
+    }
+    let jacobian = match frame {
+        EulerErrorFrame::Source => {
+            let (sr, cr) = roll.sin_cos();
+            [
+                [1.0, sr * sp / cp, cr * sp / cp],
+                [0.0, cr, -sr],
+                [0.0, sr / cp, cr / cp],
+            ]
+        }
+        EulerErrorFrame::Destination => {
+            let (sy, cy) = yaw.sin_cos();
+            [
+                [cy / cp, sy / cp, 0.0],
+                [-sy, cy, 0.0],
+                [cy * sp / cp, sy * sp / cp, 1.0],
+            ]
+        }
+    };
+    transformed_marginal_sigmas(jacobian, rotation_covariance)
+}
+
+fn transformed_marginal_sigmas(jacobian: [[f64; 3]; 3], covariance: [[f32; 3]; 3]) -> [f64; 3] {
+    std::array::from_fn(|axis| {
+        let mut variance = 0.0;
+        for i in 0..3 {
+            for j in 0..3 {
+                variance += jacobian[axis][i] * covariance[i][j] as f64 * jacobian[axis][j];
+            }
+        }
+        valid_sigma(variance)
+    })
+}
+
+fn valid_sigma(variance: f64) -> f64 {
+    if variance.is_finite() && variance >= 0.0 {
+        variance.sqrt()
+    } else {
+        f64::NAN
+    }
+}
+
+fn ned_frame_rotation(source_lat_lon: [f64; 2], display_lat_lon: [f64; 2]) -> [[f64; 3]; 3] {
+    let source = ecef_to_ned_matrix(source_lat_lon[0], source_lat_lon[1]);
+    let display = ecef_to_ned_matrix(display_lat_lon[0], display_lat_lon[1]);
+    std::array::from_fn(|i| {
+        std::array::from_fn(|j| (0..3).map(|k| display[i][k] * source[j][k]).sum())
+    })
+}
+
+fn ekf_navigation_sigma_traces(ekf_cov: &[Vec<[f64; 2]>; 24]) -> Vec<Trace> {
     vec![
         Trace {
             name: "EKF car attitude roll sigma [deg]".to_string(),
@@ -2813,6 +2939,75 @@ mod tests {
     use super::*;
 
     #[test]
+    fn euler_sigma_propagation_matches_quaternion_finite_differences() {
+        use crate::eval::gnss_ins::quat_from_rpy_alg_deg;
+        let covariance = [
+            [0.04, 0.006, -0.003],
+            [0.006, 0.02, 0.005],
+            [-0.003, 0.005, 0.01],
+        ];
+        for rpy in [[23.0, -31.0, 67.0], [-152.0, 58.0, 133.0]] {
+            let q = quat_from_rpy_alg_deg(rpy[0], rpy[1], rpy[2]);
+            for frame in [EulerErrorFrame::Source, EulerErrorFrame::Destination] {
+                let mut numeric = [[0.0; 3]; 3];
+                let epsilon: f64 = 1.0e-6;
+                for axis in 0..3 {
+                    let evaluate = |sign: f64| {
+                        let mut dq = [epsilon.cos(), 0.0, 0.0, 0.0];
+                        dq[axis + 1] = sign * epsilon.sin();
+                        let perturbed = match frame {
+                            EulerErrorFrame::Source => quat_mul(q, dq),
+                            EulerErrorFrame::Destination => quat_mul(dq, q),
+                        };
+                        let (r, p, y) = q_cs_to_mount_rpy(perturbed);
+                        [r, p, y]
+                    };
+                    let plus = evaluate(1.0);
+                    let minus = evaluate(-1.0);
+                    for row in 0..3 {
+                        numeric[row][axis] =
+                            wrap_deg(plus[row] - minus[row]).to_radians() / (4.0 * epsilon);
+                    }
+                }
+                let expected = transformed_marginal_sigmas(numeric, covariance);
+                let actual = euler_sigma_rad(rpy, covariance, frame);
+                for axis in 0..3 {
+                    assert!(
+                        (actual[axis] - expected[axis]).abs() < 1.0e-8,
+                        "axis {axis}: {actual:?} vs {expected:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mount_left_error_is_not_a_car_body_euler_sigma() {
+        let covariance = [[0.01, 0.0, 0.0], [0.0, 0.04, 0.0], [0.0, 0.0, 0.09]];
+        let mount = euler_sigma_rad([0.0, 0.0, 90.0], covariance, EulerErrorFrame::Destination);
+        let car = euler_sigma_rad([0.0, 0.0, 90.0], covariance, EulerErrorFrame::Source);
+        assert!((mount[0] - 0.2).abs() < 1.0e-7);
+        assert!((mount[1] - 0.1).abs() < 1.0e-7);
+        assert!((car[0] - 0.1).abs() < 1.0e-7);
+        assert!(
+            euler_sigma_rad([0.0, 90.0, 0.0], covariance, EulerErrorFrame::Source)
+                .iter()
+                .all(|s| s.is_nan())
+        );
+    }
+
+    #[test]
+    fn display_ned_covariance_rotates_with_reanchored_state_coordinates() {
+        let rotation = ned_frame_rotation([0.0, 0.0], [0.0, 90.0]);
+        let covariance = [[1.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 9.0]];
+        let sigmas = transformed_marginal_sigmas(rotation, covariance);
+        // North is unchanged; east/down exchange under this 90-degree anchor rotation.
+        for (actual, expected) in sigmas.into_iter().zip([1.0, 3.0, 2.0]) {
+            assert!((actual - expected).abs() < 1.0e-12);
+        }
+    }
+
+    #[test]
     fn alignment_contributions_use_each_updates_car_local_axes() {
         use crate::eval::gnss_ins::quat_from_rpy_deg;
 
@@ -3041,7 +3236,7 @@ mod tests {
 
     #[test]
     fn ekf_navigation_sigma_traces_use_named_states_and_physical_units() {
-        let mut ekf_cov: [Vec<[f64; 2]>; 21] = std::array::from_fn(|_| Vec::new());
+        let mut ekf_cov: [Vec<[f64; 2]>; 24] = std::array::from_fn(|_| Vec::new());
         ekf_cov[18] = vec![[1.0, std::f64::consts::PI / 180.0]];
         ekf_cov[3] = vec![[1.0, 2.5]];
         ekf_cov[0] = vec![[1.0, 12.0]];

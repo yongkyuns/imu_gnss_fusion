@@ -2,7 +2,7 @@
 
 use crate::visualizer::model::{RoadEventKind, Trace};
 
-pub(super) const EKF_FILTER_LABEL: &str = "EKF";
+pub(super) const EKF_FILTER_LABEL: &str = "Navigation filter";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum DataOrigin {
@@ -110,6 +110,11 @@ pub(super) fn is_reference_trace_name(name: &str) -> bool {
         || name.contains("truth path")
 }
 
+/// Input GNSS is independent of navigation paths labelled with an outage.
+pub(super) fn is_input_gnss_trace_name(name: &str) -> bool {
+    name.starts_with("GNSS") || name.starts_with("NAV ")
+}
+
 fn is_align_trace_name(name: &str) -> bool {
     name.starts_with("Align") || name.contains(" Align")
 }
@@ -134,6 +139,16 @@ pub(super) fn display_filter_trace_name(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn input_gnss_visibility_preserves_navigation_outage_and_reference() {
+        assert!(is_input_gnss_trace_name("GNSS-only path (lon,lat)"));
+        assert!(!is_input_gnss_trace_name(
+            "EKF path during GNSS outage (lon,lat)"
+        ));
+        assert!(!is_input_gnss_trace_name("Reference fused path (lon,lat)"));
+        assert!(!is_input_gnss_trace_name("Synthetic truth path"));
+    }
 
     fn trace(name: &str) -> Trace {
         Trace {

@@ -1,8 +1,51 @@
-#[cfg_attr(target_arch = "wasm32", derive(serde::Deserialize, serde::Serialize))]
+#[cfg_attr(
+    any(target_arch = "wasm32", test),
+    derive(serde::Deserialize, serde::Serialize)
+)]
 #[derive(Clone, Default)]
 pub struct Trace {
     pub name: String,
+    #[cfg_attr(
+        any(target_arch = "wasm32", test),
+        serde(deserialize_with = "deserialize_trace_points")
+    )]
     pub points: Vec<[f64; 2]>,
+}
+
+/// A finite interpolation limit relative to the available sampling cadence.
+/// Explicit missing samples remain boundaries independently of this threshold.
+pub(crate) fn trace_time_gap_limit(points: &[[f64; 2]]) -> f64 {
+    let mut steps: Vec<f64> = points
+        .windows(2)
+        .filter_map(|pair| {
+            let dt = pair[1][0] - pair[0][0];
+            (pair.iter().all(|p| p[0].is_finite() && p[1].is_finite())
+                && dt.is_finite()
+                && dt > 0.0)
+                .then_some(dt)
+        })
+        .take(128)
+        .collect();
+    if steps.is_empty() {
+        return 0.0;
+    }
+    steps.sort_by(f64::total_cmp);
+    (3.0 * steps[steps.len() / 2]).min(f64::MAX)
+}
+
+// JSON serializes nonfinite samples as null. Restore those as explicit breaks
+// rather than failing an entire worker result or connecting across a gap.
+#[cfg(any(target_arch = "wasm32", test))]
+fn deserialize_trace_points<'de, D>(deserializer: D) -> Result<Vec<[f64; 2]>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::Deserialize;
+    let points = Vec::<[Option<f64>; 2]>::deserialize(deserializer)?;
+    Ok(points
+        .into_iter()
+        .map(|p| p.map(|value| value.unwrap_or(f64::NAN)))
+        .collect())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -342,6 +385,20 @@ pub enum Page {
 #[cfg(test)]
 mod tests {
     use super::{PlotData, RoadEventSample, Trace};
+
+    #[test]
+    fn trace_json_round_trip_preserves_nonfinite_breaks() {
+        let trace = Trace {
+            name: "sigma".to_string(),
+            points: vec![[0.0, 1.0], [1.0, f64::NAN], [2.0, 2.0]],
+        };
+        let json = serde_json::to_string(&trace).unwrap();
+        let restored: Trace = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.points[0], [0.0, 1.0]);
+        assert_eq!(restored.points[1][0], 1.0);
+        assert!(restored.points[1][1].is_nan());
+        assert_eq!(restored.points[2], [2.0, 2.0]);
+    }
 
     #[test]
     fn trace_by_name_ignores_empty_traces_and_finds_populated_trace() {

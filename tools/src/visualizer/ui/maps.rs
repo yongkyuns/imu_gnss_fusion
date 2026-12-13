@@ -242,37 +242,52 @@ pub(super) fn map_tiles_from_token(
     }
 }
 
-pub(super) fn draw_collapsible_map_tile(
-    ui: &mut egui::Ui,
-    title: &'static str,
-    height: f32,
-    add_map: impl FnOnce(&mut egui::Ui, egui::Vec2),
-) {
-    egui::CollapsingHeader::new(title)
-        .default_open(true)
-        .show(ui, |ui| {
-            draw_map_tile_body(ui, title, height, false, add_map)
+/// Fit the visible route in Web Mercator coordinates, with room for map controls.
+/// Called for a new recording or an explicit recenter, never during normal pan/zoom.
+pub(super) fn fitted_route_view(
+    traces: &[&Trace],
+    viewport: egui::Vec2,
+) -> Option<(walkers::Position, f64)> {
+    let mut points = traces
+        .iter()
+        .flat_map(|trace| &trace.points)
+        .filter(|point| {
+            point[0].is_finite() && point[1].is_finite() && (-90.0..=90.0).contains(&point[1])
         });
-}
-
-fn draw_map_tile_body(
-    ui: &mut egui::Ui,
-    title: &str,
-    height: f32,
-    show_title_label: bool,
-    add_map: impl FnOnce(&mut egui::Ui, egui::Vec2),
-) {
-    egui::Frame::group(ui.style())
-        .fill(ui.visuals().window_fill)
-        .inner_margin(egui::Margin::same(8))
-        .corner_radius(egui::CornerRadius::same(8))
-        .show(ui, |ui| {
-            if show_title_label {
-                ui.label(egui::RichText::new(title).strong());
-            }
-            let size = egui::vec2(ui.available_width(), height);
-            add_map(ui, size);
-        });
+    let first_lon = points.clone().next()?[0];
+    let mercator = |point: &[f64; 2]| {
+        let lon = first_lon + (point[0] - first_lon + 180.0).rem_euclid(360.0) - 180.0;
+        let lat = point[1].clamp(-85.051_128_78, 85.051_128_78).to_radians();
+        [
+            (lon + 180.0) / 360.0,
+            0.5 - (std::f64::consts::FRAC_PI_4 + lat / 2.0).tan().ln() / std::f64::consts::TAU,
+        ]
+    };
+    let first = mercator(points.next()?);
+    let (mut min, mut max) = (first, first);
+    for point in points {
+        let projected = mercator(point);
+        for axis in 0..2 {
+            min[axis] = min[axis].min(projected[axis]);
+            max[axis] = max[axis].max(projected[axis]);
+        }
+    }
+    let center_x = (min[0] + max[0]) / 2.0;
+    let center_y = (min[1] + max[1]) / 2.0;
+    let center_lon = (center_x * 360.0).rem_euclid(360.0) - 180.0;
+    let center_lat = (std::f64::consts::PI * (1.0 - 2.0 * center_y))
+        .sinh()
+        .atan()
+        .to_degrees();
+    let usable = [
+        (viewport.x - 96.0).max(64.0) as f64,
+        (viewport.y - 96.0).max(64.0) as f64,
+    ];
+    let zoom = (0..2)
+        .map(|axis| (usable[axis] / (256.0 * (max[axis] - min[axis]).max(1.0e-12))).log2())
+        .fold(20.0_f64, f64::min)
+        .clamp(1.0, 20.0);
+    Some((lon_lat(center_lon, center_lat), zoom))
 }
 
 pub(super) struct TrackOverlay<'a> {
@@ -284,6 +299,7 @@ pub(super) struct TrackOverlay<'a> {
     pub(super) map_color: Option<MapColorSeries>,
     pub(super) show_heading: bool,
     pub(super) cursor_t_s: Option<f64>,
+    pub(super) selected_range: Option<[f64; 2]>,
 }
 
 impl Plugin for TrackOverlay<'_> {
@@ -370,6 +386,17 @@ impl Plugin for TrackOverlay<'_> {
                     egui::Stroke::new(2.2_f32, color),
                 ));
             }
+        }
+        if let Some(range) = self.selected_range {
+            draw_selected_interval(
+                &painter,
+                projection,
+                &self.traces,
+                &self.cursor_samples,
+                range,
+                point_stride,
+                &visuals,
+            );
         }
         if let Some(color_scale) = self.map_color.as_ref() {
             draw_map_color_legend(&painter, map_rect, color_scale.scale, &visuals);
@@ -466,6 +493,53 @@ impl Plugin for TrackOverlay<'_> {
                 );
             }
         }
+    }
+}
+
+/// Emphasize the time interval without removing the surrounding route context.
+fn draw_selected_interval(
+    painter: &egui::Painter,
+    projection: MapOverlayProjection<'_>,
+    traces: &[&Trace],
+    samples: &[&MapCursorSample],
+    [start, end]: [f64; 2],
+    stride: usize,
+    visuals: &egui::Visuals,
+) {
+    for trace in traces {
+        let color = map_trace_color(&trace.name, visuals);
+        let mut segment = Vec::new();
+        let flush = |segment: &mut Vec<egui::Pos2>| {
+            if segment.len() >= 2 {
+                painter.add(egui::epaint::PathShape::line(
+                    segment.clone(),
+                    egui::Stroke::new(7.0_f32, visuals.panel_fill),
+                ));
+                painter.add(egui::epaint::PathShape::line(
+                    std::mem::take(segment),
+                    egui::Stroke::new(4.0_f32, color),
+                ));
+            }
+            segment.clear();
+        };
+        for sample in samples
+            .iter()
+            .copied()
+            .filter(|sample| sample.trace_name == trace.name)
+            .step_by(stride)
+        {
+            if sample.t_s >= start
+                && sample.t_s <= end
+                && sample.lon_deg.is_finite()
+                && sample.lat_deg.is_finite()
+                && projection.contains(sample.lon_deg, sample.lat_deg)
+            {
+                segment.push(projection.project(sample.lon_deg, sample.lat_deg));
+            } else {
+                flush(&mut segment);
+            }
+        }
+        flush(&mut segment);
     }
 }
 
@@ -1843,11 +1917,15 @@ fn position_pair_to_en_points(north: &Trace, east: &Trace) -> Vec<[f64; 2]> {
     north
         .points
         .iter()
-        .filter_map(|sample| {
+        .map(|sample| {
             let t_s = sample[0];
             let north_m = sample[1];
-            let east_m = sample_trace_at(east, t_s)?;
-            (north_m.is_finite() && east_m.is_finite()).then_some([east_m, north_m])
+            let east_m = sample_trace_at(east, t_s).unwrap_or(f64::NAN);
+            if t_s.is_finite() && north_m.is_finite() && east_m.is_finite() {
+                [east_m, north_m]
+            } else {
+                [f64::NAN; 2]
+            }
         })
         .collect()
 }
@@ -1888,15 +1966,15 @@ fn lonlat_trace_to_local_en(trace: &Trace, reference_lonlat: [f64; 2]) -> Option
     let points: Vec<[f64; 2]> = trace
         .points
         .iter()
-        .filter_map(|point| {
+        .map(|point| {
             let lon_deg = point[0];
             let lat_deg = point[1];
             if !lon_deg.is_finite() || !lat_deg.is_finite() {
-                return None;
+                return [f64::NAN; 2];
             }
             let ecef = lla_to_ecef(lat_deg, lon_deg, 0.0);
             let ned = ecef_to_ned(ecef, ref_ecef, ref_lat_deg, ref_lon_deg);
-            Some([ned[1], ned[0]])
+            [ned[1], ned[0]]
         })
         .collect();
     (points.len() >= 2).then_some(points)
@@ -1905,6 +1983,22 @@ fn lonlat_trace_to_local_en(trace: &Trace, reference_lonlat: [f64; 2]) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn route_fit_handles_small_routes_and_antimeridian() {
+        let route = Trace {
+            name: "GNSS path".into(),
+            points: vec![[179.9999, 43.0], [f64::NAN; 2], [-179.9999, 43.0001]],
+        };
+        let (center, zoom) = fitted_route_view(&[&route], egui::vec2(1200.0, 500.0)).unwrap();
+        assert!(zoom >= 18.0, "a short route should fill the map");
+        assert!(
+            center.x().abs() > 179.99,
+            "must fit across the antimeridian"
+        );
+        assert!((center.y() - 43.00005).abs() < 1.0e-7);
+        assert!(fitted_route_view(&[], egui::vec2(1200.0, 500.0)).is_none());
+    }
 
     fn trace(name: &str, points: Vec<[f64; 2]>) -> Trace {
         Trace {

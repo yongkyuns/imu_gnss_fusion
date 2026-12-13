@@ -10,27 +10,12 @@ Use synthetic runs to study theoretical properties of the filter under
 controlled motion, and use experimental runs to evaluate performance on real
 sensor data.
 
-```{figure} ../_static/screenshots/web-visualizer-overview.png
-:alt: Web visualizer overview with plots and map.
+```{figure} ../_static/screenshots/eval-workspace-dark.png
+:alt: Dark workspace with a large trajectory view, linked heading and mounting plots, and a shared timeline.
 :class: framed
 
-Overview page for a replay with speed, mount, attitude, correction offsets, and map panels.
-```
-
-```{figure} ../_static/gifs/web-visualizer-workflow.gif
-:alt: Browser workflow loading a hosted replay and inspecting map and plots.
-:class: framed
-
-Hosted replay workflow: load a dataset, run replay, inspect map and trace
-panels, then open Events and zoom/pan the timeline around detected activity.
-```
-
-```{figure} ../_static/gifs/web-visualizer-tabs.gif
-:alt: Browser visualizer tabs for synthetic replay inspection.
-:class: framed
-
-Synthetic and experimental runs share the same page structure, so controlled
-filter behavior and real-data behavior can be compared with the same plots.
+Map workspace rendered from a synthetic replay. Native and browser builds use
+these same Rust UI components; synthetic data is shown in local east/north coordinates.
 ```
 
 ## Choosing A Run Type
@@ -39,7 +24,7 @@ Synthetic runs are for filter reasoning. They are useful when checking:
 
 - whether a motion pattern should make mount, attitude, velocity, or bias
   observable;
-- how align and EKF behave when the ground-truth trajectory is known;
+- how coarse alignment and the navigation filter behave when the ground-truth trajectory is known;
 - how noise level, mount angle, acceleration, turns, stops, and GNSS outages
   affect convergence;
 - whether a proposed model change fixes the intended theoretical case without
@@ -66,26 +51,22 @@ Open the hosted visualizer:
 https://yongkyuns.github.io/imu_gnss_fusion/
 ```
 
-For synthetic analysis:
+1. Open **Recording**. Choose **Synthetic** and a scenario/noise preset, or
+   **Recorded data** and a hosted recording. Local CSV files can be dropped onto
+   the app; `imu.csv` and `gnss.csv` are required, with optional reference files.
+2. Select **Run evaluation**. The currently displayed result remains visible
+   while the worker evaluates a new run. The recording label above the workspace
+   identifies the displayed result.
+3. Start with the map, heading, and mount-pitch panels. Use **Plots** to search
+   for additional signals and **Layout** to arrange them.
+4. Open **Configure** to edit the navigation filter, coarse alignment, or road
+   event settings. A changed-settings indicator means the controls differ from
+   the displayed result. Select **Run with changes** to apply them.
 
-1. Select `Synthetic`.
-2. Choose a scenario and noise preset.
-3. Press `Run`.
-4. Inspect Overview first, then Motion, Mount, Calibration, and Diagnostics.
-
-For experimental analysis:
-
-1. Select `Experimental/real data`.
-2. Choose a hosted dataset, or drop generic replay CSV files.
-3. Press `Run`.
-4. Inspect Overview and Map first, then use Sensors to check input quality,
-   Mount/Calibration for estimator consistency, and Events for road-event
-   detector behavior.
-
-Browser replay accepts hosted datasets listed in `web/datasets/manifest.json`.
-The current hosted set contains 32 datasets. Drag/drop replay accepts plain-text
-generic CSV files; at minimum provide `imu.csv` and `gnss.csv`. Optional
-reference files add attitude, mount, position, or vehicle-motion traces.
+Hosted recordings are listed in `web/datasets/manifest.json`. Optional reference
+files provide attitude, mounting, position, or vehicle-motion comparisons.
+Reference availability is summarized in the Recording panel; a supplied reference
+solution is not necessarily independent ground truth.
 
 ## Native Workflow
 
@@ -105,56 +86,114 @@ cargo run --release -p fusion_tools --bin visualizer -- \
 ```
 
 Use native replay when browser decimation or browser memory limits hide a
-high-rate detail.
+high-rate detail. Native recording inputs are supplied at launch; in-app rerun
+is currently available for synthetic inputs. Browser recording inputs can be
+selected and rerun through Recording.
 
-## Main Controls
+## Workspace Controls
 
-| Control | Use |
+| Control | Behavior |
 | --- | --- |
-| `Theme` | Switch light/dark rendering. |
-| `Traces` | Show or hide Reference, Align, and EKF traces across plots. |
-| `Map` | Show or hide GNSS/reference paths, heading arrows, and event overlays. |
-| `Filter` | Choose which road-event kinds are visible. |
-| `Tune` | Adjust EKF, align, or road-event parameters for the next run. |
-| `Inspector` | Show update-level residual allocation near the hovered plot time. |
+| **Recording** | Opens the input picker, recording duration, reference availability, and applied-run configuration. |
+| **Plots** | Searches and toggles individual analysis panels. Missing signals have an explicit empty state. |
+| **Layout** | Switches between map above plots, plots beside map, and map focus. Plot selection and order are retained. Plot columns, height, and map share are adjustable. |
+| **Arrange** | Moves, expands, or hides a panel. Dragging its title also reorders panels. |
+| **±3σ** | Toggles uncertainty bands for estimated states with matching modeled covariance. |
+| **Layers** | Controls navigation, coarse alignment, reference/truth, input GNSS, heading arrows, and road-event overlays. |
+| **Previous run** | Overlays the previous completed run of the same input. Its applied configuration is available in Recording. |
+| **Inspect update** | Opens measurement residual/correction details near the inspected time. |
+| **Dark / Light** | Switches the entire UI, plots, and geographic tile style. Browser selection is remembered. |
+| **Configure** | Opens the selected estimator or road-event configuration. |
 
-Changing tabs, trace visibility, map overlays, event filters, map color, hover,
-or inspector state does not rerun the filter. Changing input data, synthetic
-scenario, noise, mount mode, GNSS-outage settings, or tuning parameters requires
-pressing `Run` to create a new replay result.
+The plot catalog and time-series renderer are shared across workspace layouts.
+The detailed analysis pages use the same trace visibility, cursor, interval,
+colors, uncertainty renderer, and baseline behavior.
 
-## Page Guide
+Changing layout, plots, layers, theme, or inspection time does not rerun the
+filter. Changing inputs or model settings requires a new evaluation.
 
-| Page | Use |
+### Timeline And Inspection
+
+Hover a plot to synchronize its time cursor with other visible plots and map
+markers. Click a plot, drag the timeline slider, or edit the numeric time to pin
+inspection. Left/right arrow keys step through time; Shift increases the step.
+Escape or the **Pinned** control releases the pin. These shortcuts are inactive
+while typing in a field.
+
+**Interval** accepts exact start/end times and offers **Whole recording** to
+reset. A selected interval applies to linked plot time axes and emphasizes the
+corresponding geographic route segment. Pan and zoom remain available after the
+interval has been applied. Recenter fits the visible route; a new recording also
+fits automatically. Rerunning the same recording preserves the current view.
+
+The map remains visible while the plot dock scrolls. At narrower widths the
+beside-map layout falls back to stacked map and plots. Details and configuration
+remain available through the header without permanently occupying the canvas.
+
+### Estimated-State Uncertainty
+
+A shaded region represents the estimate plus or minus three modeled marginal
+standard deviations **in the coordinate and units displayed by that plot**.
+The checkbox controls the bands in both workspace and detailed analysis views.
+These are covariance visualizations; they do not guarantee actual error bounds.
+
+Bands are available for navigation position and velocity in the displayed NED
+frame, car roll/pitch/heading, sensor-to-car mounting angles, coarse mounting
+alignment, and gyro/specific-force corrections. Euler-angle covariance is
+computed with the appropriate left- or right-rotation Jacobian and full
+covariance, including cross terms. Position and velocity covariance are rotated
+into the fixed display frame when the runtime local frame differs.
+
+Missing or invalid covariance, Euler singularities, angle branch crossings,
+and gaps split or omit the band. The renderer does not extrapolate covariance
+beyond its available samples. Browser reduction retains known missing-data
+boundaries; matching uses retained sampling cadence rather than a fixed
+wall-clock cutoff. An absent band does not indicate zero uncertainty.
+
+Derived speed, car-frame motion, and reference-error curves do not receive a
+band unless a matching covariance is available. In particular, uncertainty of
+an estimate is not automatically uncertainty of its difference from a reference.
+
+## Detailed Analysis Views
+
+Open these through **Analysis views**; **Workspace** returns to the map layout.
+
+| View | Contents |
 | --- | --- |
-| `Overview` | First-pass check for speed, mount, attitude, correction offsets, and map consistency. |
-| `Motion` | Inspect velocity, acceleration, attitude error, and route motion. |
-| `Mount` | Inspect mount roll/pitch/yaw estimates, reference comparison, and mount uncertainty. |
-| `Calibration` | Inspect gyro correction, specific-force correction, mount states, and covariance-like traces. |
-| `Sensors` | Check raw/calibrated IMU, GNSS measurements, timing, and source quality. |
-| `Events` | Inspect road-event detector signals, trip summary, event markers, and trigger traces. |
-| `Diagnostics` | Inspect align internals, EKF correction traces, and update-inspector context. |
+| **Motion** | NED and car-frame FRD velocity, acceleration, attitude errors, position, and all-axis attitude inspection. |
+| **Alignment & mounting** | Sensor-to-car roll/pitch/yaw, reference comparison, covariance, and orthogonal orientation inspection. |
+| **Sensor corrections** | Gyro and specific-force correction states and covariance diagnostics. |
+| **Input sensors** | Raw/calibrated IMU and GNSS signal strength. |
+| **Road events** | Detector signals, trip summary, event markers, and trigger traces. |
+| **Measurement diagnostics** | Alignment internals, navigation updates, residuals, and correction allocation. |
+
+```{figure} ../_static/screenshots/eval-workspace-light.png
+:alt: Light workspace with trajectory and simultaneous analysis plots.
+:class: framed
+
+Light theme with the same workspace, plot catalog, and analysis controls.
+```
 
 ## Map And Hover
 
 Real-data runs use a geographic map when latitude/longitude are available.
-Synthetic runs without geographic coordinates use a plot-style trajectory view.
+Synthetic runs use a plot-style local trajectory view.
 CARTO tiles are used by default; Mapbox is optional when a token is supplied.
 
-The map can show EKF, GNSS, synthetic truth, and reference paths depending on
-the dataset. The map color selector can color the EKF path by speed,
+The map can show navigation, GNSS, synthetic truth, and reference paths depending on
+the dataset. The map color selector can color the navigation path by speed,
 longitudinal acceleration, lateral acceleration, road roughness, or vehicle
-pitch. Hovering plots and map traces synchronizes the cursor time across visible
-panels.
+pitch. Plot inspection synchronizes the cursor time across visible panels and
+corresponding route markers.
 
 Road events appear as point markers or route segments. Point events include
 speed bumps and shocks. Segment events include rough road, hills, reverse, and
 harsh maneuvers. When trigger traces are available, hover cards show the local
 signals that caused the event.
 
-## What Happens On Run
+## Shared Replay And Rendering
 
-When `Run` is pressed, the visualizer builds a replay job from the selected
+When **Run evaluation** is pressed, the visualizer builds a replay job from the selected
 input and current tuning values. In the browser, that replay job is executed by
 the wasm-compiled Rust visualizer/fusion code. The replay path feeds each
 recorded or synthesized sample through `SensorFusion` and `road_events`, then
@@ -174,3 +213,19 @@ the better tool when every high-rate sample matters.
 - `?scenario=<name>` and `?noise=<level>` initialize synthetic controls.
 - `?mapbox_token=...` supplies and remembers a Mapbox token.
 - `?bench=1` enables browser-frame timing diagnostics.
+
+## Verification
+
+`cargo test -p fusion_tools --lib` includes covariance-coordinate checks,
+uncertainty-gap and band construction tests, plot catalog/state checks, theme
+color checks, and finite rendered geometry across light/dark themes and workspace
+layouts. These run in the existing workspace CI test job.
+
+An optional native GPU capture renders actual egui frames into PNG files:
+
+```bash
+cargo test -p fusion_tools --lib render_workspace_screenshots -- --ignored --nocapture
+```
+
+The capture requires a native graphics adapter or a software Vulkan adapter and
+writes to `target/visual-qa`. It is separate from browser runtime verification.

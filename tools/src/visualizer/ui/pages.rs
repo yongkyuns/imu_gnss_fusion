@@ -1,22 +1,21 @@
 //! Visualizer page composition for overview, motion, mount, calibration, sensors, and diagnostics.
 
 use eframe::egui;
-use egui_plot::{Legend, Line, Plot, PlotPoints, Points};
+use egui_plot::{Legend, Line, Plot, PlotPoint, PlotPoints, Points};
 use walkers::Map;
 
 use crate::visualizer::model::{HeadingSample, MapCursorSample, Page, Trace};
 
 use super::maps::{
-    MapColorSource, TrackOverlay, decimate_trajectory_points, draw_collapsible_map_tile,
-    map_color_series, synthetic_cursor_markers, synthetic_trajectory_traces,
+    MapColorSource, TrackOverlay, decimate_trajectory_points, map_color_series,
+    synthetic_cursor_markers, synthetic_trajectory_traces,
 };
 use super::orthogonal::OrthogonalViewKind;
 use super::plots::{
     PlotEventMarker, PlotEventMarkerEdge, PlotInteraction, draw_analysis_sections_page,
-    draw_overview_plot_spec, overview_tile_height, page_header, plot_section, plot_spec,
-    subdued_plot_grid_marks, subtle_plot_grid_spacing,
+    plot_section, plot_spec, subdued_plot_grid_marks, subtle_plot_grid_spacing,
 };
-use super::state::{DataOrigin, is_reference_trace_name};
+use super::state::{DataOrigin, display_filter_trace_name, is_reference_trace_name};
 use super::trace_query::{
     attitude_error_traces, concat_trace_refs, concat_trace_refs_matching, trace_refs,
     vehicle_car_velocity_traces,
@@ -41,26 +40,28 @@ impl App {
         match self.page {
             Page::Overview => {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    self.draw_overview_page(ui);
+                    self.draw_workspace(ui);
                 });
             }
             Page::Motion => {
+                let baseline = self
+                    .ghost_data
+                    .as_ref()
+                    .filter(|_| self.workspace.show_baseline);
+                let car_velocity = vehicle_car_velocity_traces(&self.data);
+                let baseline_car_velocity = baseline
+                    .map(vehicle_car_velocity_traces)
+                    .unwrap_or_default();
                 let roll_attitude_error = attitude_error_traces(&self.data, "roll");
                 let pitch_attitude_error = attitude_error_traces(&self.data, "pitch");
                 let yaw_attitude_error = attitude_error_traces(&self.data, "yaw");
-                let ghost_roll_attitude_error = self
-                    .ghost_data
-                    .as_ref()
+                let ghost_roll_attitude_error = baseline
                     .map(|data| attitude_error_traces(data, "roll"))
                     .unwrap_or_default();
-                let ghost_pitch_attitude_error = self
-                    .ghost_data
-                    .as_ref()
+                let ghost_pitch_attitude_error = baseline
                     .map(|data| attitude_error_traces(data, "pitch"))
                     .unwrap_or_default();
-                let ghost_yaw_attitude_error = self
-                    .ghost_data
-                    .as_ref()
+                let ghost_yaw_attitude_error = baseline
                     .map(|data| attitude_error_traces(data, "yaw"))
                     .unwrap_or_default();
                 let mut hovered_t_s = None;
@@ -69,10 +70,10 @@ impl App {
                     hovered_t_s = draw_analysis_sections_page(
                         ui,
                         "Motion",
-                        "Vehicle-frame motion, velocity, attitude errors, and raw attitude comparisons.",
+                        "Car-frame motion, velocity, attitude errors, and attitude comparisons.",
                         vec![
                             plot_section(
-                                "Vehicle Motion",
+                                "Car Motion",
                                 true,
                                 vec![
                                     plot_spec(
@@ -88,7 +89,55 @@ impl App {
                                 ],
                             ),
                             plot_section(
-                                "Velocity",
+                                "Car-frame Velocity (FRD)",
+                                false,
+                                vec![
+                                    plot_spec(
+                                        "Car Forward Velocity [m/s]",
+                                        concat_trace_refs_matching(
+                                            [car_velocity.as_slice()],
+                                            &["longitudinal"],
+                                        ),
+                                        true,
+                                    )
+                                    .with_ghost_traces(
+                                        concat_trace_refs_matching(
+                                            [baseline_car_velocity.as_slice()],
+                                            &["longitudinal"],
+                                        ),
+                                    ),
+                                    plot_spec(
+                                        "Car Right Velocity [m/s]",
+                                        concat_trace_refs_matching(
+                                            [car_velocity.as_slice()],
+                                            &["lateral"],
+                                        ),
+                                        true,
+                                    )
+                                    .with_ghost_traces(
+                                        concat_trace_refs_matching(
+                                            [baseline_car_velocity.as_slice()],
+                                            &["lateral"],
+                                        ),
+                                    ),
+                                    plot_spec(
+                                        "Car Down Velocity [m/s]",
+                                        concat_trace_refs_matching(
+                                            [car_velocity.as_slice()],
+                                            &["vertical"],
+                                        ),
+                                        true,
+                                    )
+                                    .with_ghost_traces(
+                                        concat_trace_refs_matching(
+                                            [baseline_car_velocity.as_slice()],
+                                            &["vertical"],
+                                        ),
+                                    ),
+                                ],
+                            ),
+                            plot_section(
+                                "NED Velocity",
                                 true,
                                 vec![
                                     plot_spec(
@@ -134,9 +183,26 @@ impl App {
                                 ],
                             ),
                             plot_section(
-                                "Raw Attitude",
+                                "Car Attitude",
                                 false,
                                 vec![
+                                    plot_spec(
+                                        "Car Attitude · Roll, Pitch, Yaw",
+                                        concat_trace_refs_matching(
+                                            [
+                                                self.data.ekf_cmp_att.as_slice(),
+                                                self.data.orientation.as_slice(),
+                                            ],
+                                            &["roll [deg]", "pitch [deg]", "yaw [deg]"],
+                                        ),
+                                        true,
+                                    )
+                                    .with_interaction(
+                                        PlotInteraction::OrthogonalPopup {
+                                            title: "Car attitude · q_nc",
+                                            kind: OrthogonalViewKind::Vehicle,
+                                        },
+                                    ),
                                     plot_spec(
                                         "Roll",
                                         concat_trace_refs_matching(
@@ -203,17 +269,14 @@ impl App {
                                 ],
                             ),
                         ],
-                        self.max_points_per_trace,
+                        self.plot_render_options(),
                         self.trace_visibility(),
-                        self.shared_cursor_t_s,
-                        self.ghost_data.as_ref(),
+                        self.active_cursor(),
+                        baseline,
                         &event_markers,
                     );
                 });
-                self.shared_cursor_t_s = hovered_t_s;
-                if let Some(t_s) = hovered_t_s {
-                    self.update_inspector_cursor_t_s = Some(t_s);
-                }
+                self.remember_plot_hover(ctx, hovered_t_s);
             }
             Page::Mount => {
                 let mut hovered_t_s = None;
@@ -224,6 +287,29 @@ impl App {
                         "Mount",
                         "Mount angle estimates and alignment diagnostics.",
                         vec![
+                            plot_section(
+                                "Sensor-to-car Orientation",
+                                false,
+                                vec![
+                                    plot_spec(
+                                        "Mount Orientation · Roll, Pitch, Yaw",
+                                        concat_trace_refs_matching(
+                                            [
+                                                self.data.ekf_misalignment.as_slice(),
+                                                self.data.align_cmp_att.as_slice(),
+                                            ],
+                                            &["roll [deg]", "pitch [deg]", "yaw [deg]"],
+                                        ),
+                                        true,
+                                    )
+                                    .with_interaction(
+                                        PlotInteraction::OrthogonalPopup {
+                                            title: "Sensor-to-car mounting · q_cs",
+                                            kind: OrthogonalViewKind::Mount,
+                                        },
+                                    ),
+                                ],
+                            ),
                             plot_section(
                                 "Mount Estimates",
                                 true,
@@ -305,17 +391,17 @@ impl App {
                                 ],
                             ),
                         ],
-                        self.max_points_per_trace,
+                        self.plot_render_options(),
                         self.trace_visibility(),
-                        self.shared_cursor_t_s,
-                        self.ghost_data.as_ref(),
+                        self.active_cursor(),
+                        self.workspace
+                            .show_baseline
+                            .then_some(self.ghost_data.as_ref())
+                            .flatten(),
                         &event_markers,
                     );
                 });
-                self.shared_cursor_t_s = hovered_t_s;
-                if let Some(t_s) = hovered_t_s {
-                    self.update_inspector_cursor_t_s = Some(t_s);
-                }
+                self.remember_plot_hover(ctx, hovered_t_s);
             }
             Page::Calibration => {
                 let mut hovered_t_s = None;
@@ -373,17 +459,17 @@ impl App {
                                 ],
                             ),
                         ],
-                        self.max_points_per_trace,
+                        self.plot_render_options(),
                         self.trace_visibility(),
-                        self.shared_cursor_t_s,
-                        self.ghost_data.as_ref(),
+                        self.active_cursor(),
+                        self.workspace
+                            .show_baseline
+                            .then_some(self.ghost_data.as_ref())
+                            .flatten(),
                         &event_markers,
                     );
                 });
-                self.shared_cursor_t_s = hovered_t_s;
-                if let Some(t_s) = hovered_t_s {
-                    self.update_inspector_cursor_t_s = Some(t_s);
-                }
+                self.remember_plot_hover(ctx, hovered_t_s);
             }
             Page::Sensors => {
                 let mut hovered_t_s = None;
@@ -416,17 +502,17 @@ impl App {
                                 plot_spec("Calibrated IMU Accel", imu_cal_accel, true),
                             ],
                         )],
-                        self.max_points_per_trace,
+                        self.plot_render_options(),
                         self.trace_visibility(),
-                        self.shared_cursor_t_s,
-                        self.ghost_data.as_ref(),
+                        self.active_cursor(),
+                        self.workspace
+                            .show_baseline
+                            .then_some(self.ghost_data.as_ref())
+                            .flatten(),
                         &event_markers,
                     );
                 });
-                self.shared_cursor_t_s = hovered_t_s;
-                if let Some(t_s) = hovered_t_s {
-                    self.update_inspector_cursor_t_s = Some(t_s);
-                }
+                self.remember_plot_hover(ctx, hovered_t_s);
             }
             Page::Diagnostics => {
                 let mut hovered_t_s = None;
@@ -472,23 +558,23 @@ impl App {
                                 "Filter Update Diagnostics",
                                 true,
                                 vec![plot_spec(
-                                    "EKF Mount Correction",
+                                    "Navigation Filter Mount Correction",
                                     trace_refs(&self.data.ekf_mount_dx),
                                     true,
                                 )],
                             ),
                         ],
-                        self.max_points_per_trace,
+                        self.plot_render_options(),
                         self.trace_visibility(),
-                        self.shared_cursor_t_s,
-                        self.ghost_data.as_ref(),
+                        self.active_cursor(),
+                        self.workspace
+                            .show_baseline
+                            .then_some(self.ghost_data.as_ref())
+                            .flatten(),
                         &event_markers,
                     );
                 });
-                self.shared_cursor_t_s = hovered_t_s;
-                if let Some(t_s) = hovered_t_s {
-                    self.update_inspector_cursor_t_s = Some(t_s);
-                }
+                self.remember_plot_hover(ctx, hovered_t_s);
             }
             Page::Events => {
                 self.draw_trip_summary_panel(ctx);
@@ -538,8 +624,8 @@ impl App {
                                 "Speed Bumps",
                                 true,
                                 vec![
-                                    plot_spec("EKF Bump Pitch", bump_pitch, true),
-                                    plot_spec("EKF Bump Speed", bump_speed, true),
+                                    plot_spec("Navigation Filter Bump Pitch", bump_pitch, true),
+                                    plot_spec("Navigation Filter Bump Speed", bump_speed, true),
                                     plot_spec("Speed Bump Detector", bump_time, true),
                                 ],
                             ),
@@ -572,17 +658,14 @@ impl App {
                                 vec![plot_spec("Roughness And Shocks", roughness, true)],
                             ),
                         ],
-                        self.max_points_per_trace,
+                        self.plot_render_options(),
                         self.trace_visibility(),
-                        self.shared_cursor_t_s,
-                        self.ghost_data.as_ref(),
+                        self.active_cursor(),
+                        self.workspace.show_baseline.then_some(self.ghost_data.as_ref()).flatten(),
                         &event_markers,
                     );
                 });
-                self.shared_cursor_t_s = hovered_t_s;
-                if let Some(t_s) = hovered_t_s {
-                    self.update_inspector_cursor_t_s = Some(t_s);
-                }
+                self.remember_plot_hover(ctx, hovered_t_s);
             }
         }
     }
@@ -671,7 +754,7 @@ impl App {
             });
     }
 
-    fn timeseries_event_markers(&self) -> Vec<PlotEventMarker> {
+    pub(super) fn timeseries_event_markers(&self) -> Vec<PlotEventMarker> {
         if !self.show_events {
             return Vec::new();
         }
@@ -712,7 +795,12 @@ impl App {
         point_markers.chain(segment_markers).collect()
     }
 
-    fn draw_map_body(&mut self, ui: &mut egui::Ui, size: egui::Vec2, cursor_t_s: Option<f64>) {
+    pub(super) fn draw_map_body(
+        &mut self,
+        ui: &mut egui::Ui,
+        size: egui::Vec2,
+        cursor_t_s: Option<f64>,
+    ) {
         if self.data_origin == DataOrigin::Synthetic {
             self.draw_synthetic_trajectory_body(ui, size, cursor_t_s);
             return;
@@ -720,19 +808,20 @@ impl App {
 
         let mut map_traces: Vec<&Trace> = self.data.ekf_map.iter().collect();
         if !self.show_gnss_map {
-            map_traces.retain(|t| {
-                !t.name.contains("GNSS")
-                    && !t.name.contains("GNSS-only")
-                    && !t.name.contains("GNSS reference")
-                    && !t.name.contains("NAV")
-                    && !t.name.contains("truth")
-            });
+            map_traces.retain(|t| !super::state::is_input_gnss_trace_name(&t.name));
         }
         if !self.show_reference {
             map_traces.retain(|t| !is_reference_trace_name(t.name.as_str()));
         }
         if !self.show_ekf {
             map_traces.retain(|t| !t.name.contains("EKF"));
+        }
+        if std::mem::take(&mut self.workspace.recenter_requested)
+            && let Some((center, zoom)) = super::maps::fitted_route_view(&map_traces, size)
+        {
+            self.map_center = center;
+            let _ = self.map_memory.set_zoom(zoom);
+            self.map_memory.follow_my_position();
         }
         let headings: Vec<&HeadingSample> = if self.show_ekf {
             self.data.ekf_map_heading.iter().collect()
@@ -780,6 +869,7 @@ impl App {
             map_color,
             show_heading: self.show_heading,
             cursor_t_s,
+            selected_range: self.workspace.time_range,
         };
         let _map_response = ui.add_sized(
             size,
@@ -791,26 +881,7 @@ impl App {
             .with_plugin(track)
             .double_click_to_zoom(true),
         );
-        #[cfg(target_arch = "wasm32")]
-        self.draw_mapbox_token_button(ui, _map_response.rect);
         self.draw_map_color_source_control(ui, _map_response.rect);
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    fn draw_mapbox_token_button(&mut self, ui: &mut egui::Ui, map_rect: egui::Rect) {
-        let button_size = egui::vec2(78.0, 28.0);
-        if map_rect.width() < button_size.x + 16.0 || map_rect.height() < button_size.y + 16.0 {
-            return;
-        }
-        let button_rect =
-            egui::Rect::from_min_size(map_rect.right_top() + egui::vec2(-86.0, 8.0), button_size);
-        if ui
-            .put(button_rect, egui::Button::new("Mapbox"))
-            .on_hover_text("Set optional Mapbox token")
-            .clicked()
-        {
-            self.show_mapbox_token_window = true;
-        }
     }
 
     fn draw_map_color_source_control(&mut self, ui: &mut egui::Ui, map_rect: egui::Rect) {
@@ -818,11 +889,7 @@ impl App {
         if map_rect.width() < control_size.x + 16.0 || map_rect.height() < control_size.y + 16.0 {
             return;
         }
-        let top_offset = if cfg!(target_arch = "wasm32") {
-            44.0
-        } else {
-            8.0
-        };
+        let top_offset = 8.0;
         let control_rect = egui::Rect::from_min_size(
             map_rect.right_top() + egui::vec2(-control_size.x - 8.0, top_offset),
             control_size,
@@ -835,7 +902,7 @@ impl App {
                     .selected_text(if self.show_ekf {
                         self.map_color_source.label()
                     } else {
-                        "EKF hidden"
+                        "Navigation hidden"
                     })
                     .show_ui(ui, |ui| {
                         for source in MapColorSource::ALL {
@@ -847,7 +914,7 @@ impl App {
     }
 
     fn draw_synthetic_trajectory_body(
-        &self,
+        &mut self,
         ui: &mut egui::Ui,
         size: egui::Vec2,
         cursor_t_s: Option<f64>,
@@ -877,7 +944,7 @@ impl App {
                 t_s,
             )
         });
-        Plot::new("synthetic_local_trajectory")
+        let mut plot = Plot::new("synthetic_local_trajectory")
             .width(size.x)
             .height(size.y)
             .data_aspect(1.0)
@@ -895,208 +962,78 @@ impl App {
             .allow_zoom(true)
             .allow_scroll(true)
             .allow_boxed_zoom(true)
-            .allow_axis_zoom_drag(true)
-            .show(ui, |plot_ui| {
-                for trace in traces {
-                    let points: PlotPoints<'_> =
-                        decimate_trajectory_points(&trace.points, SYNTHETIC_TRAJECTORY_MAX_POINTS)
-                            .into();
-                    plot_ui.line(Line::new(trace.name, points).color(trace.color));
-                }
-                if let Some(markers) = cursor_markers {
-                    for marker in markers {
+            .allow_axis_zoom_drag(true);
+        if std::mem::take(&mut self.workspace.recenter_requested) {
+            plot = plot.reset();
+        }
+        plot.show(ui, |plot_ui| {
+            for trace in traces {
+                for mut segment in
+                    trajectory_line_segments(&trace.points, SYNTHETIC_TRAJECTORY_MAX_POINTS)
+                {
+                    // Distinct f64 positions can still collapse onto the same f32
+                    // screen coordinate. Avoid zero-length edges in the tessellator.
+                    segment.dedup_by(|a, b| {
+                        plot_ui.screen_from_plot(PlotPoint::new(a[0], a[1]))
+                            == plot_ui.screen_from_plot(PlotPoint::new(b[0], b[1]))
+                    });
+                    let name = display_filter_trace_name(&trace.name);
+                    if segment.len() == 1 {
                         plot_ui.points(
-                            Points::new(format!("{} cursor", marker.name), vec![marker.point])
-                                .radius(5.0_f32)
-                                .color(marker.color),
+                            Points::new(name, segment)
+                                .radius(2.0_f32)
+                                .color(trace.color),
                         );
+                    } else {
+                        let points: PlotPoints<'_> = segment.into();
+                        plot_ui.line(Line::new(name, points).color(trace.color));
                     }
                 }
-            });
-    }
-
-    fn draw_overview_page(&mut self, ui: &mut egui::Ui) {
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                page_header(
-                    ui,
-                    "Overview",
-                    "Primary signals, references, and filter estimates.",
-                );
-                let visibility = self.trace_visibility();
-                let speed: Vec<Trace> = vehicle_car_velocity_traces(&self.data)
+            }
+            if let Some(markers) = cursor_markers {
+                for marker in markers
                     .into_iter()
-                    .filter(|trace| visibility.allows(trace))
-                    .collect();
-                let ghost_speed: Vec<Trace> = self
-                    .ghost_data
-                    .as_ref()
-                    .map(vehicle_car_velocity_traces)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|trace| visibility.allows(trace))
-                    .collect();
-                let mount: Vec<Trace> = concat_trace_refs_matching(
-                    [
-                        self.data.ekf_misalignment.as_slice(),
-                        self.data.align_cmp_att.as_slice(),
-                    ],
-                    &[
-                        "mount roll",
-                        "mount pitch",
-                        "mount yaw",
-                        "Align roll",
-                        "Align pitch",
-                        "Align yaw",
-                        "Reference mount roll",
-                        "Reference mount pitch",
-                        "Reference mount yaw",
-                    ],
-                )
-                .into_iter()
-                .filter(|trace| visibility.allows(trace))
-                .cloned()
-                .collect();
-                let attitude: Vec<Trace> = concat_trace_refs_matching(
-                    [
-                        self.data.ekf_cmp_att.as_slice(),
-                        self.data.orientation.as_slice(),
-                    ],
-                    &["roll", "pitch", "yaw"],
-                )
-                .into_iter()
-                .filter(|trace| visibility.allows(trace))
-                .cloned()
-                .collect();
-                let corrections: Vec<Trace> = concat_trace_refs([
-                    self.data.ekf_correction_gyro.as_slice(),
-                    self.data.ekf_correction_accel.as_slice(),
-                ])
-                .into_iter()
-                .filter(|trace| visibility.allows(trace))
-                .cloned()
-                .collect();
-                let speed_spec = plot_spec("Vehicle Speed", trace_refs(&speed), true)
-                    .with_ghost_traces(trace_refs(&ghost_speed));
-                let mount_spec = plot_spec("Mount Angles", trace_refs(&mount), true)
-                    .with_interaction(PlotInteraction::OrthogonalPopup {
-                        title: "Mount Alignment",
-                        kind: OrthogonalViewKind::Mount,
-                    });
-                let attitude_spec = plot_spec("Vehicle Attitude", trace_refs(&attitude), true)
-                    .with_interaction(PlotInteraction::OrthogonalPopup {
-                        title: "Vehicle Attitude",
-                        kind: OrthogonalViewKind::Vehicle,
-                    });
-                let corrections_spec =
-                    plot_spec("Sensor Corrections", trace_refs(&corrections), true);
-
-                let tile_height = overview_tile_height(ui.available_width());
-                let cursor_t_s = self.shared_cursor_t_s;
-                let event_markers = self.timeseries_event_markers();
-                let mut hovered_t_s = None;
-                if ui.available_width() < 900.0 {
-                    if let Some(t_s) = draw_overview_plot_spec(
-                        ui,
-                        &speed_spec,
-                        self.max_points_per_trace,
-                        cursor_t_s,
-                        self.ghost_data.as_ref(),
-                        &event_markers,
-                    ) {
-                        hovered_t_s = Some(t_s);
-                    }
-                    if let Some(t_s) = draw_overview_plot_spec(
-                        ui,
-                        &mount_spec,
-                        self.max_points_per_trace,
-                        hovered_t_s.or(cursor_t_s),
-                        self.ghost_data.as_ref(),
-                        &event_markers,
-                    ) {
-                        hovered_t_s = Some(t_s);
-                    }
-                    if let Some(t_s) = draw_overview_plot_spec(
-                        ui,
-                        &attitude_spec,
-                        self.max_points_per_trace,
-                        hovered_t_s.or(cursor_t_s),
-                        self.ghost_data.as_ref(),
-                        &event_markers,
-                    ) {
-                        hovered_t_s = Some(t_s);
-                    }
-                    if let Some(t_s) = draw_overview_plot_spec(
-                        ui,
-                        &corrections_spec,
-                        self.max_points_per_trace,
-                        hovered_t_s.or(cursor_t_s),
-                        self.ghost_data.as_ref(),
-                        &event_markers,
-                    ) {
-                        hovered_t_s = Some(t_s);
-                    }
-                    draw_collapsible_map_tile(ui, "Map", tile_height, |ui, size| {
-                        self.draw_map_body(ui, size, hovered_t_s.or(cursor_t_s));
-                    });
-                } else {
-                    ui.columns(2, |cols| {
-                        if let Some(t_s) = draw_overview_plot_spec(
-                            &mut cols[0],
-                            &speed_spec,
-                            self.max_points_per_trace,
-                            cursor_t_s,
-                            self.ghost_data.as_ref(),
-                            &event_markers,
-                        ) {
-                            hovered_t_s = Some(t_s);
-                        }
-                        if let Some(t_s) = draw_overview_plot_spec(
-                            &mut cols[0],
-                            &mount_spec,
-                            self.max_points_per_trace,
-                            hovered_t_s.or(cursor_t_s),
-                            self.ghost_data.as_ref(),
-                            &event_markers,
-                        ) {
-                            hovered_t_s = Some(t_s);
-                        }
-                        if let Some(t_s) = draw_overview_plot_spec(
-                            &mut cols[0],
-                            &attitude_spec,
-                            self.max_points_per_trace,
-                            hovered_t_s.or(cursor_t_s),
-                            self.ghost_data.as_ref(),
-                            &event_markers,
-                        ) {
-                            hovered_t_s = Some(t_s);
-                        }
-                        if let Some(t_s) = draw_overview_plot_spec(
-                            &mut cols[0],
-                            &corrections_spec,
-                            self.max_points_per_trace,
-                            hovered_t_s.or(cursor_t_s),
-                            self.ghost_data.as_ref(),
-                            &event_markers,
-                        ) {
-                            hovered_t_s = Some(t_s);
-                        }
-                        let map_height = tile_height * 2.0;
-                        draw_collapsible_map_tile(&mut cols[1], "Map", map_height, |ui, size| {
-                            self.draw_map_body(ui, size, hovered_t_s.or(cursor_t_s));
-                        });
-                    });
+                    .filter(|marker| marker.point.iter().all(|coordinate| coordinate.is_finite()))
+                {
+                    plot_ui.points(
+                        Points::new(
+                            format!("{} cursor", display_filter_trace_name(&marker.name)),
+                            vec![marker.point],
+                        )
+                        .radius(5.0_f32)
+                        .color(marker.color),
+                    );
                 }
-                if self.shared_cursor_t_s != hovered_t_s {
-                    self.shared_cursor_t_s = hovered_t_s;
-                    ui.ctx().request_repaint();
-                }
-                if let Some(t_s) = hovered_t_s {
-                    self.update_inspector_cursor_t_s = Some(t_s);
-                }
-            });
+            }
+        });
     }
+}
+
+/// Keep route order and explicit gaps while removing stationary duplicate points.
+/// Splitting before reduction prevents the sampling stride from hiding a gap.
+fn trajectory_line_segments(points: &[[f64; 2]], max_points: usize) -> Vec<Vec<[f64; 2]>> {
+    let segments: Vec<_> = points
+        .split(|point| !point[0].is_finite() || !point[1].is_finite())
+        .filter(|segment| !segment.is_empty())
+        .map(|segment| {
+            let mut points = segment.to_vec();
+            points.dedup();
+            points
+        })
+        .collect();
+    let point_count = segments.iter().map(Vec::len).sum::<usize>().max(1);
+    segments
+        .into_iter()
+        .map(|segment| {
+            let budget = max_points
+                .saturating_mul(segment.len())
+                .div_ceil(point_count)
+                .max(2);
+            let mut reduced = decimate_trajectory_points(&segment, budget);
+            reduced.dedup();
+            reduced
+        })
+        .collect()
 }
 
 fn trip_stat_label(ui: &mut egui::Ui, label: &str, value: String) {
@@ -1124,5 +1061,45 @@ fn format_duration(seconds: f64) -> String {
         format!("{:.1} min", seconds / 60.0)
     } else {
         format!("{:.1} s", seconds)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::trajectory_line_segments;
+
+    #[test]
+    fn trajectory_segments_preserve_gaps_and_route_order_without_stationary_edges() {
+        let points = [
+            [3.0, 2.0],
+            [3.0, 2.0],
+            [1.0, 4.0],
+            [2.0, 3.0],
+            [f64::NAN, f64::NAN],
+            [7.0, 8.0],
+            [7.0, 8.0],
+            [f64::INFINITY, 0.0],
+            [8.0, 9.0],
+            [9.0, 10.0],
+        ];
+        let segments = trajectory_line_segments(&points, 100);
+        assert_eq!(
+            segments,
+            vec![
+                vec![[3.0, 2.0], [1.0, 4.0], [2.0, 3.0]],
+                vec![[7.0, 8.0]],
+                vec![[8.0, 9.0], [9.0, 10.0]],
+            ]
+        );
+
+        // Even a tight render budget must never connect either side of a gap.
+        let reduced = trajectory_line_segments(&points, 2);
+        assert_eq!(reduced.len(), 3);
+        for (full, reduced) in segments.iter().zip(&reduced) {
+            assert_eq!(reduced.first(), full.first());
+            assert_eq!(reduced.last(), full.last());
+            assert!(reduced.iter().flatten().all(|value| value.is_finite()));
+            assert!(reduced.windows(2).all(|edge| edge[0] != edge[1]));
+        }
     }
 }

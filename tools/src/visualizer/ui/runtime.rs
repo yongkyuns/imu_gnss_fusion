@@ -1,7 +1,5 @@
 //! App construction, runtime lifecycle, replay refresh, and frame update orchestration.
 
-#[cfg(not(target_arch = "wasm32"))]
-use std::time::Duration;
 use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
@@ -11,6 +9,7 @@ use eframe::egui;
 use walkers::MapMemory;
 
 use crate::visualizer::model::{Page, PlotData, VisualizerMountMode};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::visualizer::pipeline::synthetic::build_synthetic_plot_data;
 use crate::visualizer::stats::map_center_from_traces;
 use crate::visualizer::theme::{UiDensity, UiTheme};
@@ -57,6 +56,7 @@ pub(super) fn create_app(
     has_itow: bool,
     replay: Option<ReplayState>,
 ) -> App {
+    super::super::theme::apply(&cc.egui_ctx, current_ui_density(), initial_ui_theme());
     let map_center = map_center_from_traces(&data.ekf_map);
     #[cfg(not(target_arch = "wasm32"))]
     let mapbox_access_token = std::env::var(MAPBOX_ACCESS_TOKEN_ENV).unwrap_or_default();
@@ -96,14 +96,14 @@ pub(super) fn create_app(
 
     #[cfg_attr(not(target_arch = "wasm32"), allow(unused_mut))]
     let mut app = App {
+        workspace: super::workspace_state::WorkspaceState::default(),
+        show_uncertainty: true,
         data,
         ghost_data: None,
         current_run_key: replay.as_ref().map(replay_run_key),
         #[cfg(target_arch = "wasm32")]
         pending_run_key: None,
         has_itow,
-        fps_ema: 0.0,
-        last_frame_time_s: 0.0,
         max_points_per_trace: initial_max_points_per_trace,
         ui_theme,
         data_origin,
@@ -126,7 +126,9 @@ pub(super) fn create_app(
         tuning_gnss_outages,
         tuning_misalignment,
         tuning_panel: None,
+        #[cfg(not(target_arch = "wasm32"))]
         replay,
+        #[cfg(not(target_arch = "wasm32"))]
         replay_status: None,
         #[cfg(target_arch = "wasm32")]
         web_imu_csv: None,
@@ -171,6 +173,18 @@ pub(super) fn create_app(
             ..WebPerf::default()
         },
     };
+    app.workspace.replace_recording(&app.data, false);
+    if app.data.has_trace_points() {
+        app.workspace.applied = Some(super::workspace_state::RunSnapshot {
+            label: if app.data_origin == DataOrigin::Synthetic {
+                "Synthetic scenario"
+            } else {
+                "Recorded data"
+            }
+            .to_string(),
+            settings: app.current_settings_snapshot(),
+        });
+    }
     #[cfg(target_arch = "wasm32")]
     let auto_load_dataset = app.web_datasets.auto_load_id.is_some();
     #[cfg(target_arch = "wasm32")]
@@ -192,6 +206,24 @@ pub(super) fn create_app(
 
 impl App {
     pub(super) fn replace_plot_data(&mut self, data: PlotData, run_key: Option<String>) {
+        let same_recording = self.current_run_key.is_some() && self.current_run_key == run_key;
+        if !same_recording {
+            self.map_memory.follow_my_position();
+            self.shared_cursor_t_s = None;
+            self.update_inspector_cursor_t_s = None;
+        }
+        self.workspace.replace_recording(&data, same_recording);
+        self.workspace.previous = same_recording
+            .then(|| self.workspace.applied.clone())
+            .flatten();
+        if let Some(snapshot) = self.workspace.pending.take() {
+            self.workspace.applied = Some(snapshot);
+        }
+        self.workspace.settings_changed = self
+            .workspace
+            .applied
+            .as_ref()
+            .is_some_and(|run| run.settings != self.current_settings_snapshot());
         self.ghost_data = match (&self.current_run_key, &run_key) {
             (Some(current), Some(next)) if current == next && self.data.has_trace_points() => {
                 Some(self.data.clone())
@@ -200,6 +232,30 @@ impl App {
         };
         self.current_run_key = run_key;
         self.data = data;
+    }
+
+    pub(super) fn current_settings_snapshot(&self) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        let input = serde_json::json!({
+            "synthetic": self.replay.as_ref().and_then(|replay| replay.synthetic.as_ref()),
+            "maxRecords": self.replay.as_ref().and_then(|replay| replay.max_records),
+        });
+        #[cfg(target_arch = "wasm32")]
+        let input = self.web_input_snapshot();
+        serde_json::to_string_pretty(&serde_json::json!({
+            "input": input,
+            "navigation": self.tuning_cfg,
+            "gnssOutages": self.tuning_gnss_outages,
+            "mounting": if self.tuning_misalignment.uses_ref_mount() { "Reference-assisted mount initialization" } else { "Automatic coarse alignment" },
+        })).expect("finite replay settings serialize")
+    }
+
+    pub(super) fn update_settings_changed(&mut self) {
+        self.workspace.settings_changed = self
+            .workspace
+            .applied
+            .as_ref()
+            .is_some_and(|run| run.settings != self.current_settings_snapshot());
     }
 
     pub(super) fn trace_visibility(&self) -> TraceVisibility {
@@ -229,6 +285,7 @@ impl App {
         self.map_tiles = map_tiles_from_token(&token, self.ui_theme, ctx.clone());
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn refresh_from_replay(&mut self) {
         let Some(replay) = self.replay.as_ref() else {
             return;
@@ -237,15 +294,22 @@ impl App {
         let filter_cfg = self.tuning_cfg;
         let gnss_outages = self.tuning_gnss_outages;
         if let Some(synthetic) = &replay.synthetic {
+            let run_key = replay_run_key(replay);
+            self.workspace.pending = Some(super::workspace_state::RunSnapshot {
+                label: "Synthetic scenario".to_string(),
+                settings: self.current_settings_snapshot(),
+            });
             match build_synthetic_plot_data(synthetic, misalignment, filter_cfg, gnss_outages) {
                 Ok(data) => {
-                    self.replace_plot_data(data, Some(replay_run_key(replay)));
+                    self.replace_plot_data(data, Some(run_key));
                     self.map_center = map_center_from_traces(&self.data.ekf_map);
                     self.has_itow = false;
                     self.data_origin = DataOrigin::Synthetic;
                     self.replay_status = Some("Synthetic replay refreshed".to_string());
                 }
                 Err(err) => {
+                    self.workspace.pending = None;
+                    self.workspace.show_experiment = true;
                     self.replay_status = Some(format!("Synthetic replay failed: {err}"));
                 }
             }
@@ -268,8 +332,6 @@ pub(super) fn replay_run_key(replay: &ReplayState) -> String {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        super::super::theme::apply(ctx, current_ui_density(), self.ui_theme);
-
         #[cfg(target_arch = "wasm32")]
         self.consume_dropped_files(ctx);
 
@@ -295,19 +357,19 @@ impl eframe::App for App {
         {
             ctx.request_repaint();
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        if matches!(self.page, Page::Overview) {
-            ctx.request_repaint_after(Duration::from_millis(16));
-        }
 
         self.draw_top_controls(ctx);
+        self.draw_timeline(ctx);
+        self.draw_experiment_panel(ctx);
         self.draw_tuning_window(ctx);
         self.draw_update_inspector_window(ctx);
         #[cfg(target_arch = "wasm32")]
         self.draw_mapbox_token_window(ctx);
 
         #[cfg(target_arch = "wasm32")]
-        if self.web_datasets.loading_dataset || self.web_datasets.loading_replay {
+        if (self.web_datasets.loading_dataset || self.web_datasets.loading_replay)
+            && !self.data.has_trace_points()
+        {
             self.draw_web_bulk_loading_page(ctx);
             return;
         }
