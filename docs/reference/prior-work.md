@@ -6,9 +6,9 @@ and operating domains. They are included for formulation comparison.
 ## Reference Formulation
 
 `sensor_fusion` is a ground-vehicle IMU/GNSS filter written for reusable Rust
-and embedded/mobile targets. The runtime state uses vehicle attitude $q_{nv}$,
-local velocity/position, raw-body IMU biases, and a physical vehicle-to-body
-mount quaternion $q_{bv}$. Automatic mount mode uses a reduced align estimator
+and embedded/mobile targets. The runtime state uses sensor attitude $q_{ns}$,
+local position/velocity, sensor correction offsets, and a sensor-to-car
+mounting quaternion $q_{cs}$. Automatic mount mode uses a reduced align estimator
 before EKF initialization; after that, the runtime EKF owns propagation, GNSS
 updates, NHC, optional vehicle-speed observations, a flat-road vehicle-roll
 prior, diagnostics, and sleep/reseed behavior.
@@ -22,7 +22,7 @@ are outside the current formulation.
 | Resource | Domain | Relevant overlap | Main formulation difference | Relevant section |
 | --- | --- | --- | --- | --- |
 | [Wahlstrom 2017, Chapter 6](https://www.diva-portal.org/smash/get/diva2:1159484/FULLTEXT02.pdf) | smartphone automotive telematics | phone-to-vehicle alignment using GNSS-aided INS, NHC, and roll pseudo-observation | single augmented EKF with smartphone attitude and phone-to-vehicle Euler states; uses GNSS position, speed, and course plus an MPF-style yaw initialization | roll observability, NHC, and why a roll pseudo-observation appears |
-| [fedorbaklanov/open-aided-navigation](https://github.com/fedorbaklanov/open-aided-navigation) | educational MATLAB aided navigation demos | loosely coupled automotive INS/GNSS with mounting alignment and NHC | ECEF nominal state, sensor scale-factor states, direct NHC Jacobian columns for mount alignment, MATLAB clarity over embedded packaging | scalar update algebra, NHC gating, ECEF loose coupling |
+| [fedorbaklanov/open-aided-navigation](https://github.com/fedorbaklanov/open-aided-navigation) | educational MATLAB aided navigation demos | loosely coupled automotive INS/GNSS with mounting alignment and NHC | ECEF nominal state and sensor scale-factor states; shared sensor/car and left-error conventions | scalar update algebra, NHC gating, ECEF loose coupling |
 | [PX4 EKF2](https://github.com/PX4/PX4-Autopilot/tree/main/src/modules/ekf2) | production aerial robotics autopilot | error-state EKF, generated Jacobians, aid-source health, resets, embedded constraints | no phone/vehicle mount state or ground-vehicle NHC; much richer aerial sensor suite with magnetometer, barometer, range, optical flow, airspeed, wind, and terrain states | generated-model workflow, estimator health, reset/fault design |
 | [ACEINNA OpenIMU](https://www.aceinna.com/openimu) | open embedded IMU hardware/software platform | EKF/AHRS/INS implementation context and embedded navigation stack | hardware/toolchain-centered platform; typical measurement model uses accelerometer/magnetometer/GPS-derived attitude references rather than estimating arbitrary phone-to-vehicle mount | embedded IMU platform architecture and general EKF background |
 
@@ -47,9 +47,9 @@ Differences:
 
 - **State representation.** Chapter 6 uses a navigation state
   containing smartphone position, smartphone velocity, smartphone Euler attitude,
-  and smartphone-to-vehicle Euler angles. This implementation uses vehicle attitude
-  $q_{nv}$ as the runtime attitude and a physical mount quaternion $q_{bv}$ as a
-  residual calibration state.
+  and smartphone-to-vehicle Euler angles. This implementation stores sensor attitude
+  $q_{ns}$ and sensor-to-car mounting $q_{cs}$ as quaternions with destination-frame
+  left error vectors.
 - **Measurement set.** Chapter 6 models GNSS position, horizontal speed, and
   planar course. This implementation consumes GNSS position and full NED
   velocity, with optional vehicle-speed observations.
@@ -74,111 +74,68 @@ IMU/GNSS and NHC alone.
 ## Open Aided Navigation
 
 The comparison is pinned to
-[Open Aided Navigation commit `0d33f229a0abbefeee084cc4306bdc3a47d5862f`](https://github.com/fedorbaklanov/open-aided-navigation/tree/0d33f229a0abbefeee084cc4306bdc3a47d5862f),
-including its automotive
-[`InsGnssFilterLoose` documentation, revision 0.3](https://github.com/fedorbaklanov/open-aided-navigation/blob/0d33f229a0abbefeee084cc4306bdc3a47d5862f/demo/insGnssLoose/Documentation_InsGnssFilterLoose.pdf).
-That reference defines frame notation, true-minus-nominal errors, inertial
-mechanization, and NHC in Sections 2.1–2.7, with the augmented filter in
-Section 3. The notation in this repository follows those definitions with
-the explicit state-coordinate differences below.
+[Open Aided Navigation commit `0d33f229a0abbefeee084cc4306bdc3a47d5862f`](https://github.com/fedorbaklanov/open-aided-navigation/tree/0d33f229a0abbefeee084cc4306bdc3a47d5862f).
+Its [automotive formulation, revision 0.3](https://github.com/fedorbaklanov/open-aided-navigation/blob/0d33f229a0abbefeee084cc4306bdc3a47d5862f/demo/insGnssLoose/Documentation_InsGnssFilterLoose.pdf)
+defines the notation and conventions used by this runtime.
 
-### Frames, Rotations, And Sensor Errors
+### Shared Conventions
 
-| Quantity | Open Aided Navigation | This implementation |
+Both use sensor axes $s$, forward-right-down car axes $c$, destination-source
+$C_{ab}$, scalar-first Hamilton quaternions, and true-minus-nominal additive
+errors. Both store sensor attitude and sensor-to-car mounting $q_{cs}$.
+Both rotation errors are left multiplicative in their destination frames.
+Sensor correction offsets $b_f$ and $b_\omega$ are added to measured channels.
+
+The reference's [quaternion product](https://github.com/fedorbaklanov/open-aided-navigation/blob/0d33f229a0abbefeee084cc4306bdc3a47d5862f/lib/nav/lib_quatMult.m),
+[DCM conversion](https://github.com/fedorbaklanov/open-aided-navigation/blob/0d33f229a0abbefeee084cc4306bdc3a47d5862f/lib/nav/lib_quatToDcm.m),
+and [correction implementation](https://github.com/fedorbaklanov/open-aided-navigation/blob/0d33f229a0abbefeee084cc4306bdc3a47d5862f/demo/insGnssLoose/InsGnssFilterLoose.m)
+provide the corresponding executable definitions.
+
+### State And Model Scope
+
+| Item | OAN automotive demo | Current runtime |
 | --- | --- | --- |
-| Sensor and car frames | `s`, `c` | `b`, `v`; the same physical sensor and forward-right-down vehicle axes |
-| Rotation direction | $C_{ab}$ maps $b$ into $a$ | same |
-| Quaternion algebra | scalar first, Hamilton product | same |
-| Navigation state frame | ECEF `e` | anchored local NED `n` |
-| Nominal attitude | sensor-to-ECEF $q_{es}$ | vehicle-to-NED $q_{nv}$ |
-| Nominal mount | sensor-to-car $q_{cs}$ | vehicle-to-sensor $q_{bv}=q_{cs}^{-1}$ |
-| Additive state error | true minus nominal | same |
-| Attitude perturbation | left, expressed in ECEF | right, expressed in vehicle axes |
-| Mount perturbation | left, expressed in car axes | left in raw sensor axes for EKF; right in vehicle axes for align |
-| IMU offset convention | added to scaled measurements | estimated sensor bias subtracted from measurements |
-| Scale-factor states | accelerometer and gyro, initialized to one | absent |
+| Navigation frame | ECEF | anchored local NED |
+| Sensor attitude | $q_{es}$ | $q_{ns}$ |
+| Mounting | $q_{cs}$ | $q_{cs}$ |
+| Sensor correction offsets | $b_f,b_\omega$ | $b_f,b_\omega$ |
+| Scale-factor states | accelerometer and gyro | absent |
+| Nominal/error dimensions | 26/24 | 20/18 |
+| State ordering | position, velocity, attitude, force correction, gyro correction, scales, mounting | same group order with scale groups omitted |
+| Navigation observations | GNSS position | GNSS position and velocity |
+| Vehicle observations | car lateral/vertical velocity NHC | car velocity NHC, optional speed and flat-road roll prior |
+| Mount initialization | configured sensor-to-car Euler angles | reduced automatic alignment or manual $q_{cs}$ |
 
-The quaternion product and DCM agree with the reference's
-[`lib_quatMult.m`](https://github.com/fedorbaklanov/open-aided-navigation/blob/0d33f229a0abbefeee084cc4306bdc3a47d5862f/lib/nav/lib_quatMult.m)
-and [`lib_quatToDcm.m`](https://github.com/fedorbaklanov/open-aided-navigation/blob/0d33f229a0abbefeee084cc4306bdc3a47d5862f/lib/nav/lib_quatToDcm.m).
-The reference's [compensation and state correction](https://github.com/fedorbaklanov/open-aided-navigation/blob/0d33f229a0abbefeee084cc4306bdc3a47d5862f/demo/insGnssLoose/InsGnssFilterLoose.m)
-establish its offset signs and injection sides. With unit scale factors, its
-accelerometer correction offset is $b_f=-b_a$ and gyro correction offset is
-$b_\omega=-b_g$ in this API. See [](../algorithms/frames.md) for the
-quaternion and first-order error transformations. Rotation-vector variances
-must not be interpreted as Euler-angle variances without the appropriate
-Jacobian.
-
-### State Layout
-
-The reference's
+The upstream state maps are
 [`StateMapInsGnssLoose`](https://github.com/fedorbaklanov/open-aided-navigation/blob/0d33f229a0abbefeee084cc4306bdc3a47d5862f/demo/insGnssLoose/StateMapInsGnssLoose.m)
-and [`ErrorStateMapInsGnssLoose`](https://github.com/fedorbaklanov/open-aided-navigation/blob/0d33f229a0abbefeee084cc4306bdc3a47d5862f/demo/insGnssLoose/ErrorStateMapInsGnssLoose.m)
-define the ordering:
+and [`ErrorStateMapInsGnssLoose`](https://github.com/fedorbaklanov/open-aided-navigation/blob/0d33f229a0abbefeee084cc4306bdc3a47d5862f/demo/insGnssLoose/ErrorStateMapInsGnssLoose.m).
+The current runtime's 18 coordinates are
+$[\delta x^n,\delta v^n,\psi_{n\tilde n},\delta b_f,\delta b_\omega,\psi_{c\tilde c}]$.
+The {ref}`target paper <target-navigation-filter-formulation>` specifies a
+separate 21-coordinate ECEF design with timing and installation states.
 
-| State | Open Aided Navigation | This implementation |
-| --- | --- | --- |
-| Nominal | $[p_e,v_e,q_{es},b_f,b_\omega,s_f,s_\omega,q_{cs}]$, 26 entries | $[q_{nv},v_n,p_n,b_g,b_a,q_{bv}]$, 20 entries |
-| Error | $[\delta p_e,\delta v_e,\psi_{e\tilde e},\delta b_f,\delta b_\omega,\delta s_f,\delta s_\omega,\psi_{c\tilde c}]$, 24 entries | $[\delta\theta_v,\delta v_n,\delta p_n,\delta b_g,\delta b_a,\delta\psi_{bv}]$, 18 entries |
+### Velocity Constraints And Updates
 
-The reference stores sensor attitude and sensor-to-car mount. This runtime
-stores vehicle attitude and inverse mount. A change of coordinates therefore
-mixes attitude and mount errors; it requires the corresponding covariance
-transformation, not a relabeling of state indices.
-
-### Equivalent Velocity Constraint
-
-The reference predicts car-frame velocity as:
+The reference predicts car velocity as $v^c=C_{cs}C_{es}^{T}v^e$.
+This runtime uses the same expression in its navigation frame:
 
 $$
-v_c=C_{cs}C_{es}^{T}v_e.
+v^c=C_{cs}C_{ns}^{T}v^n.
 $$
 
-Using this runtime's physical state definitions,
+Both therefore have direct mounting and sensor-attitude Jacobian columns.
+For pure forward velocity, the mounting-roll column is zero. Direct mounting
+sensitivity alone does not remove the road-bank/mounting-roll ambiguity.
 
-$$
-C_{cs}=C_{vb},\qquad
-C_{es}=C_{en}C_{nv}C_{vb},\qquad
-v_e=C_{en}v_n,
-$$
+Both use measured-minus-predicted innovations and scalar Joseph updates.
+The reference's [sequential update](https://github.com/fedorbaklanov/open-aided-navigation/blob/0d33f229a0abbefeee084cc4306bdc3a47d5862f/lib/lib_kfUpdateJoseph.m)
+corrects each residual by $H_i\widehat{\delta z}$, as does this runtime's batch
+update. Both use elapsed-time scaling for selected observation variances.
 
-gives the same physical velocity:
-
-$$
-v_c=C_{nv}^{T}v_n=v_v.
-$$
-
-Both formulations constrain its lateral and vertical components. In the
-reference coordinates, NHC has direct attitude and mount Jacobian columns.
-In this runtime's vehicle-state coordinates, the instantaneous NHC rows have
-attitude and velocity columns and zero direct mount columns; mount corrections
-arrive through covariance established by propagation. The different Jacobian
-structure follows from the different state parameterization. Neither removes
-the physical road-bank/mount-roll ambiguity by itself.
-
-Align's turn-gyro constraint is a separate angular-rate observation used
-before navigation initialization; it is not the reference's velocity NHC.
-
-### Updates And Initialization
-
-The reference uses GNSS position and car-frame velocity NHC. Its
-[scalar Joseph update](https://github.com/fedorbaklanov/open-aided-navigation/blob/0d33f229a0abbefeee084cc4306bdc3a47d5862f/lib/lib_kfUpdateJoseph.m)
-accumulates corrections using $r_i-H_i\delta x$, as does this runtime's
-sequential batch update. Both scale selected observation variances by
-elapsed update time.
-
-The reference initializes mount from configured sensor-to-car Euler angles
-and estimates scale factors along with sensor offsets. This implementation
-accepts a manual mount or runs reduced automatic alignment, then estimates
-raw-body sensor biases and residual mount without scale-factor states.
-Its GNSS observations include velocity as well as position.
-
-The reference gates velocity NHC using angular-rate magnitude and
-accelerometer-norm deviation. Runtime velocity-NHC gates in this repository
-serve a similar model-validity role, with their own scheduling and parameters.
-Those gates do not define this repository's gravity seed or coarse turn-gyro
-measurement. The optional flat-road vehicle-roll prior is also a separate
-observation, absent from the reference automotive demo.
+The reference gates velocity NHC by angular rate and accelerometer-norm
+deviation. This runtime has its own velocity-NHC policy and a separate coarse
+turn-gyro constraint. The latter supplies tilt information under a planar
+angular-motion assumption; it is not the reference's velocity measurement.
 
 ## PX4 EKF2
 
@@ -197,7 +154,7 @@ Notable comparison points:
 - **State size and purpose.** PX4's generated tangent state includes attitude,
   velocity, position, gyro bias, accelerometer bias, magnetic earth/body states,
   wind, and terrain. This implementation's runtime tangent state is smaller and
-  ground-vehicle specific: attitude, velocity, position, raw-body IMU biases,
+  ground-vehicle specific: attitude, velocity, position, sensor correction offsets,
   and residual mount.
 - **Aiding architecture.** PX4 has a broad aid-source matrix: GNSS, barometer,
   range finder, optical flow, external vision, magnetometer, airspeed, drag,
@@ -235,10 +192,11 @@ OpenIMU has a different scope:
   in vehicles.
 - **Attitude measurement model.** OpenIMU's educational measurement model
   derives roll/pitch from accelerometer leveling and heading from magnetometer
-  or GPS course. This implementation uses those ideas in the reduced align
-  estimator, but the runtime EKF estimates a vehicle-frame navigation state and
-  residual mount rather than treating attitude measurements as direct Euler
-  observations.
+  or GPS course. This implementation uses a one-time specific-force seed for
+  coarse mounting, followed by turn-gyro tilt and acceleration-heading yaw.
+  The runtime EKF propagates sensor attitude and estimates sensor-to-car
+  mounting through car observations; it does not use accelerometer-derived
+  Euler angles as recurring attitude measurements.
 - **Embedded emphasis.** OpenIMU documents embedded sampling, packets, drivers,
   and deployment. The repo's embedded notes are currently budget evidence for
   `sensor_fusion` and `road_events`, not a complete firmware distribution.

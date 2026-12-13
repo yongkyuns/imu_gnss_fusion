@@ -14,7 +14,7 @@ normal Rust inputs to the EKF runtime.
 
 ## Why SymPy Is Used
 
-The EKF combines quaternion perturbations, raw-body IMU biases, residual mount
+The EKF combines quaternion perturbations, sensor-frame correction offsets, residual mount
 states, local-level inertial propagation, and scalar vehicle/GNSS observations.
 Those equations are easy to get subtly wrong by hand. The project keeps the
 symbolic model in Python so the linearization is explicit and reviewable, while
@@ -51,44 +51,36 @@ sensor_fusion/src/ekf/formulation.py
 
 ## Model ABI
 
-The generated fragments and the hand-written wrappers share a fixed ABI. The
-nominal state order is:
+The nominal state is:
 
 $$
-\begin{bmatrix}
-q_{nv} & v_n & p_n & b_g & b_a & q_{bv}
-\end{bmatrix}.
+z=\operatorname{col}(x^n,v^n,q_{ns},b_f,b_\omega,q_{cs}).
 $$
 
 The error-state order is:
 
 $$
 \begin{aligned}
-0{:}2 &: \delta\theta_v,&
-3{:}5 &: \delta v_n,&
-6{:}8 &: \delta p_n,\\
-9{:}11 &: \delta b_g,&
-12{:}14 &: \delta b_a,&
-15{:}17 &: \delta\psi_{bv}.
+0{:}2&:\delta x^n,&3{:}5&:\delta v^n,&6{:}8&:\psi_{n\tilde n},\\
+9{:}11&:\delta b_f,&12{:}14&:\delta b_\omega,&15{:}17&:\psi_{c\tilde c}.
 \end{aligned}
 $$
 
 The process-noise order is three axes each of:
 
 $$
-\begin{bmatrix}
-n_{\Delta\alpha_b} &
-n_{\Delta v_b} &
-n_{b_g} &
-n_{b_a} &
-n_{\psi_{bv}}
-\end{bmatrix}.
+\operatorname{col}(\nu_{\Delta f_s},\nu_{\Delta\alpha_s},
+\nu_{b_f},\nu_{b_\omega},\nu_{\psi_c}).
 $$
 
-This ordering is the contract between `formulation.py`, generated include
-files, `generated.rs`, and `ekf/types.rs`. `state_ops.rs` contains standalone
-error-injection and reset helpers and tests. It has no separate propagation
-implementation; prediction tests exercise the generated production model.
+Both rotations use left errors in their destination frames. Sensor offsets
+are added to the measured increments. Mounting enters car observations,
+while sensor attitude propagates directly from sensor increments.
+
+This ordering is shared by `formulation.py`, generated fragments,
+`generated.rs`, `ekf/types.rs`, and the runtime index constants.
+`state_ops.rs` delegates to the authoritative production state operations;
+prediction tests exercise the generated propagator.
 
 ## What The Generator Emits
 
@@ -97,13 +89,13 @@ It does not encode runtime policy.
 
 | Generator source | Generated fragment | Wrapper boundary | Runtime consumer |
 | --- | --- | --- | --- |
-| `emit_nominal_prediction_rust()` | `nominal_prediction_generated.rs` | `predict_nominal_with_gravity()` | `Ekf::predict()` |
+| `emit_nominal_prediction_rust()` | `nominal_prediction_generated.rs` | `predict_nominal_with_gravity()` | `Filter::predict()` |
 | `derive_error_dynamics()` | `error_transition_generated.rs`, `error_noise_input_generated.rs` | `error_transition_with_gravity()` | covariance prediction |
 | `emit_matrix_supports()` | `error_transition_support_generated.rs` | constants included by `generated.rs` | sparse covariance prediction |
-| `build_symbolic_model()` reset block | `attitude_reset_jacobian_generated.rs` | `attitude_reset_jacobian()` | right attitude reset; left mount reset evaluated at the negative mount correction |
+| `build_symbolic_model()` reset block | `attitude_reset_jacobian_generated.rs` | `attitude_reset_jacobian()` | left sensor-attitude and mounting reset |
 | `derive_measurement_model()` | `gps_*_generated.rs` | `gps_*_observation()` | standalone GNSS scalar rows |
-| `derive_measurement_model()` | `body_vel_*_generated.rs` | `body_vel_*_observation()` | vehicle speed, NHC Y/Z, GNSS/NHC batch |
-| `derive_measurement_model()` | `vehicle_roll_prior_generated.rs` | `vehicle_roll_prior_observation()` | flat-road vehicle-roll prior row |
+| `derive_measurement_model()` | `car_vel_*_generated.rs` | `car_vel_*_observation()` | vehicle speed, NHC Y/Z, GNSS/NHC batch |
+| `derive_measurement_model()` | `car_roll_prior_generated.rs` | `car_roll_prior_observation()` | flat-road car-roll prior row |
 
 Each generated scalar observation file computes the linearized row $H$, scalar
 Kalman gain $K = PH^T / S$, and innovation variance $S = HPH^T + R$ for the
@@ -160,9 +152,9 @@ from the intended model change. For example:
   agree. Treat `state_ops.rs` as helper/test infrastructure unless a runtime
   caller explicitly uses it.
 - The nominal/error convention must match [](../algorithms/frames.md): EKF
-  vehicle attitude uses right injection, residual mount uses left injection.
+  sensor attitude and mounting both use left injection in their destination frames.
 - Covariance reset applies to both quaternion blocks and their cross terms.
-  The left reset reuses the generated right-reset block at negative error.
+  Both use the same generated positive-skew left-reset block.
 - `F` and `G` are discrete matrices for one IMU increment; runtime process
   noise scaling must match the powers of `dt` already present in generated `G`.
 - Generated row-support tables must include all nonzero entries used by sparse

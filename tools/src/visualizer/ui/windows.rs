@@ -44,17 +44,17 @@ impl App {
                             TuningPanel::Ekf => {
                                 self.tuning_misalignment = VisualizerMountMode::Auto;
                                 self.tuning_gnss_outages = GnssOutageConfig::default();
-                                self.tuning_cfg.r_body_vel = defaults.r_body_vel;
-                                self.tuning_cfg.r_body_vel_z = defaults.r_body_vel_z;
+                                self.tuning_cfg.r_car_vel = defaults.r_car_vel;
+                                self.tuning_cfg.r_car_vel_z = defaults.r_car_vel_z;
                                 self.tuning_cfg.attitude_roll_init_sigma_deg =
                                     defaults.attitude_roll_init_sigma_deg;
                                 self.tuning_cfg.attitude_pitch_init_sigma_deg =
                                     defaults.attitude_pitch_init_sigma_deg;
                                 self.tuning_cfg.yaw_init_sigma_deg = defaults.yaw_init_sigma_deg;
-                                self.tuning_cfg.gyro_bias_init_sigma_dps =
-                                    defaults.gyro_bias_init_sigma_dps;
-                                self.tuning_cfg.accel_bias_init_sigma_mps2 =
-                                    defaults.accel_bias_init_sigma_mps2;
+                                self.tuning_cfg.gyro_correction_init_sigma_dps =
+                                    defaults.gyro_correction_init_sigma_dps;
+                                self.tuning_cfg.accel_correction_init_sigma_mps2 =
+                                    defaults.accel_correction_init_sigma_mps2;
                                 self.tuning_cfg.mount_roll_pitch_init_sigma_deg =
                                     defaults.mount_roll_pitch_init_sigma_deg;
                                 self.tuning_cfg.mount_roll_init_sigma_deg =

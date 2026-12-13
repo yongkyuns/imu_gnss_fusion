@@ -979,22 +979,22 @@ impl WebSyntheticNoise {
             }
             Self::Low => {
                 "Low noise\n\
-                 IMU: gyro ARW 0.05 deg/sqrt(hr), gyro bias drift 1 deg/hr\n\
-                 IMU: accel VRW 0.015 m/s/sqrt(hr), accel bias drift 0.0002 m/s^2\n\
+                 IMU: gyro ARW 0.05 deg/sqrt(hr), gyro correction drift 1 deg/hr\n\
+                 IMU: accel VRW 0.015 m/s/sqrt(hr), accel correction drift 0.0002 m/s^2\n\
                  GNSS: position sigma 0.8 m horizontal, 1.2 m vertical\n\
                  GNSS: velocity sigma 0.03 m/s horizontal, 0.05 m/s vertical"
             }
             Self::Mid => {
                 "Mid noise, consumer-grade reference point\n\
-                 IMU: gyro ARW 0.3 deg/sqrt(hr), gyro bias drift 10 deg/hr\n\
-                 IMU: accel VRW 0.05 m/s/sqrt(hr), accel bias drift 0.001 m/s^2\n\
+                 IMU: gyro ARW 0.3 deg/sqrt(hr), gyro correction drift 10 deg/hr\n\
+                 IMU: accel VRW 0.05 m/s/sqrt(hr), accel correction drift 0.001 m/s^2\n\
                  GNSS: position sigma 3 m horizontal, 5 m vertical\n\
                  GNSS: velocity sigma 0.10 m/s horizontal, 0.15 m/s vertical"
             }
             Self::High => {
                 "High noise\n\
-                 IMU: gyro ARW 1.0 deg/sqrt(hr), gyro bias drift 30 deg/hr\n\
-                 IMU: accel VRW 0.12 m/s/sqrt(hr), accel bias drift 0.005 m/s^2\n\
+                 IMU: gyro ARW 1.0 deg/sqrt(hr), gyro correction drift 30 deg/hr\n\
+                 IMU: accel VRW 0.12 m/s/sqrt(hr), accel correction drift 0.005 m/s^2\n\
                  GNSS: position sigma 8 m horizontal, 12 m vertical\n\
                  GNSS: velocity sigma 0.30 m/s horizontal, 0.50 m/s vertical"
             }

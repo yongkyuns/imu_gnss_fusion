@@ -12,8 +12,8 @@ use crate::visualizer::math::{ecef_to_ned, lla_to_ecef, quat_rpy_deg};
 use crate::visualizer::model::{PlotData, Trace, VisualizerMountMode};
 use crate::visualizer::pipeline::generic::{
     GenericReplayInput, GenericReplayProgress, build_generic_replay_plot_data_with_ekf_mount_seed,
-    build_generic_replay_plot_data_with_progress_and_ekf_mount_seed, q_bv_to_reference_mount_rpy,
-    reference_mount_rpy_to_q_bv,
+    build_generic_replay_plot_data_with_progress_and_ekf_mount_seed, mount_rpy_to_q_cs,
+    q_cs_to_legacy_reference_mount_rpy, q_cs_to_mount_rpy,
 };
 use crate::visualizer::pipeline::{FusionTuningConfig, GnssOutageConfig};
 
@@ -47,6 +47,7 @@ pub struct SyntheticVisualizerConfig {
     pub disable_imu_noise: bool,
     pub disable_gnss_noise: bool,
     pub seed: u64,
+    /// Live sensor-to-car FRD mount RPY; recorded FLU reference adapters are separate.
     pub mount_rpy_deg: [f64; 3],
     pub imu_hz: f64,
     pub gnss_hz: f64,
@@ -85,7 +86,7 @@ pub fn build_synthetic_replay_input(
         noise.gps = None;
     }
     let measured = generate_with_noise(&profile, path_cfg, noise, synth_cfg.seed)?;
-    let q_truth_mount = reference_mount_rpy_to_q_bv(synth_cfg.mount_rpy_deg);
+    let q_truth_mount = mount_rpy_to_q_cs(synth_cfg.mount_rpy_deg);
     let gps_noise = noise.gps.unwrap_or(GpsNoiseModel {
         pos_std_m: [0.5, 0.5, 0.5],
         vel_std_mps: [0.2, 0.2, 0.2],
@@ -100,8 +101,8 @@ pub fn build_synthetic_replay_input(
             // an interval ending at `t_s`, so shift generated-only samples by
             // one output period while preserving the generator's raw contract.
             t_s: s.t_s + imu_dt_s,
-            gyro_radps: quat_rotate(q_truth_mount, s.gyro_vehicle_radps),
-            accel_mps2: quat_rotate(q_truth_mount, s.accel_vehicle_mps2),
+            gyro_radps: quat_rotate(quat_conj(q_truth_mount), s.gyro_car_radps),
+            accel_mps2: quat_rotate(quat_conj(q_truth_mount), s.accel_car_mps2),
         })
         .collect::<Vec<_>>();
     let gnss = measured
@@ -141,10 +142,10 @@ pub fn build_synthetic_replay_input(
         .iter()
         .map(|truth| {
             let (roll_deg, pitch_deg, yaw_deg) = quat_rpy_deg(
-                truth.q_bn[0] as f32,
-                truth.q_bn[1] as f32,
-                truth.q_bn[2] as f32,
-                truth.q_bn[3] as f32,
+                truth.q_nc[0] as f32,
+                truth.q_nc[1] as f32,
+                truth.q_nc[2] as f32,
+                truth.q_nc[3] as f32,
             );
             GenericReferenceRpySample {
                 t_s: truth.t_s,
@@ -156,7 +157,7 @@ pub fn build_synthetic_replay_input(
         .collect::<Vec<_>>();
     let end_t_s = ref_truth.last().map(|s| s.t_s).unwrap_or(first_truth.t_s);
     let (mount_roll_deg, mount_pitch_deg, mount_yaw_deg) =
-        q_bv_to_reference_mount_rpy(q_truth_mount);
+        q_cs_to_legacy_reference_mount_rpy(q_truth_mount);
     let reference_mount = vec![
         GenericReferenceRpySample {
             t_s: first_truth.t_s,
@@ -231,7 +232,7 @@ fn build_synthetic_plot_data_impl(
         noise.gps = None;
     }
     let measured = generate_with_noise(&profile, path_cfg, noise, synth_cfg.seed)?;
-    let q_truth_mount = reference_mount_rpy_to_q_bv(synth_cfg.mount_rpy_deg);
+    let q_truth_mount = mount_rpy_to_q_cs(synth_cfg.mount_rpy_deg);
     let gps_noise = noise.gps.unwrap_or(GpsNoiseModel {
         pos_std_m: [0.5, 0.5, 0.5],
         vel_std_mps: [0.2, 0.2, 0.2],
@@ -246,8 +247,8 @@ fn build_synthetic_plot_data_impl(
             // an interval ending at `t_s`, so shift generated-only samples by
             // one output period while preserving the generator's raw contract.
             t_s: s.t_s + imu_dt_s,
-            gyro_radps: quat_rotate(q_truth_mount, s.gyro_vehicle_radps),
-            accel_mps2: quat_rotate(q_truth_mount, s.accel_vehicle_mps2),
+            gyro_radps: quat_rotate(quat_conj(q_truth_mount), s.gyro_car_radps),
+            accel_mps2: quat_rotate(quat_conj(q_truth_mount), s.accel_car_mps2),
         })
         .collect::<Vec<_>>();
     let gnss = measured
@@ -303,10 +304,10 @@ fn build_synthetic_plot_data_impl(
         let ecef = lla_to_ecef(truth.lat_deg, truth.lon_deg, truth.height_m);
         let ned = ecef_to_ned(ecef, ref_ecef, first_truth.lat_deg, first_truth.lon_deg);
         let (roll, pitch, yaw) = quat_rpy_deg(
-            truth.q_bn[0] as f32,
-            truth.q_bn[1] as f32,
-            truth.q_bn[2] as f32,
-            truth.q_bn[3] as f32,
+            truth.q_nc[0] as f32,
+            truth.q_nc[1] as f32,
+            truth.q_nc[2] as f32,
+            truth.q_nc[3] as f32,
         );
         truth_pos_n.push([truth.t_s, ned[0]]);
         truth_pos_e.push([truth.t_s, ned[1]]);
@@ -348,7 +349,7 @@ fn build_synthetic_plot_data_impl(
         .collect::<Vec<_>>();
     let end_t_s = ref_truth.last().map(|s| s.t_s).unwrap_or(0.0);
     let (mount_roll_deg, mount_pitch_deg, mount_yaw_deg) =
-        q_bv_to_reference_mount_rpy(q_truth_mount);
+        q_cs_to_legacy_reference_mount_rpy(q_truth_mount);
     let reference_mount = vec![
         GenericReferenceRpySample {
             t_s: 0.0,
@@ -565,7 +566,7 @@ fn add_synthetic_overlays(data: &mut PlotData, traces: SyntheticOverlayTraces) {
 }
 
 fn synthetic_mount_traces(q_truth_mount: [f64; 4], end_t_s: f64) -> [Trace; 3] {
-    let (roll_deg, pitch_deg, yaw_deg) = q_bv_to_reference_mount_rpy(q_truth_mount);
+    let (roll_deg, pitch_deg, yaw_deg) = q_cs_to_mount_rpy(q_truth_mount);
     [
         Trace {
             name: "Synthetic truth mount roll [deg]".to_string(),
@@ -605,7 +606,7 @@ fn mount_error_points(
             let t_s = sample[0];
             let pitch_deg = sample_trace_at(pitch, t_s)?;
             let yaw_deg = sample_trace_at(yaw, t_s)?;
-            let q_est = reference_mount_rpy_to_q_bv([sample[1], pitch_deg, yaw_deg]);
+            let q_est = mount_rpy_to_q_cs([sample[1], pitch_deg, yaw_deg]);
             Some([t_s, quat_angle_deg(q_est, q_truth_mount)])
         })
         .collect()
@@ -654,15 +655,14 @@ fn synthetic_reference_motion(
         .iter()
         .zip(reference.truth.iter())
         .map(|(imu, truth)| {
-            let gravity_vehicle =
-                quat_rotate(quat_conj(truth.q_bn), [0.0, 0.0, STANDARD_GRAVITY_MPS2]);
+            let gravity_car = quat_rotate(quat_conj(truth.q_nc), [0.0, 0.0, STANDARD_GRAVITY_MPS2]);
             GenericReferenceMotionSample {
                 t_s: imu.t_s + imu_dt_s,
-                gyro_vehicle_radps: imu.gyro_vehicle_radps,
-                accel_vehicle_mps2: [
-                    imu.accel_vehicle_mps2[0] + gravity_vehicle[0],
-                    imu.accel_vehicle_mps2[1] + gravity_vehicle[1],
-                    imu.accel_vehicle_mps2[2] + gravity_vehicle[2],
+                gyro_car_radps: imu.gyro_car_radps,
+                accel_car_mps2: [
+                    imu.accel_car_mps2[0] + gravity_car[0],
+                    imu.accel_car_mps2[1] + gravity_car[1],
+                    imu.accel_car_mps2[2] + gravity_car[2],
                 ],
             }
         })

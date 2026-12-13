@@ -1,4 +1,5 @@
 use crate::ekf::state_ops::{ErrorState, NominalState};
+use crate::ekf::{IDX_PSI_C, IDX_PSI_N, State};
 use crate::math::{
     euler_to_quat_f32, mat_mul3_f32, mat_vec3_f32, quat_conj_f32, quat_multiply_f32,
     quat_to_dcm_f32, transpose3_f32,
@@ -47,131 +48,161 @@ fn active_quaternion_rotation_matrix_is_c_ab() {
 }
 
 #[test]
-fn public_manual_mount_q_bv_maps_vehicle_vectors_to_body_vectors() {
-    let q_bv = euler_to_quat_f32(0.0, 0.0, core::f32::consts::FRAC_PI_2);
-    let mut ekf_system = SensorFusion::with_mount(q_bv);
-
-    assert_quat_close(ekf_system.mount_q_bv().unwrap(), q_bv, "public mount_q_bv");
+fn public_manual_mount_q_cs_maps_sensor_vectors_to_car_vectors() {
+    let q_cs = euler_to_quat_f32(0.0, 0.0, core::f32::consts::FRAC_PI_2);
+    let mut system = SensorFusion::with_mount(q_cs);
+    assert_quat_close(system.mount_q_cs().unwrap(), q_cs, "public q_cs");
     assert_vec_close(
-        mat_vec3_f32(
-            quat_to_dcm_f32(ekf_system.mount_q_bv().unwrap()),
-            [1.0, 0.0, 0.0],
-        ),
+        mat_vec3_f32(quat_to_dcm_f32(q_cs), [1.0, 0.0, 0.0]),
         [0.0, 1.0, 0.0],
-        "public q_bv maps x_v into x_b",
+        "q_cs maps sensor X into car Y",
     );
-
-    let update = ekf_system.process_gnss(gnss_sample(1.0));
-    assert_quat_close(update.mount_q_bv.unwrap(), q_bv, "update q_bv");
-    let ekf = ekf_system.ekf().unwrap();
+    let update = system.process_gnss(gnss_sample(1.0));
+    assert_quat_close(update.mount_q_cs.unwrap(), q_cs, "update q_cs");
+    let state = system.ekf().unwrap();
+    assert_quat_close(state.nominal.mount_quaternion(), q_cs, "stored q_cs");
     assert_quat_close(
-        [
-            ekf.nominal.q_bv0,
-            ekf.nominal.q_bv1,
-            ekf.nominal.q_bv2,
-            ekf.nominal.q_bv3,
-        ],
-        q_bv,
-        "EKF q_bv stores q_bv",
+        state.nominal.sensor_attitude_quaternion(),
+        quat_multiply_f32(state.nominal.car_attitude_quaternion(), q_cs),
+        "q_ns = q_nc q_cs",
     );
 }
 
 #[test]
 fn inverse_mount_is_the_quaternion_conjugate() {
-    let q_bv = quat_multiply_f32(
-        euler_to_quat_f32(0.0, 0.0, 0.6),
-        euler_to_quat_f32(-0.35, 0.0, 0.0),
-    );
-    let q_vb = quat_conj_f32(q_bv);
-    let c_bv = quat_to_dcm_f32(q_bv);
-    let c_vb = quat_to_dcm_f32(q_vb);
-
+    let q_cs = euler_to_quat_f32(-0.35, 0.2, 0.6);
+    let q_sc = quat_conj_f32(q_cs);
+    let c_cs = quat_to_dcm_f32(q_cs);
+    let c_sc = quat_to_dcm_f32(q_sc);
     assert_quat_close(
-        quat_multiply_f32(q_bv, q_vb),
+        quat_multiply_f32(q_cs, q_sc),
         [1.0, 0.0, 0.0, 0.0],
-        "q_bv q_vb",
+        "q_cs q_sc",
     );
-    assert_mat_close(c_vb, transpose3_f32(c_bv), "C_vb");
-
-    let x_v = [0.7, -0.2, 0.4];
-    let x_b = mat_vec3_f32(c_bv, x_v);
-    assert_vec_close(mat_vec3_f32(c_vb, x_b), x_v, "C_vb C_bv x_v");
+    assert_mat_close(c_sc, transpose3_f32(c_cs), "C_sc");
+    let x_s = [0.7, -0.2, 0.4];
+    assert_vec_close(
+        mat_vec3_f32(c_sc, mat_vec3_f32(c_cs, x_s)),
+        x_s,
+        "C_sc C_cs x_s",
+    );
 }
 
 #[test]
-fn oan_left_errors_match_runtime_attitude_and_inverse_mount_corrections() {
+fn runtime_uses_oan_left_navigation_and_car_errors_directly() {
     let q_en = local_ned_to_ecef_quaternion();
+    let q_ns = euler_to_quat_f32(-0.18, 0.23, 1.07);
+    let q_cs = euler_to_quat_f32(0.61, -0.47, 1.32);
     let nominal = NominalState {
-        q_nv: euler_to_quat_f32(-0.18, 0.23, 1.07),
-        q_bv: euler_to_quat_f32(0.61, -0.47, 1.32),
-        ..NominalState::identity()
+        q_ns0: q_ns[0],
+        q_ns1: q_ns[1],
+        q_ns2: q_ns[2],
+        q_ns3: q_ns[3],
+        q_cs0: q_cs[0],
+        q_cs1: q_cs[1],
+        q_cs2: q_cs[2],
+        q_cs3: q_cs[3],
+        ..NominalState::default()
     };
-    let q_cs = quat_conj_f32(nominal.q_bv);
-    let q_ev = quat_multiply_f32(q_en, nominal.q_nv);
-    let q_es = quat_multiply_f32(q_ev, q_cs);
-    let c_vb = quat_to_dcm_f32(q_cs);
-    let c_ev = quat_to_dcm_f32(q_ev);
-
-    // OAN 0d33f229a0abbefeee084cc4306bdc3a47d5862f,
-    // demo/insGnssLoose/InsGnssFilterLoose.m: correctState left-multiplies
-    // Euler-angle corrections into q_cs and q_es. The frame/error map in
-    // docs/algorithms/frames.md is first order, so use milliradian errors.
-    let dtheta_v = [0.0012, -0.0017, 0.0008];
-    let dpsi_bv = [-0.0014, 0.0006, 0.0011];
-    for (dtheta_v, dpsi_bv) in [
-        (dtheta_v, [0.0; 3]),
-        ([0.0; 3], dpsi_bv),
-        (dtheta_v, dpsi_bv),
-    ] {
+    let psi_n = [0.0012, -0.0017, 0.0008];
+    let psi_c = [-0.0014, 0.0006, 0.0011];
+    for (psi_n, psi_c) in [(psi_n, [0.0; 3]), ([0.0; 3], psi_c), (psi_n, psi_c)] {
         let mut corrected = nominal;
         corrected.inject_error(ErrorState {
-            dtheta_v,
-            dpsi_bv,
-            ..ErrorState::zeros()
+            psi_n,
+            psi_c,
+            ..ErrorState::default()
         });
-
-        // The aligner's vehicle-local mount error is rho_v = C_vb dpsi_bv;
-        // inversion changes its sign in OAN's car-local left error.
-        let rho_v = mat_vec3_f32(c_vb, dpsi_bv);
-        let psi_cc = rho_v.map(|component| -component);
-        let psi_ee = mat_vec3_f32(c_ev, core::array::from_fn(|i| dtheta_v[i] - rho_v[i]));
-        let q_cs_oan = quat_multiply_f32(euler_to_quat_f32(psi_cc[0], psi_cc[1], psi_cc[2]), q_cs);
-        let q_es_oan = quat_multiply_f32(euler_to_quat_f32(psi_ee[0], psi_ee[1], psi_ee[2]), q_es);
-
-        assert_quat_close(
-            quat_conj_f32(corrected.q_bv),
-            q_cs_oan,
-            "OAN inverse mount left correction",
+        // OAN 0d33f229a0abbefeee084cc4306bdc3a47d5862f correctState uses
+        // left corrections in e/c. Only navigation resolution changes n→e.
+        let psi_e = mat_vec3_f32(quat_to_dcm_f32(q_en), psi_n);
+        let q_es_oan = quat_multiply_f32(
+            euler_to_quat_f32(psi_e[0], psi_e[1], psi_e[2]),
+            quat_multiply_f32(q_en, q_ns),
         );
+        let q_cs_oan = quat_multiply_f32(euler_to_quat_f32(psi_c[0], psi_c[1], psi_c[2]), q_cs);
         assert_quat_close(
-            quat_multiply_f32(
-                quat_multiply_f32(q_en, corrected.q_nv),
-                quat_conj_f32(corrected.q_bv),
-            ),
+            quat_multiply_f32(q_en, corrected.sensor_attitude_quaternion()),
             q_es_oan,
             "OAN sensor attitude left correction",
+        );
+        assert_quat_close(
+            corrected.mount_quaternion(),
+            q_cs_oan,
+            "OAN car mount left correction",
         );
     }
 }
 
 #[test]
-fn oan_ecef_nhc_and_local_vehicle_velocity_are_equivalent() {
+fn oan_ecef_and_local_ned_car_velocity_are_equivalent() {
     let q_en = local_ned_to_ecef_quaternion();
-    let q_nv = euler_to_quat_f32(-0.18, 0.23, 1.07);
-    let q_bv = euler_to_quat_f32(0.61, -0.47, 1.32);
-    let q_cs = quat_conj_f32(q_bv);
-    let q_es = quat_multiply_f32(quat_multiply_f32(q_en, q_nv), q_cs);
+    let q_ns = euler_to_quat_f32(-0.18, 0.23, 1.07);
+    let q_cs = euler_to_quat_f32(0.61, -0.47, 1.32);
+    let q_es = quat_multiply_f32(q_en, q_ns);
     let v_n = [8.0, -1.5, 0.35];
     let v_e = mat_vec3_f32(quat_to_dcm_f32(q_en), v_n);
-
-    // The pinned OAN InsGnssFilterLoose.prepNhcUpdate predicts
-    // v_c = C_cs C_es^T v_e and constrains its lateral/vertical components.
-    let v_c = mat_vec3_f32(
-        mat_mul3_f32(quat_to_dcm_f32(q_cs), transpose3_f32(quat_to_dcm_f32(q_es))),
+    let c_cs = quat_to_dcm_f32(q_cs);
+    let v_c_ecef = mat_vec3_f32(
+        mat_mul3_f32(c_cs, transpose3_f32(quat_to_dcm_f32(q_es))),
         v_e,
     );
-    let v_v = mat_vec3_f32(transpose3_f32(quat_to_dcm_f32(q_nv)), v_n);
-    assert_vec_close(v_c, v_v, "OAN C_cs C_se v_e = C_vn v_n");
+    let v_c_ned = mat_vec3_f32(
+        mat_mul3_f32(c_cs, transpose3_f32(quat_to_dcm_f32(q_ns))),
+        v_n,
+    );
+    assert_vec_close(v_c_ned, v_c_ecef, "C_cs C_sn v_n = C_cs C_se v_e");
+}
+
+#[test]
+fn derived_car_covariance_retains_sensor_mount_correlations() {
+    let q_nc = euler_to_quat_f32(-0.24, 0.33, 1.17);
+    let q_cs = euler_to_quat_f32(0.7, -0.8, 0.5);
+    let q_ns = quat_multiply_f32(q_nc, q_cs);
+    let c_nc = quat_to_dcm_f32(q_nc);
+    let c_cn = transpose3_f32(c_nc);
+    let car_cov = [
+        [0.03, 0.002, -0.001],
+        [0.002, 0.04, 0.003],
+        [-0.001, 0.003, 0.08],
+    ];
+    let mount_cov = [[0.09, 0.01, 0.0], [0.01, 0.06, -0.02], [0.0, -0.02, 0.12]];
+    let combined =
+        core::array::from_fn(|i| core::array::from_fn(|j| car_cov[i][j] + mount_cov[i][j]));
+    let sensor_cov = mat_mul3_f32(mat_mul3_f32(c_nc, combined), c_cn);
+    let sensor_mount_cov = mat_mul3_f32(c_nc, mount_cov);
+    let mut state = State {
+        nominal: NominalState {
+            q_ns0: q_ns[0],
+            q_ns1: q_ns[1],
+            q_ns2: q_ns[2],
+            q_ns3: q_ns[3],
+            q_cs0: q_cs[0],
+            q_cs1: q_cs[1],
+            q_cs2: q_cs[2],
+            q_cs3: q_cs[3],
+            ..NominalState::default()
+        },
+        ..State::default()
+    };
+    for i in 0..3 {
+        for j in 0..3 {
+            state.p[IDX_PSI_N + i][IDX_PSI_N + j] = sensor_cov[i][j];
+            state.p[IDX_PSI_C + i][IDX_PSI_C + j] = mount_cov[i][j];
+            state.p[IDX_PSI_N + i][IDX_PSI_C + j] = sensor_mount_cov[i][j];
+            state.p[IDX_PSI_C + j][IDX_PSI_N + i] = sensor_mount_cov[i][j];
+        }
+    }
+    assert_quat_close(
+        state.nominal.car_attitude_quaternion(),
+        q_nc,
+        "derived q_nc",
+    );
+    assert_mat_close(
+        state.car_attitude_covariance(),
+        car_cov,
+        "derived car covariance",
+    );
 }
 
 fn local_ned_to_ecef_quaternion() -> [f32; 4] {

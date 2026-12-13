@@ -1,19 +1,19 @@
-//! IMU-to-vehicle mount alignment from gravity and GNSS-derived motion windows.
+//! Sensor-to-car mount alignment from gravity and GNSS-derived motion windows.
 //!
 //! The formulation is documented in `docs/algorithms/align.md`. In short, the filter
-//! state is the vehicle-to-body mount quaternion `q_bv` plus a 3 by 3
-//! covariance over vehicle-local tilt/yaw rotation errors, including cross terms.
+//! state is the sensor-to-car mount quaternion `q_cs` plus a 3 by 3
+//! covariance over car-frame tilt/yaw rotation errors, including cross terms.
 //!
 //! ```text
-//! R(q_bv) = C_bv
-//! x_b = C_bv x_v
-//! x_v = C_bv^T x_b
+//! R(q_cs) = C_cs
+//! x_c = C_cs x_s
+//! x_s = C_cs^T x_c
 //! ```
 //!
 //! Gravity initializes tilt once. Thereafter only the planar turn-gyro
 //! nonholonomic constraint refines tilt; GNSS-derived horizontal acceleration
-//! supplies a scalar mount-yaw correction. Both updates use vehicle-local,
-//! right-multiplied mount errors. The nominal mount is
+//! supplies a scalar mount-yaw correction. Both updates use car-frame,
+//! left-multiplied mount errors. The nominal mount is
 //! modeled as constant between observation windows; prediction only adds mount
 //! random-walk variance to the covariance diagonal.
 
@@ -44,7 +44,7 @@ const R_TURN_GYRO_STD_RADPS: f32 = 2.0_f32.to_radians();
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 #[derive(Debug, Clone, Copy)]
 pub struct AlignConfig {
-    /// Mount random-walk standard-deviation density per vehicle rotation axis,
+    /// Mount random-walk standard-deviation density per car rotation axis,
     /// in radians per square root second. Prediction adds `q_mount_std_rad[i]^2 * dt`.
     pub q_mount_std_rad: [f32; ALIGN_N_STATES],
     /// Enables lower-bandwidth refinement after the coarse-alignment covariance gates pass.
@@ -94,10 +94,10 @@ impl Default for AlignConfig {
 pub struct AlignWindowSummary {
     /// Window duration, in seconds.
     pub dt: f32,
-    /// Mean angular rate in the IMU body frame, in radians per second.
-    pub mean_gyro_b: [f32; 3],
-    /// Mean specific force in the IMU body frame, in meters per second squared.
-    pub mean_accel_b: [f32; 3],
+    /// Mean angular rate in the IMU sensor frame, in radians per second.
+    pub mean_gyro_s: [f32; 3],
+    /// Mean specific force in the IMU sensor frame, in meters per second squared.
+    pub mean_specific_force_s: [f32; 3],
     /// Previous GNSS velocity in NED coordinates, in meters per second.
     pub gnss_vel_prev_n: [f32; 3],
     /// Current GNSS velocity in NED coordinates, in meters per second.
@@ -116,9 +116,9 @@ impl AlignWindowSummary {
             && self.dt > 0.0
             && self.imu_sample_count > 0
             && self
-                .mean_gyro_b
+                .mean_gyro_s
                 .iter()
-                .chain(&self.mean_accel_b)
+                .chain(&self.mean_specific_force_s)
                 .chain(&self.gnss_vel_prev_n)
                 .chain(&self.gnss_vel_curr_n)
                 .all(|v| v.is_finite())
@@ -147,10 +147,10 @@ pub struct AlignUpdateTrace {
     pub horiz_gnss_norm_mps2: Option<f32>,
     /// IMU-derived horizontal acceleration norm, in meters per second squared.
     pub horiz_imu_norm_mps2: Option<f32>,
-    /// Observed vehicle-frame longitudinal acceleration from the alignment model.
-    pub horiz_obs_accel_vx: Option<f32>,
-    /// Observed vehicle-frame lateral acceleration from the alignment model.
-    pub horiz_obs_accel_vy: Option<f32>,
+    /// Observed car-frame longitudinal acceleration from the alignment model.
+    pub horiz_obs_accel_cx: Option<f32>,
+    /// Observed car-frame lateral acceleration from the alignment model.
+    pub horiz_obs_accel_cy: Option<f32>,
     /// Whether speed and horizontal acceleration make yaw observable.
     pub horiz_accel_valid: bool,
     /// Whether GNSS and gyro indicate an observable planar turn.
@@ -167,8 +167,8 @@ pub struct AlignUpdateTrace {
 
 #[derive(Clone, Copy)]
 struct HorizontalHeadingVarianceInput {
-    q_bv: [f32; 4],
-    accel_b: [f32; 3],
+    q_cs: [f32; 4],
+    specific_force_s: [f32; 3],
     imu_sample_count: u32,
     imu_accel_std_mps2: f32,
     gnss_xy: [f32; 2],
@@ -179,11 +179,11 @@ struct HorizontalHeadingVarianceInput {
 /// Standalone mount-alignment filter state.
 #[derive(Debug, Clone)]
 pub struct Align {
-    /// Vehicle-to-body mount quaternion `[w, x, y, z]`, with
-    /// `R(q_bv) = C_bv`.
-    q_bv: [f32; 4],
-    /// Vehicle-local covariance for the split right tilt/yaw error:
-    /// `q_true = q_bv * delta_q([error_v.x, error_v.y, 0]) * q_z(error_v.z)`.
+    /// Sensor-to-car mount quaternion `[w, x, y, z]`, with
+    /// `R(q_cs) = C_cs`.
+    q_cs: [f32; 4],
+    /// Car-frame covariance for the split left yaw/tilt error:
+    /// `q_true = q_z(error_c.z) * delta_q([error_c.x, error_c.y, 0]) * q_cs`.
     /// Constrained gains keep the tilt and yaw observation roles separate while
     /// retaining their error correlations.
     P: [[f32; ALIGN_N_STATES]; ALIGN_N_STATES],
@@ -202,7 +202,7 @@ impl Align {
     /// Creates an alignment filter with identity mount and the provided configuration.
     pub fn new(cfg: AlignConfig) -> Self {
         Self {
-            q_bv: [1.0, 0.0, 0.0, 0.0],
+            q_cs: [1.0, 0.0, 0.0, 0.0],
             P: diag3([
                 sq_f32(20.0_f32.to_radians()),
                 sq_f32(20.0_f32.to_radians()),
@@ -213,8 +213,8 @@ impl Align {
         }
     }
 
-    /// Initializes tilt from mean body-frame specific force, assuming gravity
-    /// dominates the mean. Vehicle down is opposite to this vector.
+    /// Initializes tilt from mean sensor-frame specific force, assuming gravity
+    /// dominates the mean. Car down is opposite to this vector.
     ///
     /// This is a coarse seed with a ten-degree tilt prior, not a stationarity
     /// decision. Turn-gyro NHC subsequently refines tilt; horizontal acceleration
@@ -222,11 +222,11 @@ impl Align {
     /// state if the mean is non-finite or has no usable direction.
     pub fn initialize_from_gravity(
         &mut self,
-        mean_specific_force_b: [f32; 3],
+        mean_specific_force_s: [f32; 3],
     ) -> Result<(), &'static str> {
-        let c_bv = gravity_tilt_rotmat(mean_specific_force_b)
+        let c_cs = gravity_tilt_rotmat(mean_specific_force_s)
             .ok_or("gravity tilt initialization requires a finite, nonzero mean specific force")?;
-        self.q_bv = rotmat_to_quat(c_bv);
+        self.q_cs = rotmat_to_quat(c_cs);
         self.P = diag3([
             sq_f32(GRAVITY_INIT_SIGMA_DEG[0].to_radians()),
             sq_f32(GRAVITY_INIT_SIGMA_DEG[1].to_radians()),
@@ -259,7 +259,7 @@ impl Align {
         window: &AlignWindowSummary,
     ) -> (f32, AlignUpdateTrace) {
         let mut trace = AlignUpdateTrace {
-            q_start: self.q_bv,
+            q_start: self.q_cs,
             refinement_active: self.refinement_active(),
             refinement_process_noise_scale: self.refinement_process_noise_scale(),
             refinement_observation_std_scale: self.refinement_observation_std_scale(),
@@ -294,21 +294,21 @@ impl Align {
                 lat_hat[0] * a_n[0] + lat_hat[1] * a_n[1],
             ];
             // Vehicle XY already excludes the estimated gravity axis; a separate
-            // body-frame gravity-removal projection would give the same result.
-            let imu_xy = horizontal_accel_xy_for_q(self.q_bv, window.mean_accel_b);
+            // sensor-frame gravity-removal projection would give the same result.
+            let imu_xy = horizontal_accel_xy_for_q(self.q_cs, window.mean_specific_force_s);
             let gnss_norm = norm2(gnss_xy);
             let imu_norm = norm2(imu_xy);
             trace.horiz_gnss_norm_mps2 = Some(gnss_norm);
             trace.horiz_imu_norm_mps2 = Some(imu_norm);
-            trace.horiz_obs_accel_vx = Some(imu_xy[0]);
-            trace.horiz_obs_accel_vy = Some(imu_xy[1]);
+            trace.horiz_obs_accel_cx = Some(imu_xy[0]);
+            trace.horiz_obs_accel_cy = Some(imu_xy[1]);
             trace.horiz_accel_valid = gnss_norm > self.cfg.min_horiz_accel_mps2
                 && imu_norm > self.cfg.min_horiz_accel_mps2;
 
             if trace.horiz_accel_valid {
                 let effective_var = horizontal_heading_variance(HorizontalHeadingVarianceInput {
-                    q_bv: self.q_bv,
-                    accel_b: window.mean_accel_b,
+                    q_cs: self.q_cs,
+                    specific_force_s: window.mean_specific_force_s,
                     imu_sample_count: window.imu_sample_count,
                     imu_accel_std_mps2: self.cfg.r_accel_std_mps2,
                     gnss_xy,
@@ -322,47 +322,47 @@ impl Align {
                     model_var_rad2: sq_f32(self.cfg.r_horiz_yaw_std_rad * observation_scale),
                 });
                 let angle_err =
-                    horizontal_accel_angle_error(self.q_bv, window.mean_accel_b, gnss_xy);
-                score += apply_vehicle_yaw_angle(
-                    &mut self.q_bv,
+                    horizontal_accel_angle_error(self.q_cs, window.mean_specific_force_s, gnss_xy);
+                score += apply_car_yaw_angle(
+                    &mut self.q_cs,
                     &mut self.P,
-                    window.mean_accel_b,
+                    window.mean_specific_force_s,
                     angle_err,
                     effective_var,
                 );
                 self.yaw_observed = true;
                 trace.horiz_angle_err_rad = Some(angle_err);
                 trace.horiz_effective_std_rad = Some(sqrt_f32(effective_var));
-                trace.after_horiz_accel = Some(self.q_bv);
+                trace.after_horiz_accel = Some(self.q_cs);
             }
         }
 
         trace.turn_gyro_valid = moving
             && course_rate.abs() > self.cfg.min_turn_rate_radps
-            && vec3_norm(window.mean_gyro_b) > self.cfg.min_turn_rate_radps;
+            && vec3_norm(window.mean_gyro_s) > self.cfg.min_turn_rate_radps;
         if trace.turn_gyro_valid {
             score += apply_turn_gyro(
-                &mut self.q_bv,
+                &mut self.q_cs,
                 &mut self.P,
-                window.mean_gyro_b,
+                window.mean_gyro_s,
                 sq_f32(self.cfg.r_turn_gyro_std_radps * observation_scale),
             );
-            trace.after_turn_gyro = Some(self.q_bv);
+            trace.after_turn_gyro = Some(self.q_cs);
         }
 
         trace.coarse_alignment_ready = self.coarse_alignment_ready();
         (score, trace)
     }
 
-    /// Returns the vehicle-to-body mount quaternion `[w, x, y, z]`.
-    /// `R(q_bv) = C_bv`, so `x_b = C_bv x_v`.
+    /// Returns the sensor-to-car mount quaternion `[w, x, y, z]`.
+    /// `R(q_cs) = C_cs`, so `x_c = C_cs x_s`.
     pub fn mount_quaternion(&self) -> [f32; 4] {
-        self.q_bv
+        self.q_cs
     }
 
-    /// Returns vehicle-local covariance for the split right tilt/yaw error.
-    /// At zero error, `q_true ~= q_bv * delta_q(error_v)`.
-    pub fn covariance_vehicle(&self) -> [[f32; ALIGN_N_STATES]; ALIGN_N_STATES] {
+    /// Returns car-frame covariance for the split left tilt/yaw error.
+    /// At zero error, `q_true ~= delta_q(psi_c) * q_cs`.
+    pub fn covariance_car(&self) -> [[f32; ALIGN_N_STATES]; ALIGN_N_STATES] {
         self.P
     }
 
@@ -373,20 +373,13 @@ impl Align {
 
     /// Returns mount Euler angles `[roll, pitch, yaw]` in radians.
     pub fn mount_angles_rad(&self) -> [f32; 3] {
-        rot_to_euler_zyx(quat_to_rotmat(self.q_bv))
+        rot_to_euler_zyx(quat_to_rotmat(self.q_cs))
     }
 
     /// Returns mount Euler angles `[roll, pitch, yaw]` in degrees.
     pub fn mount_angles_deg(&self) -> [f32; 3] {
         let r = self.mount_angles_rad();
         [r[0].to_degrees(), r[1].to_degrees(), r[2].to_degrees()]
-    }
-
-    /// Returns mount covariance in the body-local, left-error coordinates used
-    /// by the runtime EKF: `P_b = C_bv P_v C_bv^T`.
-    pub fn covariance_body(&self) -> [[f32; ALIGN_N_STATES]; ALIGN_N_STATES] {
-        let c_bv = quat_to_rotmat(self.q_bv);
-        mat3_mul(mat3_mul(c_bv, self.P), transpose3(c_bv))
     }
 
     /// Reports whether yaw has been observed and the current covariance meets
@@ -399,7 +392,7 @@ impl Align {
             })
     }
 
-    /// Returns one-sigma vehicle-axis rotation uncertainty in degrees.
+    /// Returns one-sigma car-axis rotation uncertainty in degrees.
     /// These tangent-axis sigmas are not general mount Euler-angle sigmas.
     pub fn sigma_deg(&self) -> [f32; 3] {
         [
@@ -475,22 +468,18 @@ fn axis_progress(sigma_deg: f32, initial_sigma_deg: f32, ready_sigma_deg: f32) -
     }
 }
 
-fn gravity_tilt_rotmat(accel_b: [f32; 3]) -> Option<[[f32; 3]; 3]> {
-    let z_v_in_b = vec3_normalize(vec3_scale(accel_b, -1.0))?;
+fn gravity_tilt_rotmat(specific_force_s: [f32; 3]) -> Option<[[f32; 3]; 3]> {
+    let z_c_in_s = vec3_normalize(vec3_scale(specific_force_s, -1.0))?;
     let mut x_ref = [1.0, 0.0, 0.0];
-    let mut x_v_in_b = vec3_sub(x_ref, vec3_scale(z_v_in_b, vec3_dot(z_v_in_b, x_ref)));
-    if vec3_norm(x_v_in_b) < 1.0e-6 {
+    let mut x_c_in_s = vec3_sub(x_ref, vec3_scale(z_c_in_s, vec3_dot(z_c_in_s, x_ref)));
+    if vec3_norm(x_c_in_s) < 1.0e-6 {
         x_ref = [0.0, 1.0, 0.0];
-        x_v_in_b = vec3_sub(x_ref, vec3_scale(z_v_in_b, vec3_dot(z_v_in_b, x_ref)));
+        x_c_in_s = vec3_sub(x_ref, vec3_scale(z_c_in_s, vec3_dot(z_c_in_s, x_ref)));
     }
-    let mut x_v_in_b = vec3_normalize(x_v_in_b)?;
-    let y_v_in_b = vec3_normalize(vec3_cross(z_v_in_b, x_v_in_b))?;
-    x_v_in_b = vec3_normalize(vec3_cross(y_v_in_b, z_v_in_b))?;
-    Some([
-        [x_v_in_b[0], y_v_in_b[0], z_v_in_b[0]],
-        [x_v_in_b[1], y_v_in_b[1], z_v_in_b[1]],
-        [x_v_in_b[2], y_v_in_b[2], z_v_in_b[2]],
-    ])
+    let mut x_c_in_s = vec3_normalize(x_c_in_s)?;
+    let y_c_in_s = vec3_normalize(vec3_cross(z_c_in_s, x_c_in_s))?;
+    x_c_in_s = vec3_normalize(vec3_cross(y_c_in_s, z_c_in_s))?;
+    Some([x_c_in_s, y_c_in_s, z_c_in_s])
 }
 
 fn quat_to_rotmat(q: [f32; 4]) -> [[f32; 3]; 3] {
@@ -601,26 +590,6 @@ fn diag3(v: [f32; 3]) -> [[f32; 3]; 3] {
     [[v[0], 0.0, 0.0], [0.0, v[1], 0.0], [0.0, 0.0, v[2]]]
 }
 
-fn mat3_mul(a: [[f32; 3]; 3], b: [[f32; 3]; 3]) -> [[f32; 3]; 3] {
-    [
-        [
-            a[0][0] * b[0][0] + a[0][1] * b[1][0] + a[0][2] * b[2][0],
-            a[0][0] * b[0][1] + a[0][1] * b[1][1] + a[0][2] * b[2][1],
-            a[0][0] * b[0][2] + a[0][1] * b[1][2] + a[0][2] * b[2][2],
-        ],
-        [
-            a[1][0] * b[0][0] + a[1][1] * b[1][0] + a[1][2] * b[2][0],
-            a[1][0] * b[0][1] + a[1][1] * b[1][1] + a[1][2] * b[2][1],
-            a[1][0] * b[0][2] + a[1][1] * b[1][2] + a[1][2] * b[2][2],
-        ],
-        [
-            a[2][0] * b[0][0] + a[2][1] * b[1][0] + a[2][2] * b[2][0],
-            a[2][0] * b[0][1] + a[2][1] * b[1][1] + a[2][2] * b[2][1],
-            a[2][0] * b[0][2] + a[2][1] * b[1][2] + a[2][2] * b[2][2],
-        ],
-    ]
-}
-
 fn mat3_vec(a: [[f32; 3]; 3], x: [f32; 3]) -> [f32; 3] {
     [
         a[0][0] * x[0] + a[0][1] * x[1] + a[0][2] * x[2],
@@ -629,21 +598,17 @@ fn mat3_vec(a: [[f32; 3]; 3], x: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-fn transpose3(a: [[f32; 3]; 3]) -> [[f32; 3]; 3] {
-    [
-        [a[0][0], a[1][0], a[2][0]],
-        [a[0][1], a[1][1], a[2][1]],
-        [a[0][2], a[1][2], a[2][2]],
-    ]
+fn horizontal_accel_xy_for_q(q_cs: [f32; 4], specific_force_s: [f32; 3]) -> [f32; 2] {
+    let f_c = mat3_vec(quat_to_rotmat(q_cs), specific_force_s);
+    [f_c[0], f_c[1]]
 }
 
-fn horizontal_accel_xy_for_q(q_bv: [f32; 4], accel_b: [f32; 3]) -> [f32; 2] {
-    let accel_v = mat3_vec(transpose3(quat_to_rotmat(q_bv)), accel_b);
-    [accel_v[0], accel_v[1]]
-}
-
-fn horizontal_accel_angle_error(q_bv: [f32; 4], accel_b: [f32; 3], gnss_xy: [f32; 2]) -> f32 {
-    let imu_xy = horizontal_accel_xy_for_q(q_bv, accel_b);
+fn horizontal_accel_angle_error(
+    q_cs: [f32; 4],
+    specific_force_s: [f32; 3],
+    gnss_xy: [f32; 2],
+) -> f32 {
+    let imu_xy = horizontal_accel_xy_for_q(q_cs, specific_force_s);
     let cross = imu_xy[0] * gnss_xy[1] - imu_xy[1] * gnss_xy[0];
     let dot = imu_xy[0] * gnss_xy[0] + imu_xy[1] * gnss_xy[1];
     atan2_f32(cross, dot)
@@ -679,7 +644,7 @@ fn projected_gnss_accel_covariance(
 }
 
 fn horizontal_heading_variance(input: HorizontalHeadingVarianceInput) -> f32 {
-    let imu_xy = horizontal_accel_xy_for_q(input.q_bv, input.accel_b);
+    let imu_xy = horizontal_accel_xy_for_q(input.q_cs, input.specific_force_s);
     let mut imu_cov_xy = [[0.0; 2]; 2];
     let imu_count = (input.imu_sample_count.max(1)) as f32;
     let imu_mean_var = sq_f32(input.imu_accel_std_mps2) / imu_count;
@@ -691,15 +656,15 @@ fn horizontal_heading_variance(input: HorizontalHeadingVarianceInput) -> f32 {
         + angle_variance_from_vector(input.gnss_xy, input.gnss_cov_xy)
 }
 
-fn horizontal_heading_jacobian(q_bv: [f32; 4], accel_b: [f32; 3]) -> [f32; 3] {
-    // For r = angle(gnss_xy) - angle(f_v,xy), H differentiates the predicted
-    // angle: C(q * delta_q)^T f_b ~= f_v + [f_v]x delta_theta_v.
-    let f_v = mat3_vec(transpose3(quat_to_rotmat(q_bv)), accel_b);
-    let inv_horizontal_norm2 = 1.0 / (f_v[0] * f_v[0] + f_v[1] * f_v[1]);
+fn horizontal_heading_jacobian(q_cs: [f32; 4], specific_force_s: [f32; 3]) -> [f32; 3] {
+    // For r = angle(gnss_xy) - angle(f_c,xy), H differentiates the predicted
+    // angle: C(delta_q * q_cs) f_s ~= f_c - [f_c]x psi_c.
+    let f_c = mat3_vec(quat_to_rotmat(q_cs), specific_force_s);
+    let inv_horizontal_norm2 = 1.0 / (f_c[0] * f_c[0] + f_c[1] * f_c[1]);
     [
-        f_v[2] * f_v[0] * inv_horizontal_norm2,
-        f_v[2] * f_v[1] * inv_horizontal_norm2,
-        -1.0,
+        -f_c[2] * f_c[0] * inv_horizontal_norm2,
+        -f_c[2] * f_c[1] * inv_horizontal_norm2,
+        1.0,
     ]
 }
 
@@ -731,26 +696,26 @@ fn transpose2(a: [[f32; 2]; 2]) -> [[f32; 2]; 2] {
     [[a[0][0], a[1][0]], [a[0][1], a[1][1]]]
 }
 
-fn inject_small_angle(q_bv: &mut [f32; 4], dtheta: [f32; 3]) {
-    *q_bv = quat_mul(*q_bv, quat_from_small_angle(dtheta));
-    quat_normalize(q_bv);
+fn inject_small_angle(q_cs: &mut [f32; 4], dtheta: [f32; 3]) {
+    *q_cs = quat_mul(quat_from_small_angle(dtheta), *q_cs);
+    quat_normalize(q_cs);
 }
 
-fn inject_vehicle_yaw(q_bv: &mut [f32; 4], dpsi: f32) {
-    *q_bv = quat_mul(*q_bv, quat_from_yaw(dpsi));
-    quat_normalize(q_bv);
+fn inject_car_yaw(q_cs: &mut [f32; 4], dpsi: f32) {
+    *q_cs = quat_mul(quat_from_yaw(dpsi), *q_cs);
+    quat_normalize(q_cs);
 }
 
-/// Planar turn NHC: vehicle roll/pitch rates are zero. The yaw gain is zero;
+/// Planar turn NHC: car roll/pitch rates are zero. The yaw gain is zero;
 /// the tilt correction transports existing tilt/yaw error correlations.
 fn apply_turn_gyro(
-    q_bv: &mut [f32; 4],
+    q_cs: &mut [f32; 4],
     p: &mut [[f32; 3]; 3],
-    gyro_b: [f32; 3],
+    omega_s: [f32; 3],
     r_var: f32,
 ) -> f32 {
-    let gyro_v = mat3_vec(transpose3(quat_to_rotmat(*q_bv)), gyro_b);
-    let h = [[0.0, -gyro_v[2]], [gyro_v[2], 0.0]];
+    let omega_c = mat3_vec(quat_to_rotmat(*q_cs), omega_s);
+    let h = [[0.0, omega_c[2]], [-omega_c[2], 0.0]];
     let tilt_p = [[p[0][0], p[0][1]], [p[1][0], p[1][1]]];
     let ph = mat2_mul(tilt_p, transpose2(h));
     let mut s = mat2_mul(h, ph);
@@ -765,9 +730,9 @@ fn apply_turn_gyro(
         [-s[1][0] / det, s[0][0] / det],
     ];
     let k = mat2_mul(ph, s_inv);
-    let residual = [-gyro_v[0], -gyro_v[1]];
+    let residual = [-omega_c[0], -omega_c[1]];
     inject_small_angle(
-        q_bv,
+        q_cs,
         [
             k[0][0] * residual[0] + k[0][1] * residual[1],
             k[1][0] * residual[0] + k[1][1] * residual[1],
@@ -793,14 +758,14 @@ fn apply_turn_gyro(
         + residual[1] * (s_inv[1][0] * residual[0] + s_inv[1][1] * residual[1])
 }
 
-fn apply_vehicle_yaw_angle(
-    q_bv: &mut [f32; 4],
+fn apply_car_yaw_angle(
+    q_cs: &mut [f32; 4],
     p: &mut [[f32; 3]; 3],
-    accel_b: [f32; 3],
+    specific_force_s: [f32; 3],
     angle_err_rad: f32,
     r_var: f32,
 ) -> f32 {
-    let h = horizontal_heading_jacobian(*q_bv, accel_b);
+    let h = horizontal_heading_jacobian(*q_cs, specific_force_s);
     let ph = mat3_vec(*p, h);
     let r_var = r_var.max(1.0e-9);
     let s = vec3_dot(h, ph) + r_var;
@@ -814,24 +779,24 @@ fn apply_vehicle_yaw_angle(
     let yaw_var = vec3_dot(a, mat3_vec(*p, a)) + k * k * r_var;
     let cross = [vec3_dot(p[0], a), vec3_dot(p[1], a)];
     let dpsi = k * angle_err_rad;
-    inject_vehicle_yaw(q_bv, dpsi);
-    // Re-express the tilt ellipse in the corrected vehicle axes, without
-    // adding tilt information: P_tilt' = R(-dpsi) P_tilt R(-dpsi)^T.
+    inject_car_yaw(q_cs, dpsi);
+    // Re-express the tilt ellipse in the corrected car axes, without
+    // adding tilt information: P_tilt' = R(dpsi) P_tilt R(dpsi)^T.
     // Mean/anisotropy form leaves an isotropic block exactly unchanged.
     let mean = 0.5 * (p[0][0] + p[1][1]);
     let difference = 0.5 * (p[0][0] - p[1][1]);
     let cos_2psi = cos_f32(2.0 * dpsi);
     let sin_2psi = sin_f32(2.0 * dpsi);
-    let rotated_difference = difference * cos_2psi + p[0][1] * sin_2psi;
-    p[0][1] = p[0][1] * cos_2psi - difference * sin_2psi;
+    let rotated_difference = difference * cos_2psi - p[0][1] * sin_2psi;
+    p[0][1] = p[0][1] * cos_2psi + difference * sin_2psi;
     p[1][0] = p[0][1];
     p[0][0] = mean + rotated_difference;
     p[1][1] = mean - rotated_difference;
     p[2][2] = yaw_var;
     let cosine = cos_f32(dpsi);
     let sine = sin_f32(dpsi);
-    p[0][2] = cosine * cross[0] + sine * cross[1];
-    p[1][2] = -sine * cross[0] + cosine * cross[1];
+    p[0][2] = cosine * cross[0] - sine * cross[1];
+    p[1][2] = sine * cross[0] + cosine * cross[1];
     p[2][0] = p[0][2];
     p[2][1] = p[1][2];
     angle_err_rad * angle_err_rad / s
@@ -1019,27 +984,27 @@ mod tests {
 
     #[test]
     fn scalar_horizontal_update_reduces_yaw_residual() {
-        let mut q_bv = [1.0, 0.0, 0.0, 0.0];
-        inject_small_angle(&mut q_bv, [0.12, -0.08, 0.55]);
-        let accel_b = [1.1, -0.35, -9.72];
+        let mut q_cs = [1.0, 0.0, 0.0, 0.0];
+        inject_small_angle(&mut q_cs, [0.12, -0.08, 0.55]);
+        let specific_force_s = [1.1, -0.35, -9.72];
         let gnss_xy = [0.4, 1.0];
         let mut p = diag3([
             sq_f32(15.0_f32.to_radians()),
             sq_f32(15.0_f32.to_radians()),
             sq_f32(45.0_f32.to_radians()),
         ]);
-        let angle_err = horizontal_accel_angle_error(q_bv, accel_b, gnss_xy);
+        let angle_err = horizontal_accel_angle_error(q_cs, specific_force_s, gnss_xy);
         let before = angle_err.abs();
 
-        apply_vehicle_yaw_angle(
-            &mut q_bv,
+        apply_car_yaw_angle(
+            &mut q_cs,
             &mut p,
-            accel_b,
+            specific_force_s,
             angle_err,
             sq_f32(5.0_f32.to_radians()),
         );
 
-        let after = horizontal_accel_angle_error(q_bv, accel_b, gnss_xy).abs();
+        let after = horizontal_accel_angle_error(q_cs, specific_force_s, gnss_xy).abs();
         assert!(
             after < before,
             "expected residual reduction, before={before}, after={after}"
@@ -1048,12 +1013,12 @@ mod tests {
 
     #[test]
     fn scalar_horizontal_update_preserves_tilt_and_retains_error_correlations() {
-        let mut q_bv = [1.0, 0.0, 0.0, 0.0];
-        inject_small_angle(&mut q_bv, [0.1, -0.2, 0.4]);
+        let mut q_cs = [1.0, 0.0, 0.0, 0.0];
+        inject_small_angle(&mut q_cs, [0.1, -0.2, 0.4]);
         let mut p = [[0.10, 0.01, 0.03], [0.01, 0.20, -0.04], [0.03, -0.04, 0.30]];
 
-        apply_vehicle_yaw_angle(
-            &mut q_bv,
+        apply_car_yaw_angle(
+            &mut q_cs,
             &mut p,
             [1.0, 0.0, -GRAVITY_MPS2],
             20.0_f32.to_radians(),
@@ -1071,9 +1036,9 @@ mod tests {
     fn yaw_correction_rotates_anisotropic_tilt_covariance_axes() {
         let mut q = [1.0, 0.0, 0.0, 0.0];
         let mut p = diag3([0.1, 0.4, 1.0]);
-        // Gain 1/2 and innovation pi give a -90-degree vehicle yaw correction.
+        // Gain 1/2 and innovation pi give a +90-degree car yaw correction.
         let score =
-            apply_vehicle_yaw_angle(&mut q, &mut p, [1.0, 0.0, 0.0], core::f32::consts::PI, 1.0);
+            apply_car_yaw_angle(&mut q, &mut p, [1.0, 0.0, 0.0], core::f32::consts::PI, 1.0);
         assert_close(score, sq_f32(core::f32::consts::PI) / 2.0, 1.0e-6);
         assert_close(p[0][0], 0.4, 1.0e-6);
         assert_close(p[1][1], 0.1, 1.0e-6);
@@ -1086,8 +1051,8 @@ mod tests {
     fn turn_gyro_update_does_not_reduce_yaw_covariance() {
         let window = AlignWindowSummary {
             dt: 0.5,
-            mean_gyro_b: [0.02, -0.01, 0.20],
-            mean_accel_b: [0.0, 0.0, -GRAVITY_MPS2],
+            mean_gyro_s: [0.02, -0.01, 0.20],
+            mean_specific_force_s: [0.0, 0.0, -GRAVITY_MPS2],
             gnss_vel_prev_n: [5.0, 0.0, 0.0],
             gnss_vel_curr_n: [4.975, 0.499, 0.0],
             gnss_vel_prev_std_mps: [0.05; 3],
@@ -1157,40 +1122,32 @@ mod tests {
     }
 
     #[test]
-    fn body_covariance_rotates_all_vehicle_error_correlations() {
+    fn car_covariance_exposes_all_left_error_correlations_without_rotation() {
         let h = core::f32::consts::FRAC_1_SQRT_2;
+        let covariance = [
+            [0.11, 0.012, -0.013],
+            [0.012, 0.22, 0.023],
+            [-0.013, 0.023, 0.33],
+        ];
         let align = Align {
-            q_bv: [h, 0.0, h, 0.0],
-            P: [
-                [0.11, 0.012, -0.013],
-                [0.012, 0.22, 0.023],
-                [-0.013, 0.023, 0.33],
-            ],
+            q_cs: [h, 0.0, h, 0.0],
+            P: covariance,
             ..Align::default()
         };
-        let expected = [
-            [0.33, 0.023, 0.013],
-            [0.023, 0.22, -0.012],
-            [0.013, -0.012, 0.11],
-        ];
-        for (row, expected_row) in align.covariance_body().iter().zip(expected) {
-            for (actual, expected) in row.iter().zip(expected_row) {
-                assert_close(*actual, expected, 1.0e-6);
-            }
-        }
+        assert_eq!(align.covariance_car(), covariance);
     }
 
     #[test]
     fn derived_horizontal_heading_variance_increases_with_gnss_velocity_noise() {
-        let q_bv = [1.0, 0.0, 0.0, 0.0];
-        let accel_b = [1.0, 0.0, -GRAVITY_MPS2];
+        let q_cs = [1.0, 0.0, 0.0, 0.0];
+        let specific_force_s = [1.0, 0.0, -GRAVITY_MPS2];
         let gnss_xy = [1.0, 0.0];
         let low_gnss_cov = [[0.01, 0.0], [0.0, 0.01]];
         let high_gnss_cov = [[1.0, 0.0], [0.0, 1.0]];
 
         let low = horizontal_heading_variance(HorizontalHeadingVarianceInput {
-            q_bv,
-            accel_b,
+            q_cs,
+            specific_force_s,
             imu_sample_count: 50,
             imu_accel_std_mps2: 0.1,
             gnss_xy,
@@ -1198,8 +1155,8 @@ mod tests {
             model_var_rad2: sq_f32(0.1_f32.to_radians()),
         });
         let high = horizontal_heading_variance(HorizontalHeadingVarianceInput {
-            q_bv,
-            accel_b,
+            q_cs,
+            specific_force_s,
             imu_sample_count: 50,
             imu_accel_std_mps2: 0.1,
             gnss_xy,
@@ -1211,11 +1168,11 @@ mod tests {
     }
 
     #[test]
-    fn horizontal_heading_jacobian_matches_vehicle_local_perturbations() {
+    fn horizontal_heading_jacobian_matches_car_left_perturbations() {
         let mut q = [1.0, 0.0, 0.0, 0.0];
         inject_small_angle(&mut q, [0.4, -0.8, 0.7]);
-        let accel_b = [1.2, -2.0, -9.4];
-        let analytic = horizontal_heading_jacobian(q, accel_b);
+        let specific_force_s = [1.2, -2.0, -9.4];
+        let analytic = horizontal_heading_jacobian(q, specific_force_s);
         let epsilon = 1.0e-3;
         for axis in 0..3 {
             let mut delta = [0.0; 3];
@@ -1225,8 +1182,8 @@ mod tests {
             delta[axis] = -epsilon;
             let mut minus = q;
             inject_small_angle(&mut minus, delta);
-            let plus = horizontal_accel_angle_error(plus, accel_b, [1.0, 0.0]);
-            let minus = horizontal_accel_angle_error(minus, accel_b, [1.0, 0.0]);
+            let plus = horizontal_accel_angle_error(plus, specific_force_s, [1.0, 0.0]);
+            let minus = horizontal_accel_angle_error(minus, specific_force_s, [1.0, 0.0]);
             assert_close(
                 analytic[axis],
                 -wrap_pi_mod(plus - minus) / (2.0 * epsilon),
@@ -1241,13 +1198,19 @@ mod tests {
         let tilt_var = sq_f32(10.0_f32.to_radians());
         let yaw_var = sq_f32(60.0_f32.to_radians());
         let mut p = diag3([tilt_var, tilt_var, yaw_var]);
-        let accel_b = [1.0, 0.0, -GRAVITY_MPS2];
+        let specific_force_s = [1.0, 0.0, -GRAVITY_MPS2];
         let projected_tilt_var = sq_f32(GRAVITY_MPS2) * tilt_var;
         // Infinite repetitions can remove white measurement noise, but cannot
         // resolve yaw from this same unknown tilt with only one force direction.
         let unresolved_yaw_var = yaw_var * projected_tilt_var / (yaw_var + projected_tilt_var);
         for _ in 0..1000 {
-            apply_vehicle_yaw_angle(&mut q, &mut p, accel_b, 0.0, sq_f32(5.0_f32.to_radians()));
+            apply_car_yaw_angle(
+                &mut q,
+                &mut p,
+                specific_force_s,
+                0.0,
+                sq_f32(5.0_f32.to_radians()),
+            );
         }
         assert_eq!(q, [1.0, 0.0, 0.0, 0.0]);
         assert_eq!(p[0][0], tilt_var);
@@ -1285,8 +1248,8 @@ mod tests {
         let before = align.clone();
         let valid = AlignWindowSummary {
             dt: 0.5,
-            mean_gyro_b: [0.0, 0.0, 0.2],
-            mean_accel_b: [0.0, 1.0, -GRAVITY_MPS2],
+            mean_gyro_s: [0.0, 0.0, 0.2],
+            mean_specific_force_s: [0.0, 1.0, -GRAVITY_MPS2],
             gnss_vel_prev_n: [5.0, 0.0, 0.0],
             gnss_vel_curr_n: [4.975, 0.499, 0.0],
             gnss_vel_prev_std_mps: [0.1; 3],
@@ -1309,7 +1272,7 @@ mod tests {
                 ..valid
             },
             AlignWindowSummary {
-                mean_accel_b: [f32::NAN; 3],
+                mean_specific_force_s: [f32::NAN; 3],
                 ..valid
             },
             AlignWindowSummary {
@@ -1319,7 +1282,7 @@ mod tests {
         ] {
             let (score, trace) = align.update_window_with_trace(&window);
             assert_eq!(score, 0.0);
-            assert_eq!(align.q_bv, before.q_bv);
+            assert_eq!(align.q_cs, before.q_cs);
             assert_eq!(align.P, before.P);
             assert!(trace.after_horiz_accel.is_none());
             assert!(trace.after_turn_gyro.is_none());

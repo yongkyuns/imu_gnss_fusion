@@ -22,8 +22,8 @@ private enum ChartKind: String, CaseIterable, Identifiable {
     case imuGyro
     case ekfVelocity
     case ekfEuler
-    case ekfGyroBias
-    case ekfAccelBias
+    case ekfGyroCorrection
+    case ekfAccelCorrection
 
     var id: String { rawValue }
 
@@ -34,9 +34,9 @@ private enum ChartKind: String, CaseIterable, Identifiable {
         case .imuAccel: return "Accel (m/s²)"
         case .imuGyro: return "Gyro (rad/s)"
         case .ekfVelocity: return "EKF Velocity (m/s)"
-        case .ekfEuler: return "EKF Euler (deg)"
-        case .ekfGyroBias: return "EKF Gyro Bias (rad/s)"
-        case .ekfAccelBias: return "EKF Accel Bias (m/s²)"
+        case .ekfEuler: return "EKF Car Attitude (deg)"
+        case .ekfGyroCorrection: return "EKF Added Gyro Correction (rad/s)"
+        case .ekfAccelCorrection: return "EKF Added Accel Correction (m/s²)"
         }
     }
 
@@ -48,8 +48,8 @@ private enum ChartKind: String, CaseIterable, Identifiable {
         case .imuGyro: return ("Gx", "Gy", "Gz")
         case .ekfVelocity: return ("Vn", "Ve", "Vd")
         case .ekfEuler: return ("Roll", "Pitch", "Yaw")
-        case .ekfGyroBias: return ("bgx", "bgy", "bgz")
-        case .ekfAccelBias: return ("bax", "bay", "baz")
+        case .ekfGyroCorrection: return ("b_wx", "b_wy", "b_wz")
+        case .ekfAccelCorrection: return ("b_fx", "b_fy", "b_fz")
         }
     }
 }
@@ -2761,10 +2761,10 @@ private struct ChartDetailView: View {
             return store.ekfVelocityHistory
         case .ekfEuler:
             return store.ekfEulerHistory
-        case .ekfGyroBias:
-            return store.ekfGyroBiasHistory
-        case .ekfAccelBias:
-            return store.ekfAccelBiasHistory
+        case .ekfGyroCorrection:
+            return store.ekfGyroCorrectionHistory
+        case .ekfAccelCorrection:
+            return store.ekfAccelCorrectionHistory
         }
     }
 }

@@ -9,7 +9,7 @@ HTML shell, worker script, and hosted dataset files.
 
 - `visualizer`: interactive viewer for generic CSV replay directories and synthetic scenarios.
 - `export_synthetic_replay_generic`: exporter from synthetic-export outputs into the generic replay schema.
-- `diag_mount_observability`: synthetic roll/pitch mount observability diagnostic.
+- `diag_mount_observability`: synthetic EKF mounting-seed sensitivity experiment.
 - `synthetic_bad_basin_sweep`: synthetic early-convergence stress sweep.
 
 ## Visualizer Inputs

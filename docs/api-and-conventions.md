@@ -1,58 +1,65 @@
 # API And Conventions
 
-Public APIs use SI units unless the field name says otherwise. Raw IMU samples stay in the IMU body frame; callers do not pre-rotate them into the vehicle frame.
+Public APIs use SI units unless the field name says otherwise. Raw IMU samples stay in the IMU sensor frame; callers do not pre-rotate them into the vehicle frame.
 
 For the full frame convention, including error-state injection sides, see [](algorithms/frames.md).
 
-## Frames
+## Frames And Stored State
 
 | Symbol | Meaning |
 | --- | --- |
-| `b` | raw IMU body/sensor frame |
-| `v` | vehicle frame, forward-right-down |
-| `n` | local NED navigation frame |
-| `e` | ECEF frame for WGS84 conversion |
+| $s$ | physical IMU sensor axes |
+| $c$ | forward-right-down car axes |
+| $n$ | local north-east-down navigation axes |
+| $e$ | Earth-centered, Earth-fixed axes |
+| $i$ | quasi-inertial frame |
 
-The runtime uses active rotations. $C_{ab}$ maps coordinates from frame $b$
-to frame $a$:
-
-$$
-\begin{aligned}
-x_a &= C_{ab} x_b,\\
-R(q_{ab}) &= C_{ab},\\
-R(q_1\otimes q_2) &= R(q_1)R(q_2).
-\end{aligned}
-$$
-
-Quaternions are scalar-first $[q_w, q_x, q_y, q_z]$. The full
-quaternion-to-matrix definition is in [](algorithms/frames.md).
-These conventions follow Open Aided Navigation, where sensor and car frames
-are named `s` and `c`. Its sensor-to-car mount $q_{cs}$ is the inverse of this
-API's vehicle-to-sensor $q_{bv}$. The frame reference gives the corresponding
-error-coordinate and sensor-bias sign transformations.
-
-The public mount quaternion is $q_{bv}$, the physical vehicle-to-body mount:
+The public mount is **sensor to car**:
 
 $$
-\begin{aligned}
-x_b &= C_{bv} x_v,\\
-C_{vb} &= C_{bv}^{\top},\\
-x_v &= C_{vb} x_b .
-\end{aligned}
+x^c=C_{cs}x^s,\qquad C_{cs}=R(q_{cs}).
 $$
 
-The EKF attitude is $q_{nv}$:
+The runtime stores sensor attitude $q_{ns}$ and derives car attitude:
 
 $$
-x_n = C_{nv} x_v.
+q_{nc}=q_{ns}*q_{cs}^{-1},\qquad x^n=C_{ns}x^s.
 $$
+
+Quaternions are scalar first and use the Hamilton product.
+Both rotation errors multiply on the left in their destination frames.
+Specific-force correction $b_f$ and gyro correction $b_\omega$ are added
+to measured sensor channels. These are the native Open Aided Navigation
+conventions used throughout the public runtime.
+
+## Migrating Callers To The OAN Contract
+
+The runtime and its consumers use one native convention; old frame names are
+not aliases. A caller migrating a saved estimate must transform its values,
+not just rename fields:
+
+- Convert the previous car-to-sensor mount to `q_cs` by quaternion conjugation.
+- Compose sensor attitude as `q_ns = q_nc * q_cs` from the previous car attitude.
+- Negate a previously subtracted gyro or accelerometer bias to obtain the added
+  correction offsets `b_w` or `b_f`.
+- Reorder covariance to `[delta_p_n, delta_v_n, psi_n, delta_b_f, delta_b_w,
+  psi_c]` and transform its attitude, mounting, and correction coordinates,
+  retaining all cross terms. The frame reference derives the car/sensor
+  attitude relation; a numeric index permutation alone is insufficient.
+
+Live CLI mounting angles are roll, pitch, and yaw of sensor-to-car FRD `q_cs`.
+Historical reference CSV mounting angles retain their original FLU meaning and
+are converted only by explicitly named import/export adapters. Raw IMU and GNSS
+recordings keep their original sensor and navigation coordinates. The mobile
+app migrates its saved inverse mounting quaternion once into distinct `QCS`
+keys, preserving the saved timestamp and enable setting.
 
 ## Core Inputs
 
 | Input | Required convention |
 | --- | --- |
-| `ImuSample::gyro_radps` | raw body-frame angular rate $[x_b, y_b, z_b]$, rad/s |
-| `ImuSample::accel_mps2` | raw body-frame specific force $[x_b, y_b, z_b]$, m/s^2 |
+| `ImuSample::gyro_radps` | raw sensor-frame angular rate $[x_s, y_s, z_s]$, rad/s |
+| `ImuSample::accel_mps2` | raw sensor-frame specific force $[x_s, y_s, z_s]$, m/s^2 |
 | `GnssSample::lat_deg/lon_deg/height_m` | WGS84 latitude/longitude degrees and ellipsoidal height meters |
 | `GnssSample::vel_ned_mps` | local $[\text{north}, \text{east}, \text{down}]$ velocity, m/s |
 | `GnssSample::pos_std_m` | one-sigma local NED position standard deviations, meters |
@@ -60,14 +67,24 @@ $$
 | `GnssSample::heading_rad` | optional vehicle yaw/course heading in NED, radians clockwise from north toward east |
 | `VehicleSpeedSample` | nonnegative speed magnitude along vehicle `+X`; direction selects forward/reverse |
 
+### Specific Force And Kinematic Acceleration
+
+The IMU input and added `b_f` correction describe specific force. In car axes,
+`f_c = C_cs (f_s + b_f)`. Kinematic acceleration is
+`a_c = f_c + C_cn [0, 0, g]`. Mobile and replay displays, longitudinal trip
+statistics, and vertical road-motion inputs use `a_c`. Harsh-corner detection
+uses `f_c.y` as passenger side-load, including banking effects. Its shared
+lateral trip statistic uses the same side-load quantity. Raw sensor channels
+are not used as substitute car-frame display values.
+
 ## Mount Modes
 
 `SensorFusion` supports two public construction modes:
 
 | Mode | Behavior |
 | --- | --- |
-| `MountMode::Auto` | internal align estimates the initial $q_{bv}$; EKF initializes after mount readiness and the first usable GNSS seed |
-| `MountMode::Manual(q_bv)` | caller supplies the initial $q_{bv}$; internal align is disabled, but EKF residual mount states remain live with a prior |
+| `MountMode::Auto` | internal align estimates the initial $q_{cs}$; EKF initializes after mount readiness and the first usable GNSS seed |
+| `MountMode::Manual(q_cs)` | caller supplies the initial $q_{cs}$; internal align is disabled, but EKF residual mount states remain live with a prior |
 
 Manual mode does not mean the facade freezes every EKF mount state. `with_mount` and `set_misalignment` provide the physical mount seed and bypass align. At EKF initialization, the runtime seeds mount covariance from the manual prior so residual mount correction can still occur.
 
@@ -80,12 +97,11 @@ NHC refines tilt; IMU/GNSS horizontal acceleration estimates yaw.
 
 | API | Meaning |
 | --- | --- |
-| `SensorFusion::mount_q_bv()`, `Update::mount_q_bv` | available coarse or manual estimate before initialization; active EKF mount afterwards, including while waiting for GNSS reseed |
+| `SensorFusion::mount_q_cs()`, `Update::mount_q_cs` | available coarse or manual estimate before initialization; active EKF mount afterwards, including while waiting for GNSS reseed |
 | `SensorFusion::mount_ready()` | a manual seed is available, or automatic handoff has initialized navigation |
 | `SensorFusion::align()`, `align_debug()` | coarse-estimator diagnostics when automatic alignment exists; absent in manual mode |
 | `Align::coarse_alignment_ready()` | current coarse covariance and yaw-observation state meet the handoff gates; prediction can make it false again |
-| `Align::covariance_vehicle()`, `sigma_deg()` | coarse rotation-vector uncertainty in vehicle axes; not the later EKF mount covariance or general Euler-angle uncertainty |
-| `Align::covariance_body()` | coarse covariance rotated into the EKF's body-local mount error axes |
+| `Align::covariance_car()`, `sigma_deg()` | coarse rotation-vector uncertainty in car axes; not the later EKF mount covariance or general Euler-angle uncertainty |
 
 The first automatic handoff seeds the EKF mount covariance. Subsequent GNSS
 reseeds preserve the active EKF mount and its full covariance rather than
@@ -93,22 +109,27 @@ replacing them with coarse diagnostics. `set_align_config` starts a new coarse
 estimator and initialization interval, while retaining any already running
 EKF mount and readiness.
 
-### Alignment API Migration
+### Native State Contract
 
-Alignment state is private so callers cannot change covariance independently
-of the quaternion, observation state, or readiness calculation.
+The error-coordinate order is position, velocity, sensor attitude,
+specific-force correction, gyro correction, and mounting, with three
+coordinates per group. Sensor attitude uses NED left errors; mounting uses
+car left errors. The nominal fields are `q_ns0..q_ns3`, `q_cs0..q_cs3`,
+`b_fx/b_fy/b_fz`, and `b_wx/b_wy/b_wz`.
 
-| Previous access | Current access |
-| --- | --- |
-| `Align::q_bv`, `Align::P`, `Align::cfg` fields | `mount_quaternion()`, `covariance_vehicle()`, `config()` |
-| `initialize_from_stationary(samples)` | `initialize_from_gravity(mean_specific_force_b)` with a finite, normalizable mean in raw sensor axes |
-| `ekf_mount_q_bv()` cached seed getter | `mount_q_bv()` for the active mount; `align().map(Align::mount_quaternion)` for coarse diagnostics |
+Use the derived car-attitude accessors for vehicle displays. Sensor-attitude
+covariance alone is not car-attitude covariance: the conversion includes
+the attitude/mount cross terms.
 
-`state_ops::ErrorState` names its right attitude error `dtheta_v`. The
-standalone helper propagator and its separate `ImuDelta` type were removed;
-the runtime propagation entry point remains `ekf::Filter::predict`.
-The helper `error_reset_jacobian` now accepts an `ErrorState` so it resets both
-attitude and mount with the same generated blocks used by the runtime.
+`set_misalignment(q_cs)` replaces the sensor-to-car mounting estimate while
+preserving an existing sensor attitude. The resulting derived car attitude
+therefore reflects the new mounting. Coarse state is read through
+`mount_quaternion()`, `covariance_car()`, and `config()`.
+
+Historical recording and saved-prior conversions are confined to their
+import boundaries. New public values and live exports use $q_{cs}$ in
+forward-right-down car axes; reference CSV files retain their published
+format and are converted by their dataset adapter.
 
 ## EKF Initialization
 
@@ -130,7 +151,7 @@ align/GNSS interval coupling, and resets the current local position near zero.
 
 ## Runtime State
 
-Each processed input returns an `Update` with a single lifecycle `state`, `navigation_usable`, `navigation_started`, mount readiness, and the current $q_{bv}$ when available. Use those public fields, or `SensorFusion::health()`, instead of inferring readiness from internal EKF existence.
+Each processed input returns an `Update` with a single lifecycle `state`, `navigation_usable`, `navigation_started`, mount readiness, and the current $q_{cs}$ when available. Use those public fields, or `SensorFusion::health()`, instead of inferring readiness from internal EKF existence.
 
 The main public states are:
 
@@ -158,12 +179,14 @@ Rejected groups are not fused. Consecutive-rejection bits are diagnostic events,
 Important public setters include:
 
 - `set_ekf_noise(ProcessNoise)`;
-- `set_accel_bias_rw_var` and `set_mount_align_rw_var`;
-- `set_r_body_vel` and `set_r_body_vel_yz`;
+- `set_mount_align_rw_var`;
+- `set_r_car_vel` and `set_r_car_vel_yz`;
 - `set_nhc_update_period_s`;
-- `set_r_vehicle_roll_prior`;
+- `set_r_car_roll_prior`;
 - `set_r_vehicle_speed` and `set_r_zero_vel`;
-- roll, pitch, yaw, bias, and per-axis mount initialization sigma setters;
+- roll, pitch, yaw and per-axis mounting initialization sigma setters;
+- `set_gyro_correction_init_sigma_radps` and `set_accel_correction_init_sigma_mps2`;
+- `set_gyro_correction_rw_var` and `set_accel_correction_rw_var`;
 - `set_use_align_mount_covariance_on_seed`.
 
 The facade also exposes diagnostics such as `align_debug`, anchor/reanchor debug values, and `analysis_*` hooks. Treat `analysis_*` methods as diagnostic controls rather than normal production API.
@@ -174,7 +197,7 @@ Important default values include:
 | --- | --- |
 | lateral/vertical NHC variance | `0.5`, `0.5` |
 | NHC update period | `0.1 s` |
-| vehicle-roll prior variance density | `0.1` |
+| car-roll prior variance density | `0.1` |
 | align covariance handoff on EKF seed | enabled |
 | automatic mount seed sigma | align covariance when handoff is enabled |
 | manual residual mount sigma | `0.5 deg` per axis |
@@ -187,7 +210,7 @@ use sensor_fusion::{
     VehicleSpeedDirection, VehicleSpeedSample,
 };
 
-let mount_q = [1.0, 0.0, 0.0, 0.0]; // q_bv: x_b = R(q_bv) x_v
+let mount_q = [1.0, 0.0, 0.0, 0.0]; // q_cs: x_c = R(q_cs) x_s
 let mut fusion = SensorFusion::with_config(Config {
     mount_mode: MountMode::Manual(mount_q),
 });
@@ -215,7 +238,7 @@ fusion.process_vehicle_speed(VehicleSpeedSample {
     direction: VehicleSpeedDirection::Forward,
 });
 
-if let Some(q_bv) = fusion.mount_q_bv() {
-    let _ = q_bv;
+if let Some(q_cs) = fusion.mount_q_cs() {
+    let _ = q_cs;
 }
 ```

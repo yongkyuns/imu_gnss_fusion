@@ -1,84 +1,57 @@
-//! Standalone EKF-state operation helpers.
+//! OAN local error injection and covariance-reset helpers.
 //!
-//! These types provide error injection and reset helpers for focused tests
-//! and derivation checks. Propagation uses the generated production model.
-//! The production runtime is [`crate::ekf::Filter`]. Names match the current
-//! mount-in-propagation convention: `R(q_nv) = C_nv` and `R(q_bv) = C_bv`.
-//! The physical vehicle-to-body mount `q_bv` is stored in runtime `q_bv*`
-//! fields.
+//! These operate on the production nominal state. Both rotational errors are
+//! true-minus-nominal left errors: `psi_n` in navigation axes and `psi_c` in car
+//! axes. Correction offsets are added to the measured sensor inputs.
 
+pub use super::types::NominalState;
+use super::{IDX_B_F, IDX_B_W, IDX_POS_N, IDX_PSI_C, IDX_PSI_N, IDX_VEL_N};
 use crate::math::{normalize_quat_f32, normalized_quat_f32, quat_multiply_f32};
 
 pub const NOMINAL_STATE_DIM: usize = 20;
 pub const ERROR_STATE_DIM: usize = super::generated::ERROR_STATES;
 
-pub const IDX_DTHETA_X: usize = 0;
-pub const IDX_DTHETA_Y: usize = 1;
-pub const IDX_DTHETA_Z: usize = 2;
-pub const IDX_DVEL_N: usize = 3;
-pub const IDX_DVEL_E: usize = 4;
-pub const IDX_DVEL_D: usize = 5;
-pub const IDX_DPOS_N: usize = 6;
-pub const IDX_DPOS_E: usize = 7;
-pub const IDX_DPOS_D: usize = 8;
-pub const IDX_DBG_X: usize = 9;
-pub const IDX_DBG_Y: usize = 10;
-pub const IDX_DBG_Z: usize = 11;
-pub const IDX_DBA_X: usize = 12;
-pub const IDX_DBA_Y: usize = 13;
-pub const IDX_DBA_Z: usize = 14;
-pub const IDX_DPSI_BV_X: usize = 15;
-pub const IDX_DPSI_BV_Y: usize = 16;
-pub const IDX_DPSI_BV_Z: usize = 17;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct NominalState {
-    /// NED/navigation-frame attitude with respect to the vehicle frame.
-    ///
-    /// `R(q_nv) = C_nv`, `x_n = C_nv x_v`.
-    pub q_nv: [f32; 4],
-    pub vel_n: [f32; 3],
-    pub pos_n: [f32; 3],
-    /// Additive sensor gyro bias in the IMU body frame, subtracted from measurements.
-    pub gyro_bias_b: [f32; 3],
-    /// Additive sensor accelerometer bias in the IMU body frame, subtracted from measurements.
-    pub accel_bias_b: [f32; 3],
-    /// Physical vehicle-to-body mount quaternion, with `R(q_bv) = C_bv`.
-    pub q_bv: [f32; 4],
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ErrorState {
-    /// Small vehicle-frame attitude error, injected on the right of `q_nv`.
-    pub dtheta_v: [f32; 3],
-    pub dvel_n: [f32; 3],
-    pub dpos_n: [f32; 3],
-    pub dgyro_bias_b: [f32; 3],
-    pub daccel_bias_b: [f32; 3],
-    /// Small body-frame mount error, injected on the left of `q_bv`.
-    pub dpsi_bv: [f32; 3],
+    pub dp_n: [f32; 3],
+    pub dv_n: [f32; 3],
+    /// Left sensor-attitude error, resolved in navigation axes.
+    pub psi_n: [f32; 3],
+    /// Error in the added specific-force correction, in sensor axes.
+    pub db_f: [f32; 3],
+    /// Error in the added angular-rate correction, in sensor axes.
+    pub db_w: [f32; 3],
+    /// Left mounting error, resolved in car axes.
+    pub psi_c: [f32; 3],
 }
 
 impl NominalState {
     pub fn identity() -> Self {
-        Self {
-            q_nv: [1.0, 0.0, 0.0, 0.0],
-            q_bv: [1.0, 0.0, 0.0, 0.0],
-            ..Self::default()
-        }
+        Self::default()
     }
 
     pub fn inject_error(&mut self, dx: ErrorState) {
-        let dq = quat_from_delta_theta(dx.dtheta_v);
-        self.q_nv = quat_multiply(self.q_nv, dq);
-        normalize_quat(&mut self.q_nv);
-        add_assign3(&mut self.vel_n, dx.dvel_n);
-        add_assign3(&mut self.pos_n, dx.dpos_n);
-        add_assign3(&mut self.gyro_bias_b, dx.dgyro_bias_b);
-        add_assign3(&mut self.accel_bias_b, dx.daccel_bias_b);
-        let dq_bv = quat_from_delta_theta(dx.dpsi_bv);
-        self.q_bv = quat_multiply(dq_bv, self.q_bv);
-        normalize_quat(&mut self.q_bv);
+        self.pn += dx.dp_n[0];
+        self.pe += dx.dp_n[1];
+        self.pd += dx.dp_n[2];
+        self.vn += dx.dv_n[0];
+        self.ve += dx.dv_n[1];
+        self.vd += dx.dv_n[2];
+        let mut q_ns = quat_multiply_f32(
+            quat_from_small_angle(dx.psi_n),
+            self.sensor_attitude_quaternion(),
+        );
+        normalize_quat_f32(&mut q_ns);
+        [self.q_ns0, self.q_ns1, self.q_ns2, self.q_ns3] = q_ns;
+        self.b_fx += dx.db_f[0];
+        self.b_fy += dx.db_f[1];
+        self.b_fz += dx.db_f[2];
+        self.b_wx += dx.db_w[0];
+        self.b_wy += dx.db_w[1];
+        self.b_wz += dx.db_w[2];
+        let mut q_cs = quat_multiply_f32(quat_from_small_angle(dx.psi_c), self.mount_quaternion());
+        normalize_quat_f32(&mut q_cs);
+        [self.q_cs0, self.q_cs1, self.q_cs2, self.q_cs3] = q_cs;
     }
 }
 
@@ -88,76 +61,50 @@ impl ErrorState {
     }
 
     pub fn from_array(dx: [f32; ERROR_STATE_DIM]) -> Self {
+        let block = |i: usize| [dx[i], dx[i + 1], dx[i + 2]];
         Self {
-            dtheta_v: [dx[IDX_DTHETA_X], dx[IDX_DTHETA_Y], dx[IDX_DTHETA_Z]],
-            dvel_n: [dx[IDX_DVEL_N], dx[IDX_DVEL_E], dx[IDX_DVEL_D]],
-            dpos_n: [dx[IDX_DPOS_N], dx[IDX_DPOS_E], dx[IDX_DPOS_D]],
-            dgyro_bias_b: [dx[IDX_DBG_X], dx[IDX_DBG_Y], dx[IDX_DBG_Z]],
-            daccel_bias_b: [dx[IDX_DBA_X], dx[IDX_DBA_Y], dx[IDX_DBA_Z]],
-            dpsi_bv: [dx[IDX_DPSI_BV_X], dx[IDX_DPSI_BV_Y], dx[IDX_DPSI_BV_Z]],
+            dp_n: block(IDX_POS_N),
+            dv_n: block(IDX_VEL_N),
+            psi_n: block(IDX_PSI_N),
+            db_f: block(IDX_B_F),
+            db_w: block(IDX_B_W),
+            psi_c: block(IDX_PSI_C),
         }
     }
 
     pub fn to_array(self) -> [f32; ERROR_STATE_DIM] {
-        [
-            self.dtheta_v[0],
-            self.dtheta_v[1],
-            self.dtheta_v[2],
-            self.dvel_n[0],
-            self.dvel_n[1],
-            self.dvel_n[2],
-            self.dpos_n[0],
-            self.dpos_n[1],
-            self.dpos_n[2],
-            self.dgyro_bias_b[0],
-            self.dgyro_bias_b[1],
-            self.dgyro_bias_b[2],
-            self.daccel_bias_b[0],
-            self.daccel_bias_b[1],
-            self.daccel_bias_b[2],
-            self.dpsi_bv[0],
-            self.dpsi_bv[1],
-            self.dpsi_bv[2],
-        ]
+        let mut result = [0.0; ERROR_STATE_DIM];
+        for (offset, block) in [
+            (IDX_POS_N, self.dp_n),
+            (IDX_VEL_N, self.dv_n),
+            (IDX_PSI_N, self.psi_n),
+            (IDX_B_F, self.db_f),
+            (IDX_B_W, self.db_w),
+            (IDX_PSI_C, self.psi_c),
+        ] {
+            result[offset..offset + 3].copy_from_slice(&block);
+        }
+        result
     }
 }
 
-pub fn quat_from_delta_theta(dtheta: [f32; 3]) -> [f32; 4] {
-    let dq = [1.0, 0.5 * dtheta[0], 0.5 * dtheta[1], 0.5 * dtheta[2]];
-    normalized_quat_f32(dq)
+pub fn quat_from_small_angle(psi: [f32; 3]) -> [f32; 4] {
+    normalized_quat_f32([1.0, 0.5 * psi[0], 0.5 * psi[1], 0.5 * psi[2]])
 }
 
-pub fn quat_multiply(p: [f32; 4], q: [f32; 4]) -> [f32; 4] {
-    quat_multiply_f32(p, q)
-}
-
-pub fn normalize_quat(q: &mut [f32; 4]) {
-    normalize_quat_f32(q);
-}
-
-/// Returns the production first-order reset for right attitude and left mount
-/// corrections, including their opposite signs.
+/// First-order reset for both left corrections: `I + [psi x]/2`.
 pub fn error_reset_jacobian(dx: ErrorState) -> [[f32; ERROR_STATE_DIM]; ERROR_STATE_DIM] {
     let mut g = [[0.0; ERROR_STATE_DIM]; ERROR_STATE_DIM];
-    let mut i = 0;
-    while i < ERROR_STATE_DIM {
-        g[i][i] = 1.0;
-        i += 1;
+    for (i, row) in g.iter_mut().enumerate() {
+        row[i] = 1.0;
     }
-
-    let attitude = super::generated::attitude_reset_jacobian(dx.dtheta_v);
-    let mount = super::generated::attitude_reset_jacobian(dx.dpsi_bv.map(|v| -v));
-    for r in 0..3 {
-        for c in 0..3 {
-            g[r][c] = attitude[r][c];
-            g[IDX_DPSI_BV_X + r][IDX_DPSI_BV_X + c] = mount[r][c];
+    for (offset, correction) in [(IDX_PSI_N, dx.psi_n), (IDX_PSI_C, dx.psi_c)] {
+        let block = super::generated::attitude_reset_jacobian(correction);
+        for r in 0..3 {
+            for c in 0..3 {
+                g[offset + r][offset + c] = block[r][c];
+            }
         }
     }
     g
-}
-
-fn add_assign3(dst: &mut [f32; 3], src: [f32; 3]) {
-    dst[0] += src[0];
-    dst[1] += src[1];
-    dst[2] += src[2];
 }

@@ -33,21 +33,21 @@ pub(super) fn draw_ekf_tuning(
         drag_f32(
             ui,
             "NHC lateral R density",
-            &mut cfg.r_body_vel,
+            &mut cfg.r_car_vel,
             0.01,
             0.0..=1000.0,
         );
         drag_f32(
             ui,
             "NHC vertical R density",
-            &mut cfg.r_body_vel_z,
+            &mut cfg.r_car_vel_z,
             0.01,
             0.0..=1000.0,
         );
         drag_f32(
             ui,
             "Vehicle roll prior R",
-            &mut cfg.r_vehicle_roll_prior,
+            &mut cfg.r_car_roll_prior,
             0.0001,
             0.0..=10.0,
         );
@@ -89,15 +89,15 @@ pub(super) fn draw_ekf_tuning(
         );
         drag_f32(
             ui,
-            "Gyro bias sigma deg/s",
-            &mut cfg.gyro_bias_init_sigma_dps,
+            "Gyro correction sigma deg/s",
+            &mut cfg.gyro_correction_init_sigma_dps,
             0.01,
             0.0..=10.0,
         );
         drag_f32(
             ui,
-            "Accel bias sigma m/s^2",
-            &mut cfg.accel_bias_init_sigma_mps2,
+            "Accel correction sigma m/s^2",
+            &mut cfg.accel_correction_init_sigma_mps2,
             0.01,
             0.0..=10.0,
         );
@@ -142,15 +142,15 @@ pub(super) fn draw_ekf_tuning(
             .get_or_insert_with(|| FusionTuningConfig::default().noise.ekf.unwrap());
         drag_gyro_noise_density(ui, "Gyro noise deg/s/sqrt(Hz)", &mut noise.gyro_var);
         drag_accel_noise_density(ui, "Accel noise mg/sqrt(Hz)", &mut noise.accel_var);
-        drag_gyro_bias_rw(
+        drag_gyro_correction_rw(
             ui,
-            "Gyro bias RW deg/hr/sqrt(hr)",
-            &mut noise.gyro_bias_rw_var,
+            "Gyro correction RW deg/hr/sqrt(hr)",
+            &mut noise.gyro_correction_rw_var,
         );
-        drag_accel_bias_rw(
+        drag_accel_correction_rw(
             ui,
-            "Accel bias RW mg/sqrt(hr)",
-            &mut noise.accel_bias_rw_var,
+            "Accel correction RW mg/sqrt(hr)",
+            &mut noise.accel_correction_rw_var,
         );
         mount_rw_controls(ui, noise);
     });
@@ -383,16 +383,16 @@ fn drag_accel_noise_density(ui: &mut egui::Ui, label: &str, value_m2ps3: &mut f3
     *value_m2ps3 = mg_per_sqrt_hz_to_accel_var(value_mg_per_sqrt_hz);
 }
 
-fn drag_gyro_bias_rw(ui: &mut egui::Ui, label: &str, value_rad2ps3: &mut f32) {
-    let mut value_degphr_per_sqrt_hr = gyro_bias_rw_var_to_degphr_per_sqrt_hr(*value_rad2ps3);
+fn drag_gyro_correction_rw(ui: &mut egui::Ui, label: &str, value_rad2ps3: &mut f32) {
+    let mut value_degphr_per_sqrt_hr = gyro_correction_rw_var_to_degphr_per_sqrt_hr(*value_rad2ps3);
     drag_f32(ui, label, &mut value_degphr_per_sqrt_hr, 0.01, 0.0..=1000.0);
-    *value_rad2ps3 = degphr_per_sqrt_hr_to_gyro_bias_rw_var(value_degphr_per_sqrt_hr);
+    *value_rad2ps3 = degphr_per_sqrt_hr_to_gyro_correction_rw_var(value_degphr_per_sqrt_hr);
 }
 
-fn drag_accel_bias_rw(ui: &mut egui::Ui, label: &str, value_m2ps5: &mut f32) {
-    let mut value_mg_per_sqrt_hr = accel_bias_rw_var_to_mg_per_sqrt_hr(*value_m2ps5);
+fn drag_accel_correction_rw(ui: &mut egui::Ui, label: &str, value_m2ps5: &mut f32) {
+    let mut value_mg_per_sqrt_hr = accel_correction_rw_var_to_mg_per_sqrt_hr(*value_m2ps5);
     drag_f32(ui, label, &mut value_mg_per_sqrt_hr, 0.001, 0.0..=100.0);
-    *value_m2ps5 = mg_per_sqrt_hr_to_accel_bias_rw_var(value_mg_per_sqrt_hr);
+    *value_m2ps5 = mg_per_sqrt_hr_to_accel_correction_rw_var(value_mg_per_sqrt_hr);
 }
 
 fn rw_var_to_deg_per_sqrt_hr(value_rad2_per_s: f32) -> f32 {
@@ -448,7 +448,7 @@ fn mg_per_sqrt_hz_to_accel_var(value_mg_per_sqrt_hz: f32) -> f32 {
     }
 }
 
-fn gyro_bias_rw_var_to_degphr_per_sqrt_hr(value_rad2ps3: f32) -> f32 {
+fn gyro_correction_rw_var_to_degphr_per_sqrt_hr(value_rad2ps3: f32) -> f32 {
     if value_rad2ps3.is_finite() && value_rad2ps3 > 0.0 {
         value_rad2ps3.sqrt().to_degrees() * 3600.0 * 3600.0_f32.sqrt()
     } else {
@@ -456,7 +456,7 @@ fn gyro_bias_rw_var_to_degphr_per_sqrt_hr(value_rad2ps3: f32) -> f32 {
     }
 }
 
-fn degphr_per_sqrt_hr_to_gyro_bias_rw_var(value_degphr_per_sqrt_hr: f32) -> f32 {
+fn degphr_per_sqrt_hr_to_gyro_correction_rw_var(value_degphr_per_sqrt_hr: f32) -> f32 {
     if value_degphr_per_sqrt_hr.is_finite() && value_degphr_per_sqrt_hr > 0.0 {
         let radps_per_sqrt_s = (value_degphr_per_sqrt_hr / 3600.0).to_radians() / 3600.0_f32.sqrt();
         radps_per_sqrt_s * radps_per_sqrt_s
@@ -465,7 +465,7 @@ fn degphr_per_sqrt_hr_to_gyro_bias_rw_var(value_degphr_per_sqrt_hr: f32) -> f32 
     }
 }
 
-fn accel_bias_rw_var_to_mg_per_sqrt_hr(value_m2ps5: f32) -> f32 {
+fn accel_correction_rw_var_to_mg_per_sqrt_hr(value_m2ps5: f32) -> f32 {
     const MG_PER_MPS2: f32 = 1000.0 / STANDARD_GRAVITY_MPS2;
     if value_m2ps5.is_finite() && value_m2ps5 > 0.0 {
         value_m2ps5.sqrt() * MG_PER_MPS2 * 3600.0_f32.sqrt()
@@ -474,7 +474,7 @@ fn accel_bias_rw_var_to_mg_per_sqrt_hr(value_m2ps5: f32) -> f32 {
     }
 }
 
-fn mg_per_sqrt_hr_to_accel_bias_rw_var(value_mg_per_sqrt_hr: f32) -> f32 {
+fn mg_per_sqrt_hr_to_accel_correction_rw_var(value_mg_per_sqrt_hr: f32) -> f32 {
     const MPS2_PER_MG: f32 = STANDARD_GRAVITY_MPS2 / 1000.0;
     if value_mg_per_sqrt_hr.is_finite() && value_mg_per_sqrt_hr > 0.0 {
         let mps2_per_sqrt_s = value_mg_per_sqrt_hr * MPS2_PER_MG / 3600.0_f32.sqrt();
@@ -564,11 +564,11 @@ fn tuning_help(label: &str) -> Option<&'static str> {
         "Yaw sigma deg" => Some(
             "Initial vehicle yaw uncertainty.\nHigher: lets early GNSS/NHC updates rotate yaw more.\nLower: trusts initial yaw more and can slow recovery from bad yaw seed.",
         ),
-        "Gyro bias sigma deg/s" => Some(
-            "Initial gyro-bias uncertainty.\nHigher: lets early residuals move gyro bias more.\nLower: makes gyro bias stiffer and pushes residuals into attitude/mount instead.",
+        "Gyro correction sigma deg/s" => Some(
+            "Initial uncertainty of the correction added to sensor gyro samples.\nHigher: lets early residuals move gyro correction more.\nLower: makes gyro correction stiffer and pushes residuals into attitude/mount instead.",
         ),
-        "Accel bias sigma m/s^2" => Some(
-            "Initial accelerometer-bias uncertainty.\nHigher: lets early residuals move accel bias more.\nLower: makes accel bias stiffer and pushes residuals into velocity, attitude, or mount.",
+        "Accel correction sigma m/s^2" => Some(
+            "Initial uncertainty of the correction added to sensor specific-force samples.\nHigher: lets early residuals move accel correction more.\nLower: makes accel correction stiffer and pushes residuals into velocity, attitude, or mount.",
         ),
         "Mount roll sigma deg" => Some(
             "Initial residual mount-roll uncertainty after align seed.\nHigher: lets EKF learn mount roll faster, but may absorb maneuver residuals.\nLower: trusts align seed more and makes mount roll adapt slowly.",
@@ -580,7 +580,7 @@ fn tuning_help(label: &str) -> Option<&'static str> {
             "Initial residual mount-yaw uncertainty after align seed.\nHigher: lets turns correct mount yaw more.\nLower: trusts align yaw more and slows recovery from yaw seed error.",
         ),
         "Use align mount covariance" => Some(
-            "Seed EKF residual-mount covariance from align's roll/pitch/yaw covariance at handoff.\nOff: use the hard-coded EKF mount sigma controls above.\nOn: preserve align's estimated uncertainty, including roll/pitch/yaw coupling.",
+            "Seed the EKF mount psi_c covariance from the align car-axis covariance at handoff.\nOff: use the hard-coded EKF mount sigma controls above.\nOn: preserve align's estimated uncertainty, including car-axis cross-covariance.",
         ),
         "Mount RW noise deg/sqrt(hr)" => Some(
             "Runtime mount random-walk density for the facade-level EKF config.\nHigher: mount can keep adapting after initialization.\nLower: mount becomes stable after convergence but may stop short of the true angle.",
@@ -591,11 +591,11 @@ fn tuning_help(label: &str) -> Option<&'static str> {
         "Accel noise mg/sqrt(Hz)" => Some(
             "Accelerometer white-noise density used in prediction.\nHigher: velocity prediction is trusted less.\nLower: inertial velocity propagation is trusted more and can become overconfident.",
         ),
-        "Gyro bias RW deg/hr/sqrt(hr)" => Some(
-            "Gyro-bias random-walk density.\nHigher: gyro bias can drift/adapt faster.\nLower: gyro bias is more stable but may not track real bias changes.",
+        "Gyro correction RW deg/hr/sqrt(hr)" => Some(
+            "Gyro-correction random-walk density.\nHigher: gyro correction can drift/adapt faster.\nLower: gyro correction is more stable but may not track real bias changes.",
         ),
-        "Accel bias RW mg/sqrt(hr)" => Some(
-            "Accelerometer-bias random-walk density.\nHigher: accel bias can adapt faster.\nLower: accel bias is more stable but can leave residuals in velocity, attitude, or mount.",
+        "Accel correction RW mg/sqrt(hr)" => Some(
+            "Accelerometer-correction random-walk density.\nHigher: accel correction can adapt faster.\nLower: accel correction is more stable but can leave residuals in velocity, attitude, or mount.",
         ),
         "Mount RW scalar deg/sqrt(hr)" => Some(
             "Scalar residual mount random-walk density applied to all mount axes unless axis-specific RW is enabled.\nHigher: mount adapts more during the drive.\nLower: mount becomes smoother and less responsive.",
@@ -677,12 +677,20 @@ mod tests {
         let accel_ui = accel_var_to_mg_per_sqrt_hz(accel);
         assert!((mg_per_sqrt_hz_to_accel_var(accel_ui) - accel).abs() < 1.0e-10);
 
-        let gyro_bias = 2.0e-13;
-        let gyro_bias_ui = gyro_bias_rw_var_to_degphr_per_sqrt_hr(gyro_bias);
-        assert!((degphr_per_sqrt_hr_to_gyro_bias_rw_var(gyro_bias_ui) - gyro_bias).abs() < 1.0e-18);
+        let gyro_correction = 2.0e-13;
+        let gyro_correction_ui = gyro_correction_rw_var_to_degphr_per_sqrt_hr(gyro_correction);
+        assert!(
+            (degphr_per_sqrt_hr_to_gyro_correction_rw_var(gyro_correction_ui) - gyro_correction)
+                .abs()
+                < 1.0e-18
+        );
 
-        let accel_bias = 2.0e-12;
-        let accel_bias_ui = accel_bias_rw_var_to_mg_per_sqrt_hr(accel_bias);
-        assert!((mg_per_sqrt_hr_to_accel_bias_rw_var(accel_bias_ui) - accel_bias).abs() < 1.0e-18);
+        let accel_correction = 2.0e-12;
+        let accel_correction_ui = accel_correction_rw_var_to_mg_per_sqrt_hr(accel_correction);
+        assert!(
+            (mg_per_sqrt_hr_to_accel_correction_rw_var(accel_correction_ui) - accel_correction)
+                .abs()
+                < 1.0e-18
+        );
     }
 }

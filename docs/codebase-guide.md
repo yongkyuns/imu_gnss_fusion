@@ -14,7 +14,7 @@ This page is the fastest way to find the code that owns a behavior.
 | Frame tests | `sensor_fusion/src/coordinate_conventions.rs`, `sensor_fusion/tests/` | convention checks and API-level behavior |
 
 The user-facing `SensorFusion` facade is the correct boundary for applications.
-Code outside `sensor_fusion` should feed raw body-frame IMU, GNSS, and optional
+Code outside `sensor_fusion` should feed raw sensor-frame IMU, GNSS, and optional
 vehicle speed samples rather than reaching into EKF internals.
 
 ## Replay And Visualization Path

@@ -60,10 +60,13 @@ struct Args {
     #[arg(long)]
     synthetic_disable_gnss_noise: bool,
     #[arg(long, default_value_t = 5.0)]
+    /// Sensor-to-car FRD mount roll, in degrees.
     synthetic_mount_roll_deg: f64,
     #[arg(long, default_value_t = -5.0)]
+    /// Sensor-to-car FRD mount pitch, in degrees.
     synthetic_mount_pitch_deg: f64,
     #[arg(long, default_value_t = 5.0)]
+    /// Sensor-to-car FRD mount yaw, in degrees.
     synthetic_mount_yaw_deg: f64,
     #[arg(long, default_value_t = 100.0)]
     synthetic_imu_hz: f64,
@@ -103,11 +106,11 @@ struct Args {
     #[arg(long, default_value_t = 1)]
     gnss_outage_seed: u64,
     #[arg(long)]
-    r_body_vel: Option<f32>,
+    r_car_vel: Option<f32>,
     #[arg(long)]
-    r_body_vel_z: Option<f32>,
+    r_car_vel_z: Option<f32>,
     #[arg(long)]
-    r_vehicle_roll_prior: Option<f32>,
+    r_car_roll_prior: Option<f32>,
     #[arg(long)]
     attitude_roll_init_sigma_deg: Option<f32>,
     #[arg(long)]
@@ -115,9 +118,9 @@ struct Args {
     #[arg(long)]
     yaw_init_sigma_deg: Option<f32>,
     #[arg(long)]
-    gyro_bias_init_sigma_dps: Option<f32>,
+    gyro_correction_init_sigma_dps: Option<f32>,
     #[arg(long)]
-    accel_bias_init_sigma_mps2: Option<f32>,
+    accel_correction_init_sigma_mps2: Option<f32>,
     #[arg(long)]
     mount_roll_pitch_init_sigma_deg: Option<f32>,
     #[arg(long)]
@@ -160,15 +163,15 @@ fn main() -> Result<()> {
     let args = Args::parse();
     let t0 = Instant::now();
     let filter_cfg = FusionTuningConfig {
-        r_body_vel: args
-            .r_body_vel
-            .unwrap_or(FusionTuningConfig::default().r_body_vel),
-        r_body_vel_z: args
-            .r_body_vel_z
-            .unwrap_or(FusionTuningConfig::default().r_body_vel_z),
-        r_vehicle_roll_prior: args
-            .r_vehicle_roll_prior
-            .unwrap_or(FusionTuningConfig::default().r_vehicle_roll_prior),
+        r_car_vel: args
+            .r_car_vel
+            .unwrap_or(FusionTuningConfig::default().r_car_vel),
+        r_car_vel_z: args
+            .r_car_vel_z
+            .unwrap_or(FusionTuningConfig::default().r_car_vel_z),
+        r_car_roll_prior: args
+            .r_car_roll_prior
+            .unwrap_or(FusionTuningConfig::default().r_car_roll_prior),
         attitude_roll_init_sigma_deg: args
             .attitude_roll_init_sigma_deg
             .unwrap_or(FusionTuningConfig::default().attitude_roll_init_sigma_deg),
@@ -178,12 +181,12 @@ fn main() -> Result<()> {
         yaw_init_sigma_deg: args
             .yaw_init_sigma_deg
             .unwrap_or(FusionTuningConfig::default().yaw_init_sigma_deg),
-        gyro_bias_init_sigma_dps: args
-            .gyro_bias_init_sigma_dps
-            .unwrap_or(FusionTuningConfig::default().gyro_bias_init_sigma_dps),
-        accel_bias_init_sigma_mps2: args
-            .accel_bias_init_sigma_mps2
-            .unwrap_or(FusionTuningConfig::default().accel_bias_init_sigma_mps2),
+        gyro_correction_init_sigma_dps: args
+            .gyro_correction_init_sigma_dps
+            .unwrap_or(FusionTuningConfig::default().gyro_correction_init_sigma_dps),
+        accel_correction_init_sigma_mps2: args
+            .accel_correction_init_sigma_mps2
+            .unwrap_or(FusionTuningConfig::default().accel_correction_init_sigma_mps2),
         mount_roll_pitch_init_sigma_deg: args
             .mount_roll_pitch_init_sigma_deg
             .unwrap_or(FusionTuningConfig::default().mount_roll_pitch_init_sigma_deg),
@@ -324,15 +327,15 @@ fn main() -> Result<()> {
         tmax
     );
     eprintln!(
-        "[profile] ekf-only misalignment={:?} r_body_vel_y={:.3} r_body_vel_z={:.3} r_vehicle_roll_prior={:.6} attitude_roll_init_sigma_deg={:.3} attitude_pitch_init_sigma_deg={:.3} yaw_init_sigma_deg={:.3} gyro_bias_init_sigma_dps={:.3} mount_roll_pitch_init_sigma_deg={:.3} mount_yaw_init_sigma_deg={:.3} use_align_mount_covariance_on_seed={} r_vehicle_speed={:.3} r_zero_vel={:.3} mount_align_rw_var={:.6e} align_handoff_delay_s={:.3}",
+        "[profile] ekf-only misalignment={:?} r_car_vel_y={:.3} r_car_vel_z={:.3} r_car_roll_prior={:.6} attitude_roll_init_sigma_deg={:.3} attitude_pitch_init_sigma_deg={:.3} yaw_init_sigma_deg={:.3} gyro_correction_init_sigma_dps={:.3} mount_roll_pitch_init_sigma_deg={:.3} mount_yaw_init_sigma_deg={:.3} use_align_mount_covariance_on_seed={} r_vehicle_speed={:.3} r_zero_vel={:.3} mount_align_rw_var={:.6e} align_handoff_delay_s={:.3}",
         args.misalignment,
-        filter_cfg.r_body_vel,
-        filter_cfg.r_body_vel_z,
-        filter_cfg.r_vehicle_roll_prior,
+        filter_cfg.r_car_vel,
+        filter_cfg.r_car_vel_z,
+        filter_cfg.r_car_roll_prior,
         filter_cfg.attitude_roll_init_sigma_deg,
         filter_cfg.attitude_pitch_init_sigma_deg,
         filter_cfg.yaw_init_sigma_deg,
-        filter_cfg.gyro_bias_init_sigma_dps,
+        filter_cfg.gyro_correction_init_sigma_dps,
         filter_cfg.mount_roll_pitch_init_sigma_deg,
         filter_cfg.mount_init_sigma_deg,
         filter_cfg.use_align_mount_covariance_on_seed,
@@ -357,10 +360,10 @@ fn main() -> Result<()> {
         group_stats("ekf_cmp_att", &data.ekf_cmp_att),
         group_stats("ekf_meas_gyro", &data.ekf_meas_gyro),
         group_stats("ekf_meas_accel", &data.ekf_meas_accel),
-        group_stats("ekf_bias_gyro", &data.ekf_bias_gyro),
-        group_stats("ekf_bias_accel", &data.ekf_bias_accel),
-        group_stats("ekf_cov_bias", &data.ekf_cov_bias),
-        group_stats("ekf_cov_nonbias", &data.ekf_cov_nonbias),
+        group_stats("ekf_correction_gyro", &data.ekf_correction_gyro),
+        group_stats("ekf_correction_accel", &data.ekf_correction_accel),
+        group_stats("ekf_cov_correction", &data.ekf_cov_correction),
+        group_stats("ekf_cov_navigation", &data.ekf_cov_navigation),
         group_stats("ekf_mount_sigma", &data.ekf_mount_sigma),
         group_stats("ekf_mount_dx", &data.ekf_mount_dx),
         group_stats("ekf_nhc_mount_dx", &data.ekf_nhc_mount_dx),
@@ -1508,10 +1511,10 @@ fn print_ekf_nhc_window_summaries(data: &PlotData, t0: f64) {
                 nis_stats.map_or(f64::NAN, |s| s.max),
                 h_stats.map_or(f64::NAN, |s| s.mean),
             );
-            for axis in ["roll", "pitch", "yaw"] {
+            for axis in ["X", "Y", "Z"] {
                 let correction = find_trace(
                     &data.ekf_nhc_mount_dx,
-                    &format!("EKF NHC {channel} mount {axis} correction [deg/update]"),
+                    &format!("EKF NHC {channel} mount psi_c {axis} correction [deg/update]"),
                 );
                 let correction_stats = correction.map(|trace| window_stats(trace, start, end));
                 eprintln!(
@@ -1562,8 +1565,8 @@ fn print_mount_allocation_summaries(data: &PlotData, t0: f64, tmax: f64) {
             print_align_allocation_window(data, axis, start_rel, end_rel, start, end);
             print_filter_allocation_window(data, "EKF", axis, start_rel, end_rel, start, end);
         }
-        print_accel_bias_allocation_window(data, "EKF", start_rel, end_rel, start, end);
-        print_gyro_bias_allocation_window(data, "EKF", start_rel, end_rel, start, end);
+        print_accel_correction_allocation_window(data, "EKF", start_rel, end_rel, start, end);
+        print_gyro_correction_allocation_window(data, "EKF", start_rel, end_rel, start, end);
     }
 }
 
@@ -1583,8 +1586,16 @@ fn print_align_allocation_window(
     let Some(err) = window_error_stats(err_trace, None, start, end, SummaryMode::AngleDeg) else {
         return;
     };
-    let sigma = find_trace(&data.align_cov, &format!("Align {axis} sigma [deg]"))
-        .map(|trace| window_stats(trace, start, end));
+    let rotation_axis = match axis {
+        "roll" => "X",
+        "pitch" => "Y",
+        _ => "Z",
+    };
+    let sigma = find_trace(
+        &data.align_cov,
+        &format!("Align psi_c {rotation_axis} sigma [deg]"),
+    )
+    .map(|trace| window_stats(trace, start, end));
     eprintln!(
         "[profile] allocation_window system=Align axis={} window=[{:.1},{:.1}]s samples={} mount_err_mean={:.6} mount_err_rms={:.6} mount_err_final={:.6} mount_err_delta={:.6} mount_sigma_mean={:.6}",
         axis,
@@ -1609,6 +1620,11 @@ fn print_filter_allocation_window(
     start: f64,
     end: f64,
 ) {
+    let rotation_axis = match axis {
+        "roll" => "X",
+        "pitch" => "Y",
+        _ => "Z",
+    };
     let (mount_group, mount_name, att_group, att_name, sigma_group, sigma_name) = match system {
         "EKF" => (
             data.ekf_misalignment.as_slice(),
@@ -1616,7 +1632,7 @@ fn print_filter_allocation_window(
             data.ekf_cmp_att.as_slice(),
             format!("EKF {axis} [deg]"),
             data.ekf_mount_sigma.as_slice(),
-            format!("EKF mount {axis} sigma [deg]"),
+            format!("EKF mount psi_c {rotation_axis} sigma [deg]"),
         ),
         _ => return,
     };
@@ -1670,7 +1686,7 @@ fn print_filter_allocation_window(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn print_accel_bias_allocation_window(
+fn print_accel_correction_allocation_window(
     data: &PlotData,
     system: &str,
     start_rel: f64,
@@ -1679,7 +1695,7 @@ fn print_accel_bias_allocation_window(
     end: f64,
 ) {
     let (traces, prefix) = match system {
-        "EKF" => (data.ekf_bias_accel.as_slice(), "EKF accel bias"),
+        "EKF" => (data.ekf_correction_accel.as_slice(), "EKF accel correction"),
         _ => return,
     };
     let stats = ["X", "Y", "Z"].map(|axis| {
@@ -1687,7 +1703,7 @@ fn print_accel_bias_allocation_window(
             .map(|trace| window_stats(trace, start, end))
     });
     eprintln!(
-        "[profile] allocation_bias_window system={} window=[{:.1},{:.1}]s bax_mean={:.6} bay_mean={:.6} baz_mean={:.6} bax_final={:.6} bay_final={:.6} baz_final={:.6}",
+        "[profile] allocation_accel_correction_window system={} window=[{:.1},{:.1}]s b_fx_mean={:.6} b_fy_mean={:.6} b_fz_mean={:.6} b_fx_final={:.6} b_fy_final={:.6} b_fz_final={:.6}",
         system,
         start_rel,
         end_rel,
@@ -1707,7 +1723,7 @@ fn print_accel_bias_allocation_window(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn print_gyro_bias_allocation_window(
+fn print_gyro_correction_allocation_window(
     data: &PlotData,
     system: &str,
     start_rel: f64,
@@ -1716,7 +1732,7 @@ fn print_gyro_bias_allocation_window(
     end: f64,
 ) {
     let (traces, prefix) = match system {
-        "EKF" => (data.ekf_bias_gyro.as_slice(), "EKF gyro bias"),
+        "EKF" => (data.ekf_correction_gyro.as_slice(), "EKF gyro correction"),
         _ => return,
     };
     let stats = ["X", "Y", "Z"].map(|axis| {
@@ -1729,7 +1745,7 @@ fn print_gyro_bias_allocation_window(
             .unwrap_or(f64::NAN)
     });
     eprintln!(
-        "[profile] allocation_gyro_bias_window system={} window=[{:.1},{:.1}]s bgx_mean={:.9} bgy_mean={:.9} bgz_mean={:.9} bgx_final={:.9} bgy_final={:.9} bgz_final={:.9} bgx_integral_deg={:.6} bgy_integral_deg={:.6} bgz_integral_deg={:.6}",
+        "[profile] allocation_gyro_correction_window system={} window=[{:.1},{:.1}]s b_wx_mean={:.9} b_wy_mean={:.9} b_wz_mean={:.9} b_wx_final={:.9} b_wy_final={:.9} b_wz_final={:.9} b_wx_integral_deg={:.6} b_wy_integral_deg={:.6} b_wz_integral_deg={:.6}",
         system,
         start_rel,
         end_rel,

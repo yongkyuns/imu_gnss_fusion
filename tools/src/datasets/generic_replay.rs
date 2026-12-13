@@ -45,8 +45,8 @@ pub struct GenericReferenceRpySample {
 #[derive(Clone, Copy, Debug)]
 pub struct GenericReferenceMotionSample {
     pub t_s: f64,
-    pub gyro_vehicle_radps: [f64; 3],
-    pub accel_vehicle_mps2: [f64; 3],
+    pub gyro_car_radps: [f64; 3],
+    pub accel_car_mps2: [f64; 3],
 }
 
 pub fn load_imu_samples(dir: &Path) -> Result<Vec<GenericImuSample>> {
@@ -250,8 +250,8 @@ fn reference_motion_sample_from_row(row: &[f64]) -> GenericReferenceMotionSample
 
     GenericReferenceMotionSample {
         t_s: row[0],
-        gyro_vehicle_radps: gyro,
-        accel_vehicle_mps2: accel,
+        gyro_car_radps: gyro,
+        accel_car_mps2: accel,
     }
 }
 
@@ -356,10 +356,10 @@ mod tests {
         .unwrap();
 
         assert_eq!(samples.len(), 2);
-        assert!(samples[0].gyro_vehicle_radps.iter().all(|v| v.is_nan()));
-        assert!(samples[0].accel_vehicle_mps2.iter().all(|v| v.is_nan()));
-        assert_eq!(samples[1].gyro_vehicle_radps, [0.0, 0.0, 0.2]);
-        assert_eq!(samples[1].accel_vehicle_mps2, [1.0, 0.0, 0.0]);
+        assert!(samples[0].gyro_car_radps.iter().all(|v| v.is_nan()));
+        assert!(samples[0].accel_car_mps2.iter().all(|v| v.is_nan()));
+        assert_eq!(samples[1].gyro_car_radps, [0.0, 0.0, 0.2]);
+        assert_eq!(samples[1].accel_car_mps2, [1.0, 0.0, 0.0]);
     }
 
     #[test]
@@ -372,11 +372,11 @@ mod tests {
         .unwrap();
 
         assert_eq!(samples.len(), 1);
-        assert_eq!(samples[0].gyro_vehicle_radps[0], 1.0);
-        assert!(samples[0].gyro_vehicle_radps[1].is_nan());
-        assert_eq!(samples[0].gyro_vehicle_radps[2], 3.0);
-        assert!(samples[0].accel_vehicle_mps2[0].is_nan());
-        assert_eq!(samples[0].accel_vehicle_mps2[1], 5.0);
-        assert_eq!(samples[0].accel_vehicle_mps2[2], 6.0);
+        assert_eq!(samples[0].gyro_car_radps[0], 1.0);
+        assert!(samples[0].gyro_car_radps[1].is_nan());
+        assert_eq!(samples[0].gyro_car_radps[2], 3.0);
+        assert!(samples[0].accel_car_mps2[0].is_nan());
+        assert_eq!(samples[0].accel_car_mps2[1], 5.0);
+        assert_eq!(samples[0].accel_car_mps2[2], 6.0);
     }
 }

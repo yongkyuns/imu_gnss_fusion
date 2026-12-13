@@ -19,7 +19,7 @@ use super::plots::{
 use super::state::{DataOrigin, is_reference_trace_name};
 use super::trace_query::{
     attitude_error_traces, concat_trace_refs, concat_trace_refs_matching, trace_refs,
-    vehicle_body_velocity_traces,
+    vehicle_car_velocity_traces,
 };
 use super::{App, LOG_Y_FLOOR, SYNTHETIC_TRAJECTORY_MAX_POINTS};
 
@@ -324,20 +324,26 @@ impl App {
                     hovered_t_s = draw_analysis_sections_page(
                         ui,
                         "Calibration",
-                        "Biases and covariance diagonals.",
+                        "Added sensor corrections and covariance diagonals.",
                         vec![
                             plot_section(
                                 "Calibration States",
                                 true,
                                 vec![
                                     plot_spec(
-                                        "Gyro Bias",
-                                        concat_trace_refs([self.data.ekf_bias_gyro.as_slice()]),
+                                        "Gyro Correction",
+                                        concat_trace_refs([self
+                                            .data
+                                            .ekf_correction_gyro
+                                            .as_slice()]),
                                         true,
                                     ),
                                     plot_spec(
-                                        "Accel Bias",
-                                        concat_trace_refs([self.data.ekf_bias_accel.as_slice()]),
+                                        "Accel Correction",
+                                        concat_trace_refs([self
+                                            .data
+                                            .ekf_correction_accel
+                                            .as_slice()]),
                                         true,
                                     ),
                                 ],
@@ -347,14 +353,20 @@ impl App {
                                 false,
                                 vec![
                                     plot_spec(
-                                        "Bias Sigma",
-                                        concat_trace_refs([self.data.ekf_cov_bias.as_slice()]),
+                                        "Correction Sigma",
+                                        concat_trace_refs([self
+                                            .data
+                                            .ekf_cov_correction
+                                            .as_slice()]),
                                         true,
                                     )
                                     .with_log_y(LOG_Y_FLOOR, None),
                                     plot_spec(
-                                        "Non-bias Sigma",
-                                        concat_trace_refs([self.data.ekf_cov_nonbias.as_slice()]),
+                                        "Navigation Sigma",
+                                        concat_trace_refs([self
+                                            .data
+                                            .ekf_cov_navigation
+                                            .as_slice()]),
                                         true,
                                     )
                                     .with_log_y(LOG_Y_FLOOR, None),
@@ -423,7 +435,7 @@ impl App {
                     hovered_t_s = draw_analysis_sections_page(
                         ui,
                         "Diagnostics",
-                        "Alignment windows and corrections in vehicle-local axes.",
+                        "Alignment windows and corrections in car-local axes.",
                         vec![
                             plot_section(
                                 "Align Internals",
@@ -440,17 +452,17 @@ impl App {
                                         true,
                                     ),
                                     plot_spec(
-                                        "Align Local Roll Corrections",
+                                        "Align Car psi_c X Corrections",
                                         trace_refs(&self.data.align_roll_contrib),
                                         true,
                                     ),
                                     plot_spec(
-                                        "Align Local Pitch Corrections",
+                                        "Align Car psi_c Y Corrections",
                                         trace_refs(&self.data.align_pitch_contrib),
                                         true,
                                     ),
                                     plot_spec(
-                                        "Align Local Yaw Corrections",
+                                        "Align Car psi_c Z Corrections",
                                         trace_refs(&self.data.align_yaw_contrib),
                                         true,
                                     ),
@@ -913,14 +925,14 @@ impl App {
                     "Primary signals, references, and filter estimates.",
                 );
                 let visibility = self.trace_visibility();
-                let speed: Vec<Trace> = vehicle_body_velocity_traces(&self.data)
+                let speed: Vec<Trace> = vehicle_car_velocity_traces(&self.data)
                     .into_iter()
                     .filter(|trace| visibility.allows(trace))
                     .collect();
                 let ghost_speed: Vec<Trace> = self
                     .ghost_data
                     .as_ref()
-                    .map(vehicle_body_velocity_traces)
+                    .map(vehicle_car_velocity_traces)
                     .unwrap_or_default()
                     .into_iter()
                     .filter(|trace| visibility.allows(trace))
@@ -957,9 +969,9 @@ impl App {
                 .filter(|trace| visibility.allows(trace))
                 .cloned()
                 .collect();
-                let biases: Vec<Trace> = concat_trace_refs([
-                    self.data.ekf_bias_gyro.as_slice(),
-                    self.data.ekf_bias_accel.as_slice(),
+                let corrections: Vec<Trace> = concat_trace_refs([
+                    self.data.ekf_correction_gyro.as_slice(),
+                    self.data.ekf_correction_accel.as_slice(),
                 ])
                 .into_iter()
                 .filter(|trace| visibility.allows(trace))
@@ -977,7 +989,8 @@ impl App {
                         title: "Vehicle Attitude",
                         kind: OrthogonalViewKind::Vehicle,
                     });
-                let biases_spec = plot_spec("Biases", trace_refs(&biases), true);
+                let corrections_spec =
+                    plot_spec("Sensor Corrections", trace_refs(&corrections), true);
 
                 let tile_height = overview_tile_height(ui.available_width());
                 let cursor_t_s = self.shared_cursor_t_s;
@@ -1016,7 +1029,7 @@ impl App {
                     }
                     if let Some(t_s) = draw_overview_plot_spec(
                         ui,
-                        &biases_spec,
+                        &corrections_spec,
                         self.max_points_per_trace,
                         hovered_t_s.or(cursor_t_s),
                         self.ghost_data.as_ref(),
@@ -1061,7 +1074,7 @@ impl App {
                         }
                         if let Some(t_s) = draw_overview_plot_spec(
                             &mut cols[0],
-                            &biases_spec,
+                            &corrections_spec,
                             self.max_points_per_trace,
                             hovered_t_s.or(cursor_t_s),
                             self.ghost_data.as_ref(),

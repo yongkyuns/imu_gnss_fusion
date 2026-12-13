@@ -64,7 +64,7 @@ fn parse_initial(line: &str) -> Result<InitialState> {
         lat_deg: fields.number(&["lat", "latitude"])?.unwrap_or(32.0),
         lon_deg: fields.number(&["lon", "longitude"])?.unwrap_or(120.0),
         height_m: fields.number(&["alt", "height", "h"])?.unwrap_or(0.0),
-        vel_body_mps: [
+        vel_car_mps: [
             fields
                 .number(&["vx", "forward_speed", "speed"])?
                 .unwrap_or(0.0),
@@ -134,15 +134,15 @@ fn parse_command(line: &str) -> Result<MotionCommand> {
     let gps_visible = parse_gps_visibility(&tokens, &fields)?;
     let duration_s = parse_duration(&tokens, &fields)?;
     let mut yaw_pitch_roll_cmd_deg = [0.0; 3];
-    let mut body_cmd = [0.0; 3];
+    let mut car_cmd = [0.0; 3];
 
     match tokens[0] {
         "wait" | "hold" | "coast" => {}
         "accelerate" | "accel" => {
-            body_cmd[0] = parse_positional_number(&tokens, 1, "accelerate")?;
+            car_cmd[0] = parse_positional_number(&tokens, 1, "accelerate")?;
         }
         "brake" | "decelerate" => {
-            body_cmd[0] = -parse_positional_number(&tokens, 1, "brake")?.abs();
+            car_cmd[0] = -parse_positional_number(&tokens, 1, "brake")?.abs();
         }
         "turn" => {
             let direction = tokens
@@ -171,7 +171,7 @@ fn parse_command(line: &str) -> Result<MotionCommand> {
                 fields.number(&["pitch", "pitch_rate"])?.unwrap_or(0.0),
                 fields.number(&["roll", "roll_rate"])?.unwrap_or(0.0),
             ];
-            body_cmd = [
+            car_cmd = [
                 fields
                     .number(&["ax", "accel", "forward_accel"])?
                     .unwrap_or(0.0),
@@ -190,7 +190,7 @@ fn parse_command(line: &str) -> Result<MotionCommand> {
     Ok(MotionCommand {
         command_type,
         yaw_pitch_roll_cmd_deg,
-        body_cmd,
+        car_cmd,
         duration_s,
         gps_visible,
     })
@@ -328,9 +328,9 @@ mod tests {
         )?;
         assert_eq!(profile.initial.lat_deg, 32.0);
         assert_eq!(profile.commands.len(), 15);
-        assert_eq!(profile.commands[1].body_cmd[0], 1.0);
+        assert_eq!(profile.commands[1].car_cmd[0], 1.0);
         assert_eq!(profile.commands[3].yaw_pitch_roll_cmd_deg[0], 10.0);
-        assert_eq!(profile.commands[5].body_cmd[0], -1.0);
+        assert_eq!(profile.commands[5].car_cmd[0], -1.0);
         assert_eq!(profile.commands[7].yaw_pitch_roll_cmd_deg[0], -10.0);
         assert!(!profile.commands[7].gps_visible);
         Ok(())

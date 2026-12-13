@@ -7,11 +7,13 @@ use flate2::read::GzDecoder;
 use fusion_tools::datasets::generic_replay::{
     GenericGnssSample, GenericImuSample, fusion_gnss_sample, fusion_imu_sample,
 };
-use fusion_tools::eval::gnss_ins::{as_q64, quat_angle_deg, quat_axis_angle_deg, quat_rotate};
+use fusion_tools::eval::gnss_ins::{
+    as_q64, quat_angle_deg, quat_axis_angle_deg, quat_conj, quat_rotate,
+};
 use fusion_tools::eval::replay::{ReplayEvent, for_each_event};
 use fusion_tools::synthetic::gnss_ins_path::{MotionProfile, PathGenConfig, generate};
 use fusion_tools::visualizer::pipeline::generic::{
-    parse_generic_replay_csvs_with_refs, reference_mount_rpy_to_q_bv,
+    legacy_reference_mount_rpy_to_q_cs, mount_rpy_to_q_cs, parse_generic_replay_csvs_with_refs,
 };
 use sensor_fusion::SensorFusion;
 
@@ -130,14 +132,18 @@ fn coarse_alignment_converges_against_recorded_reference_csvs() -> Result<()> {
                     "{dataset}: no time-matched reference at {}",
                     sample.t_s
                 );
-                let q_reference = reference_mount_rpy_to_q_bv([
+                let q_reference = legacy_reference_mount_rpy_to_q_cs([
                     reference.roll_deg,
                     reference.pitch_deg,
                     reference.yaw_deg,
                 ]);
                 let q_estimate = as_q64(align.mount_quaternion());
                 let error = quat_angle_deg(q_estimate, q_reference);
-                let tilt_error = quat_axis_angle_deg(q_estimate, q_reference, [0.0, 0.0, 1.0]);
+                let tilt_error = quat_axis_angle_deg(
+                    quat_conj(q_estimate),
+                    quat_conj(q_reference),
+                    [0.0, 0.0, 1.0],
+                );
                 assert!(
                     error.is_finite() && tilt_error.is_finite(),
                     "{dataset}: nonfinite mount comparison at {}",
@@ -234,14 +240,14 @@ fn run_align_on_generated_path(
     generated: &fusion_tools::synthetic::gnss_ins_path::GeneratedPath,
     mount_rpy_deg: [f64; 3],
 ) -> Result<AlignRobustnessOutcome> {
-    let q_truth = reference_mount_rpy_to_q_bv(mount_rpy_deg);
+    let q_truth = mount_rpy_to_q_cs(mount_rpy_deg);
     let imu = generated
         .imu
         .iter()
         .map(|sample| GenericImuSample {
             t_s: sample.t_s,
-            gyro_radps: quat_rotate(q_truth, sample.gyro_vehicle_radps),
-            accel_mps2: quat_rotate(q_truth, sample.accel_vehicle_mps2),
+            gyro_radps: quat_rotate(quat_conj(q_truth), sample.gyro_car_radps),
+            accel_mps2: quat_rotate(quat_conj(q_truth), sample.accel_car_mps2),
         })
         .collect::<Vec<_>>();
     let gnss = generated

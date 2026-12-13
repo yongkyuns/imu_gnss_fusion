@@ -35,11 +35,11 @@ typedef struct SensorFusionFfiUpdate {
     bool mount_ready_changed;
     bool navigation_usable;
     bool navigation_started;
-    bool mount_q_bv_valid;
-    /* Active vehicle-to-body mount [w, x, y, z]: coarse estimate before navigation,
+    bool mount_q_cs_valid;
+    /* Active sensor-to-car mount [w, x, y, z]: coarse estimate before navigation,
        current EKF estimate after handoff, or the supplied manual seed before startup.
        mount_ready reports readiness separately from quaternion availability. */
-    float mount_q_bv[4];
+    float mount_q_cs[4];
     uint32_t gnss_event_mask;
 } SensorFusionFfiUpdate;
 
@@ -57,10 +57,10 @@ typedef struct SensorFusionFfiHealth {
     uint32_t tail_samples;
     float mount_tail_drift_deg;
     float mount_tail_std_deg;
-    float gyro_bias_tail_drift_radps;
-    float gyro_bias_tail_std_radps;
-    float accel_bias_tail_drift_mps2;
-    float accel_bias_tail_std_mps2;
+    float gyro_correction_tail_drift_radps;
+    float gyro_correction_tail_std_radps;
+    float accel_correction_tail_drift_mps2;
+    float accel_correction_tail_std_mps2;
     float mount_sigma_max_deg;
     float attitude_sigma_max_deg;
     uint32_t recent_gnss_issue_count;
@@ -69,26 +69,34 @@ typedef struct SensorFusionFfiHealth {
 typedef struct SensorFusionFfiEkfSnapshot {
     bool mount_ready;
     bool initialized;
-    float q0;
-    float q1;
-    float q2;
-    float q3;
+    /* Stored sensor-to-local-NED attitude, scalar first. */
+    float q_ns0;
+    float q_ns1;
+    float q_ns2;
+    float q_ns3;
+    /* Derived car-to-NED attitude q_nc = q_ns * inverse(q_cs). */
+    float q_nc0;
+    float q_nc1;
+    float q_nc2;
+    float q_nc3;
     float vel_n_mps;
     float vel_e_mps;
     float vel_d_mps;
     float pos_n_m;
     float pos_e_m;
     float pos_d_m;
-    float gyro_bias_x_radps;
-    float gyro_bias_y_radps;
-    float gyro_bias_z_radps;
-    float accel_bias_x_mps2;
-    float accel_bias_y_mps2;
-    float accel_bias_z_mps2;
-    float q_bv0;
-    float q_bv1;
-    float q_bv2;
-    float q_bv3;
+    /* Sensor-axis corrections ADDED to raw gyro and accelerometer channels. */
+    float b_wx_radps;
+    float b_wy_radps;
+    float b_wz_radps;
+    float b_fx_mps2;
+    float b_fy_mps2;
+    float b_fz_mps2;
+    /* Sensor-to-car FRD mount, scalar first. */
+    float q_cs0;
+    float q_cs1;
+    float q_cs2;
+    float q_cs3;
     bool position_lla_valid;
     double lat_deg;
     double lon_deg;
@@ -99,7 +107,7 @@ typedef struct SensorFusionFfiAlignProgress {
     /* Available coarse alignment statistics, or a completed manual bypass. */
     bool valid;
     bool coarse_ready;
-    /* Vehicle-local coarse rotation sigmas remain available after EKF handoff.
+    /* Car-local coarse rotation sigmas remain available after EKF handoff.
        They are zero for a manual bypass, which has no coarse covariance estimate. */
     float roll_sigma_deg;
     float pitch_sigma_deg;
@@ -159,11 +167,13 @@ typedef struct SensorFusionFfiTripSummary {
 } SensorFusionFfiTripSummary;
 
 SensorFusionFfi *sensor_fusion_create_ekf_auto(void);
+/* Manual quaternion arguments are scalar-first sensor-to-car FRD q_cs. */
 SensorFusionFfi *sensor_fusion_create_ekf_manual(float qw, float qx, float qy, float qz);
 
 void sensor_fusion_destroy(SensorFusionFfi *handle);
 
 void sensor_fusion_reset_ekf_auto(SensorFusionFfi *handle);
+/* Replaces the manual sensor-to-car FRD q_cs and resets navigation. */
 void sensor_fusion_reset_ekf_manual(SensorFusionFfi *handle, float qw, float qx, float qy, float qz);
 
 bool sensor_fusion_set_harsh_behavior_preset(SensorFusionFfi *handle, uint32_t preset);
@@ -214,6 +224,9 @@ bool sensor_fusion_snapshot_align_progress(
     SensorFusionFfiAlignProgress *out
 );
 
+/* Longitudinal/vertical inputs are gravity-compensated car acceleration.
+ * The lateral input is corrected car-right specific force (passenger side-load,
+ * including bank effects), used by the corner detector and lateral trip summary. */
 uintptr_t sensor_fusion_process_road_event_motion(
     SensorFusionFfi *handle,
     float t_s,

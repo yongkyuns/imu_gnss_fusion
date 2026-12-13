@@ -5,8 +5,8 @@ use std::path::Path;
 #[derive(Clone, Copy, Debug)]
 pub struct ImuSample {
     pub t_s: f64,
-    pub gyro_vehicle_radps: [f64; 3],
-    pub accel_vehicle_mps2: [f64; 3],
+    pub gyro_car_radps: [f64; 3],
+    pub accel_car_mps2: [f64; 3],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -25,7 +25,7 @@ pub struct TruthSample {
     pub lon_deg: f64,
     pub height_m: f64,
     pub vel_ned_mps: [f64; 3],
-    pub q_bn: [f64; 4],
+    pub q_nc: [f64; 4],
 }
 
 pub fn load_imu_samples(
@@ -55,7 +55,7 @@ pub fn load_imu_samples(
     let gyro_is_deg = csv_header_contains(&gyro_path, "deg/s")?;
     let mut out = Vec::with_capacity(time.len());
     for i in 0..time.len() {
-        let gyro_vehicle_radps = if gyro_is_deg {
+        let gyro_car_radps = if gyro_is_deg {
             [
                 gyro[i][0].to_radians(),
                 gyro[i][1].to_radians(),
@@ -66,8 +66,8 @@ pub fn load_imu_samples(
         };
         out.push(ImuSample {
             t_s: time[i],
-            gyro_vehicle_radps,
-            accel_vehicle_mps2: accel[i],
+            gyro_car_radps,
+            accel_car_mps2: accel[i],
         });
     }
     Ok(out)
@@ -121,7 +121,7 @@ pub fn load_truth_samples(data_dir: &Path) -> Result<Vec<TruthSample>> {
             lon_deg: pos[i][1],
             height_m: pos[i][2],
             vel_ned_mps: [vel[i][0], vel[i][1], vel[i][2]],
-            q_bn: [quat[i][0], quat[i][1], quat[i][2], quat[i][3]],
+            q_nc: [quat[i][0], quat[i][1], quat[i][2], quat[i][3]],
         });
     }
     Ok(out)

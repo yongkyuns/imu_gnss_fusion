@@ -62,11 +62,11 @@ pub fn mat_vec(r: [[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
     ]
 }
 
-pub fn quat_rpy_deg(q0: f32, q1: f32, q2: f32, q3: f32) -> (f64, f64, f64) {
-    let qw = q0 as f64;
-    let qx = q1 as f64;
-    let qy = q2 as f64;
-    let qz = q3 as f64;
+pub fn quat_rpy_deg(q_w: f32, q_x: f32, q_y: f32, q_z: f32) -> (f64, f64, f64) {
+    let qw = q_w as f64;
+    let qx = q_x as f64;
+    let qy = q_y as f64;
+    let qz = q_z as f64;
     let sinr_cosp = 2.0 * (qw * qx + qy * qz);
     let cosr_cosp = 1.0 - 2.0 * (qx * qx + qy * qy);
     let roll = sinr_cosp.atan2(cosr_cosp);

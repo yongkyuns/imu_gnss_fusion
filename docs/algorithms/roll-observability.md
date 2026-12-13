@@ -1,196 +1,151 @@
 # Roll And Pitch Observability
 
-This note is the derivation appendix for [](observability.md). It
-explains why pitch is usually easier to observe than absolute mount roll in a
-ground-vehicle IMU/GNSS EKF, and why NHC should not be described as a direct
-mount-roll sensor.
+This derivation uses the current Open Aided Navigation state convention:
+sensor attitude $q_{ns}$, sensor-to-car mounting $q_{cs}$, and left errors
+$\psi_{n\tilde n}$ and $\psi_{c\tilde c}$. It explains why direct mounting
+columns in NHC do not establish absolute mounting-roll observability.
 
-## Implemented Instantaneous NHC
+## Instantaneous Velocity Jacobian
 
-Use local NED `n`, vehicle frame `v`, and raw body frame `b`:
-
-$$
-x_n = C_{nv}x_v,\qquad x_v = C_{nv}^T x_n,
-$$
+Let:
 
 $$
-x_b = C_{bv}x_v,\qquad x_v = C_{bv}^T x_b.
+v^c=C_{cs}C_{ns}^{T}v^n,\qquad C_{cn}=C_{cs}C_{ns}^{T}.
 $$
 
-The relevant nominal state is:
+The left perturbations produce:
 
 $$
-x =
+\delta v^c
+=C_{cn}\delta v^n+C_{cn}[v^n\times]\psi_{n\tilde n}
+-[v^c\times]\psi_{c\tilde c}.
+$$
+
+The lateral and vertical NHC rows select components two and three. For
+$v^c=[V,0,0]^T$, their mounting columns are:
+
+$$
+H_{\mathrm{NHC},\psi_c}=
 \begin{bmatrix}
-q_{nv} & v_n^T & p_n^T & b_g^T & b_a^T & q_{bv}
-\end{bmatrix}^T .
-$$
-
-The implemented NHC pseudo-measurements observe vehicle-frame velocity:
-
-$$
-r_y = -e_y^T C_{nv}^T v_n,
-\qquad
-r_z = -e_z^T C_{nv}^T v_n .
-$$
-
-Their direct measurement Jacobian has attitude and velocity columns:
-
-$$
-H_\mathrm{nhc} =
-\begin{bmatrix}
-H_{\theta_v} & H_{v_n} & 0 & 0 & 0 & 0
+0&0&V\\
+0&-V&0
 \end{bmatrix}.
 $$
 
-In particular:
+Mounting pitch and yaw have direct sensitivity proportional to speed.
+Mounting roll has zero instantaneous sensitivity.
+
+## A Forward-Axis Invariance
+
+Consider a constant car-forward-axis rotation:
 
 $$
-H_{\psi_{bv}} = 0 .
+C_{cs}'=R_x(\eta)C_{cs}.
 $$
 
-Mount correction from NHC is therefore not direct measurement sensitivity. It
-comes from covariance cross terms created by propagation and other updates:
+Keep sensor attitude, navigation, and sensor correction states unchanged.
+Sensor propagation and GNSS predictions are unchanged because they do not
+depend on mounting. If the car velocity satisfies NHC:
 
 $$
-K_{\psi_{bv}} =
-P_{\psi_{bv},\,\theta/v}H_{\theta/v}^T S^{-1}.
+v^{c\prime}=R_x(\eta)[V,0,0]^T=[V,0,0]^T.
 $$
 
-If the cross-covariance is weak or misleading, the NHC residual can stay small
-without uniquely identifying mount roll.
-
-## Propagation-Mediated Roll Intuition
-
-A small roll-only local model is still useful for intuition:
+Forward speed and both zero transverse velocity observations are therefore
+unchanged. Yet derived car attitude changes:
 
 $$
-x_r =
-\begin{bmatrix}
-\delta\phi_v &
-\delta\rho_b &
-\delta b_{ay} &
-\delta b_{az} &
-\delta v_y &
-\delta v_z
-\end{bmatrix}^T ,
+C_{nc}'=C_{ns}C_{cs}'^{T}=C_{nc}R_x(-\eta).
 $$
 
-where $\delta\phi_v$ is vehicle roll error and $\delta\rho_b$ is mount roll error.
+This is the mounting-roll/car-roll ambiguity. It is present even when
+sensor attitude is accurately known. Cross-covariance and repeated
+observations cannot remove an invariance of the measurement model.
 
-For small errors, lateral and vertical vehicle-frame velocity error dynamics can
-have the approximate structure:
+A nonzero numerical roll column caused by sideslip or vertical velocity
+does not automatically provide valid roll information: those motions can
+violate the zero-transverse-velocity constraint itself.
 
-$$
-\delta\dot{v}_y \approx
-g\delta\phi_v - g\delta\rho_b - \delta b_{ay} + w_y,
-$$
+## Planar Turn Constraint
 
-$$
-\delta\dot{v}_z \approx
--a_y\delta\rho_b - \delta b_{az} + w_z .
-$$
-
-The important invariant is the structure, not the sign convention:
-
-- lateral velocity tends to see a difference between vehicle roll and mount
-  roll;
-- vertical velocity can contain a mount-roll term proportional to lateral
-  acceleration;
-- both channels are entangled with accelerometer bias and vehicle/road roll.
-
-Over a short interval, this intuition may be written as interval sensitivity:
+Coarse alignment makes an additional angular-motion assumption:
 
 $$
-\delta v_y(\Delta t) \sim
-(g\delta\phi_v - g\delta\rho_b - \delta b_{ay})\Delta t,
+\omega^c=C_{cs}\bar{\tilde\omega}_{is},\qquad
+\omega_x^c\simeq0,\quad\omega_y^c\simeq0.
 $$
 
-$$
-\delta v_z(\Delta t) \sim
-(-a_y\delta\rho_b - \delta b_{az})\Delta t.
-$$
-
-This is not the implemented instantaneous NHC row Jacobian. It describes how
-prediction can create covariance coupling that later lets NHC move mount states.
-
-## Pitch Channel
-
-A pitch-only state has the analogous form:
+Near a planar turn $\omega^c=[0,0,\Omega]^T$, the tilt Jacobian is:
 
 $$
-x_p =
-\begin{bmatrix}
-\delta\theta_v &
-\delta\pi_b &
-\delta b_{ax} &
-\delta b_{az} &
-\delta v_x &
-\delta v_z
-\end{bmatrix}^T .
+H_{\mathrm{turn},\mathrm{tilt}}=
+\begin{bmatrix}0&\Omega\\-\Omega&0\end{bmatrix}.
 $$
 
-Pitch affects longitudinal and vertical dynamics. During acceleration/braking,
-GNSS velocity changes and optional vehicle speed make pitch mount errors visible
-because the forward axis is excited and externally constrained. Gravity also
-provides strong tilt information during stationary periods.
+It has rank two when $\Omega\ne0$. The turn assumption therefore supplies
+information absent from pure velocity NHC. Coarse alignment uses it only
+for tilt; its acceleration-heading update is constrained to yaw.
 
-This is why pitch usually converges more reliably than roll in ordinary driving.
+The constraint assumes the car angular rate follows the modeled yaw axis.
+Bank transitions, suspension roll/pitch, and persistent transverse gyro
+offsets can violate that assumption. During repeated similar one-sign turns,
+a transverse offset produces apparent tilt of order
+$\|b_{\omega,\perp}\|/|\Omega|$.
 
-## Information Strength
+## Flat-Road Car-Roll Prior
 
-Roll information depends on motion regime:
-
-| Regime | Roll effect |
-| --- | --- |
-| Stationary | gravity constrains body tilt but not yaw or road bank decomposition |
-| Straight constant speed | weak roll excitation |
-| Acceleration/braking | strong pitch/yaw cues, limited roll cue |
-| Flat turns | lateral acceleration can help if bank is known or small |
-| Banked turns | mount roll and road/vehicle roll can trade |
-
-The practical roll nullspace is a forward-axis gauge: a change in vehicle roll
-can be offset by a corresponding change in mount roll while preserving many
-body-frame measurements and NHC residuals.
-
-## Bias And Covariance Effects
-
-Accelerometer bias and covariance coupling can make roll appear to improve
-without being uniquely identified. Diagnostics should separate:
-
-- direct measurement sensitivity;
-- propagation-mediated covariance coupling;
-- assumptions such as flat-road roll priors;
-- real excitation from lateral acceleration and changing attitude.
-
-## Vehicle-Roll Prior
-
-The implemented vehicle-roll prior observes:
+The runtime's optional prior is:
 
 $$
-\operatorname{roll}(q_{nv}) \approx 0 .
+h_\phi=\operatorname{roll}(C_{ns}C_{cs}^{T})\simeq0.
 $$
 
-`SensorFusion` enables this by default with variance density
-$r_\mathrm{vehicle\_roll\_prior}=0.1$; $0$ disables it. It is applied only at eligible
-NHC epochs and scaled by the NHC observation interval.
+Let $\phi,\theta$ be car roll and pitch, and define:
 
-Its direct Jacobian is over vehicle-attitude error states only. It anchors the
-vehicle-roll side of the vehicle/mount roll split, and covariance coupling can
-then move mount states. This is useful on mostly flat roads, but not bank-safe:
-sustained bank can be converted into mount error if the prior is trusted too
-strongly.
+$$
+j_\phi=[1,\sin\phi\tan\theta,\cos\phi\tan\theta].
+$$
 
-## Replay Diagnostic
+The car-local attitude error is:
 
-A roll diagnostic should report:
+$$
+\psi_c^{\mathrm{att}}=C_{cn}\psi_{n\tilde n}-\psi_{c\tilde c},
+$$
 
-- NHC innovation and NIS by channel;
-- direct NHC mount Jacobian norm;
-- propagation-mediated mount correction;
-- vehicle-roll prior contribution;
-- mount/vehicle roll covariance and correlation;
-- performance on banked and flat synthetic cases.
+so the direct Jacobian blocks are:
 
-The key failure case to keep visible is a banked maneuver where align or EKF can
-absorb true road/vehicle roll into mount roll while keeping residuals plausible.
+$$
+H_{\phi,\psi_n}=j_\phi C_{cn},\qquad
+H_{\phi,\psi_c}=-j_\phi.
+$$
+
+This prior breaks the forward-axis invariance by assuming car roll.
+It does not measure road bank. Strongly trusting it on a banked road can
+shift the bank error into the mounting state.
+
+## Pitch And Correction-Offset Coupling
+
+The forward velocity direction directly constrains mounting pitch and yaw
+when sensor attitude and GNSS velocity are informative. GNSS acceleration
+also constrains sensor tilt through inertial propagation. Sensor correction
+offsets can resemble attitude error over short or weakly excited intervals,
+so the full navigation/calibration covariance matters.
+
+Coarse gravity initialization is only a down-direction hypothesis. It cannot
+separate sustained translational acceleration, road grade or bank from
+mounting tilt without subsequent informative motion and applicable
+constraints.
+
+## Diagnostic Requirements
+
+A useful replay report distinguishes:
+
+- sensor attitude, derived car attitude, and sensor-to-car mounting error;
+- direct mounting Jacobian sensitivity and covariance-mediated correction;
+- velocity NHC, planar-turn constraints, and the flat-road prior;
+- offset uncertainty and attitude/mount cross-covariance;
+- flat, banked and one-sign-turn cases against independent references.
+
+A small residual or covariance is evidence of agreement with the selected
+model. Physical mounting accuracy requires a separate reference or an
+independent calibration constraint.

@@ -18,7 +18,7 @@ pub struct InitialState {
     pub lat_deg: f64,
     pub lon_deg: f64,
     pub height_m: f64,
-    pub vel_body_mps: [f64; 3],
+    pub vel_car_mps: [f64; 3],
     pub yaw_pitch_roll_deg: [f64; 3],
 }
 
@@ -26,7 +26,7 @@ pub struct InitialState {
 pub struct MotionCommand {
     pub command_type: u8,
     pub yaw_pitch_roll_cmd_deg: [f64; 3],
-    pub body_cmd: [f64; 3],
+    pub car_cmd: [f64; 3],
     pub duration_s: f64,
     pub gps_visible: bool,
 }
@@ -267,14 +267,14 @@ pub fn generate(profile: &MotionProfile, cfg: PathGenConfig) -> Result<Generated
         profile.initial.height_m,
     ];
     let mut pos_delta_n = [0.0; 3];
-    let mut vel_b = profile.initial.vel_body_mps;
+    let mut vel_c = profile.initial.vel_car_mps;
     let mut att = [
         profile.initial.yaw_pitch_roll_deg[0] * D2R,
         profile.initial.yaw_pitch_roll_deg[1] * D2R,
         profile.initial.yaw_pitch_roll_deg[2] * D2R,
     ];
-    let mut c_nb = transpose3(euler2dcm_zyx(att));
-    let mut vel_n = mat3_vec(c_nb, vel_b);
+    let mut c_nc = transpose3(euler2dcm_zyx(att));
+    let mut vel_n = mat3_vec(c_nc, vel_c);
 
     let sample_capacity = profile
         .commands
@@ -287,7 +287,7 @@ pub fn generate(profile: &MotionProfile, cfg: PathGenConfig) -> Result<Generated
 
     let mut sim_count = 0usize;
     let mut att_dot = [0.0; 3];
-    let mut vel_dot_b = [0.0; 3];
+    let mut vel_dot_c = [0.0; 3];
     let mut acc_sum = [0.0; 3];
     let mut gyro_sum = [0.0; 3];
 
@@ -298,23 +298,23 @@ pub fn generate(profile: &MotionProfile, cfg: PathGenConfig) -> Result<Generated
         let command_sim_cycles =
             (command.duration_s * out_freq * cfg.sim_osr as f64).round() as usize;
         let sim_count_max = sim_count + command_sim_cycles;
-        let motion = parse_motion_command(command, att, vel_b);
+        let motion = parse_motion_command(command, att, vel_c);
         let mut att_com_filt = att;
-        let mut vel_com_b_filt = vel_b;
+        let mut vel_com_c_filt = vel_c;
         let mut complete = false;
 
         while sim_count < sim_count_max && !complete {
             if command.command_type == 1 {
                 att_dot = add3(scale3(att_dot, alpha), scale3(motion.att, 1.0 - alpha));
-                vel_dot_b = add3(scale3(vel_dot_b, alpha), scale3(motion.vel, 1.0 - alpha));
+                vel_dot_c = add3(scale3(vel_dot_c, alpha), scale3(motion.vel, 1.0 - alpha));
             } else {
                 att_com_filt = add3(scale3(att_com_filt, alpha), scale3(motion.att, 1.0 - alpha));
-                vel_com_b_filt = add3(
-                    scale3(vel_com_b_filt, alpha),
+                vel_com_c_filt = add3(
+                    scale3(vel_com_c_filt, alpha),
                     scale3(motion.vel, 1.0 - alpha),
                 );
-                vel_dot_b = div3(sub3(vel_com_b_filt, vel_b), dt);
-                clamp3(&mut vel_dot_b, cfg.max_accel_mps2);
+                vel_dot_c = div3(sub3(vel_com_c_filt, vel_c), dt);
+                clamp3(&mut vel_dot_c, cfg.max_accel_mps2);
 
                 let mut att_dot_dot = add3(
                     scale3(sub3(motion.att, att), kp),
@@ -325,7 +325,7 @@ pub fn generate(profile: &MotionProfile, cfg: PathGenConfig) -> Result<Generated
                 clamp3(&mut att_dot, cfg.max_angular_rate_radps);
 
                 if norm3(sub3(att, motion.att)) < att_converge_threshold
-                    && norm3(sub3(vel_b, motion.vel)) < vel_converge_threshold
+                    && norm3(sub3(vel_c, motion.vel)) < vel_converge_threshold
                 {
                     complete = true;
                 }
@@ -333,14 +333,14 @@ pub fn generate(profile: &MotionProfile, cfg: PathGenConfig) -> Result<Generated
 
             let sensor = calc_true_sensor_output(
                 add3(pos_n, pos_delta_n),
-                vel_b,
+                vel_c,
                 att,
-                c_nb,
-                vel_dot_b,
+                c_nc,
+                vel_dot_c,
                 att_dot,
             );
-            acc_sum = add3(acc_sum, sensor.accel_body_mps2);
-            gyro_sum = add3(gyro_sum, sensor.gyro_body_radps);
+            acc_sum = add3(acc_sum, sensor.accel_car_mps2);
+            gyro_sum = add3(gyro_sum, sensor.gyro_car_radps);
 
             if sim_count.is_multiple_of(sim_osr) {
                 let t_s = sim_count as f64 / out_freq;
@@ -350,8 +350,8 @@ pub fn generate(profile: &MotionProfile, cfg: PathGenConfig) -> Result<Generated
                 let euler = euler_angle_range_three_axis(att);
                 imu.push(ImuSample {
                     t_s,
-                    gyro_vehicle_radps: gyro_avg,
-                    accel_vehicle_mps2: acc_avg,
+                    gyro_car_radps: gyro_avg,
+                    accel_car_mps2: acc_avg,
                 });
                 truth.push(TruthSample {
                     t_s,
@@ -359,7 +359,7 @@ pub fn generate(profile: &MotionProfile, cfg: PathGenConfig) -> Result<Generated
                     lon_deg: pos[1] / D2R,
                     height_m: pos[2],
                     vel_ned_mps: vel_n,
-                    q_bn: euler2quat_zyx(euler),
+                    q_nc: euler2quat_zyx(euler),
                 });
                 acc_sum = [0.0; 3];
                 gyro_sum = [0.0; 3];
@@ -377,16 +377,16 @@ pub fn generate(profile: &MotionProfile, cfg: PathGenConfig) -> Result<Generated
             }
 
             pos_delta_n = add3(pos_delta_n, scale3(sensor.pos_dot_n, dt));
-            vel_b = add3(vel_b, scale3(vel_dot_b, dt));
+            vel_c = add3(vel_c, scale3(vel_dot_c, dt));
             att = add3(att, scale3(att_dot, dt));
-            c_nb = transpose3(euler2dcm_zyx(att));
-            vel_n = mat3_vec(c_nb, vel_b);
+            c_nc = transpose3(euler2dcm_zyx(att));
+            vel_n = mat3_vec(c_nc, vel_c);
             sim_count += 1;
         }
 
         if complete {
             att_dot = [0.0; 3];
-            vel_dot_b = [0.0; 3];
+            vel_dot_c = [0.0; 3];
         }
     }
 
@@ -452,8 +452,8 @@ fn add_imu_noise(
         .enumerate()
         .map(|(i, sample)| {
             let t = i as f64 * dt;
-            let mut gyro = sample.gyro_vehicle_radps;
-            let mut accel = sample.accel_vehicle_mps2;
+            let mut gyro = sample.gyro_car_radps;
+            let mut accel = sample.accel_car_mps2;
             for axis in 0..3 {
                 gyro[axis] += noise.gyro.bias[axis]
                     + gyro_drift[i][axis]
@@ -466,8 +466,8 @@ fn add_imu_noise(
             }
             ImuSample {
                 t_s: sample.t_s,
-                gyro_vehicle_radps: gyro,
-                accel_vehicle_mps2: accel,
+                gyro_car_radps: gyro,
+                accel_car_mps2: accel,
             }
         })
         .collect()
@@ -575,7 +575,7 @@ fn parse_motion_command(command: &MotionCommand, att: [f64; 3], vel: [f64; 3]) -
         command.yaw_pitch_roll_cmd_deg[1] * D2R,
         command.yaw_pitch_roll_cmd_deg[2] * D2R,
     ];
-    let cmd_vel = command.body_cmd;
+    let cmd_vel = command.car_cmd;
     match command.command_type {
         1 | 2 => ParsedMotion {
             att: cmd_att,
@@ -602,20 +602,20 @@ fn parse_motion_command(command: &MotionCommand, att: [f64; 3], vel: [f64; 3]) -
 
 #[derive(Clone, Copy, Debug)]
 struct SensorOutput {
-    accel_body_mps2: [f64; 3],
-    gyro_body_radps: [f64; 3],
+    accel_car_mps2: [f64; 3],
+    gyro_car_radps: [f64; 3],
     pos_dot_n: [f64; 3],
 }
 
 fn calc_true_sensor_output(
     pos_n: [f64; 3],
-    vel_b: [f64; 3],
+    vel_c: [f64; 3],
     att: [f64; 3],
-    c_nb: [[f64; 3]; 3],
-    vel_dot_b: [f64; 3],
+    c_nc: [[f64; 3]; 3],
+    vel_dot_c: [f64; 3],
     att_dot: [f64; 3],
 ) -> SensorOutput {
-    let vel_n = mat3_vec(c_nb, vel_b);
+    let vel_n = mat3_vec(c_nc, vel_c);
     let earth = geo_param(pos_n);
     let rm_effective = earth.rm + pos_n[2];
     let rn_effective = earth.rn + pos_n[2];
@@ -628,28 +628,28 @@ fn calc_true_sensor_output(
     let w_ie_n = [earth.w_ie * earth.cl, 0.0, -earth.w_ie * earth.sl];
 
     let (sh, ch) = att[0].sin_cos();
-    let w_nb_n = [
-        -sh * att_dot[1] + c_nb[0][0] * att_dot[2],
-        ch * att_dot[1] + c_nb[1][0] * att_dot[2],
-        att_dot[0] + c_nb[2][0] * att_dot[2],
+    let w_nc_n = [
+        -sh * att_dot[1] + c_nc[0][0] * att_dot[2],
+        ch * att_dot[1] + c_nc[1][0] * att_dot[2],
+        att_dot[0] + c_nc[2][0] * att_dot[2],
     ];
-    let _vel_dot_n = add3(mat3_vec(c_nb, vel_dot_b), cross3(w_nb_n, vel_n));
+    let _vel_dot_n = add3(mat3_vec(c_nc, vel_dot_c), cross3(w_nc_n, vel_n));
     let pos_dot_n = [
         vel_n[0] / rm_effective,
         vel_n[1] / rn_effective / earth.cl,
         -vel_n[2],
     ];
 
-    let c_bn = transpose3(c_nb);
-    let gyro = mat3_vec(c_bn, add3(add3(w_nb_n, w_en_n), w_ie_n));
-    let w_ie_b = mat3_vec(c_bn, w_ie_n);
+    let c_cn = transpose3(c_nc);
+    let gyro = mat3_vec(c_cn, add3(add3(w_nc_n, w_en_n), w_ie_n));
+    let w_ie_c = mat3_vec(c_cn, w_ie_n);
     let acc = sub3(
-        add3(vel_dot_b, cross3(add3(w_ie_b, gyro), vel_b)),
-        mat3_vec(c_bn, gravity),
+        add3(vel_dot_c, cross3(add3(w_ie_c, gyro), vel_c)),
+        mat3_vec(c_cn, gravity),
     );
     SensorOutput {
-        accel_body_mps2: acc,
-        gyro_body_radps: gyro,
+        accel_car_mps2: acc,
+        gyro_car_radps: gyro,
         pos_dot_n,
     }
 }

@@ -1,270 +1,707 @@
 \documentclass[11pt]{article}
 \usepackage[margin=1in]{geometry}
-\usepackage{amsmath,amssymb,bm}
+\usepackage{amsmath,amssymb}
 \usepackage[T1]{fontenc}
-\usepackage[utf8]{inputenc}
 \usepackage{lmodern}
-\usepackage{booktabs}
-\usepackage{longtable}
-\usepackage{array}
-\usepackage{enumitem}
+\usepackage{booktabs,longtable,array,calc}
+\usepackage{xurl}
 \usepackage{hyperref}
-
-\title{EKF Algorithm Formulation}
+\setlength{\emergencystretch}{2em}
+\providecommand{\tightlist}{\setlength{\itemsep}{0pt}\setlength{\parskip}{0pt}}
+\title{Local-NED EKF Formulation}
 \author{sensor\_fusion documentation}
-\date{\today}
-
-\newcommand{\R}{\mathbb{R}}
-\newcommand{\T}{^{T}}
-\newcommand{\crossmat}[1]{\left[#1\right]_\times}
-\newcommand{\dq}{\delta q}
-\newcommand{\dt}{\Delta t}
-
+\date{}
 \begin{document}
 \maketitle
-\tableofcontents
+{\small\tableofcontents}
 \newpage
+\section{Scope}\label{scope}
 
-\section{Scope}
+The runtime is an 18-coordinate error-state INS/GNSS filter in local
+NED, using Open Aided Navigation's sensor/car frames, sensor-attitude
+state, sensor-to-car mounting rotation, added IMU correction offsets,
+and destination-frame left rotation errors. The nominal state has 20
+scalars.
 
-This document describes the runtime EKF implemented by
-\path{sensor_fusion/src/ekf/} and the included generated model files. The
-filter estimates the NED-frame attitude with respect to the vehicle frame,
-velocity, position, IMU biases, and the physical vehicle-to-body mount used
-during inertial propagation.
-It is the primary runtime inertial/GNSS filter behind \texttt{SensorFusion}.
+The \texttt{SensorFusion} facade owns local anchoring, input dispatch,
+update staging, NHC scheduling, sleep/reseed policy, and diagnostics.
+The \texttt{ekf} module owns propagation, measurement updates,
+injection, and covariance reset. For conventions, see
+\href{frames.md}{Frames, Quaternions, And Errors}. The 21-coordinate
+target design (\path{docs/navigation-filter-formulation.tex}) adds
+ECEF propagation, timing and lever states; the runtime equations below
+describe the current implementation.
 
-\section{Frames and Mount Sources}
+\section{State Ordering}\label{state-ordering}
 
-\begin{longtable}{>{\raggedright\arraybackslash}p{0.12\linewidth} >{\raggedright\arraybackslash}p{0.78\linewidth}}
-\toprule
-\textbf{Symbol} & \textbf{Meaning} \\
-\midrule
-\(n\) & Local NED frame. EKF position and velocity states are in this frame. \\
-\(b\) & Raw IMU body frame. \\
-\(v\) & Physical vehicle frame, FRD: forward, right, down. \\
-\bottomrule
+The nominal state and local error are:
+
+\[
+\begin{aligned}
+z&=\operatorname{col}(x^n,v^n,q_{ns},b_f,b_\omega,q_{cs}),\\
+\delta z&=\operatorname{col}(\delta x^n,\delta v^n,
+\psi_{n\tilde n},\delta b_f,\delta b_\omega,\psi_{c\tilde c}).
+\end{aligned}
+\]
+
+\begin{longtable}[]{@{}ll@{}}
+\toprule\noalign{}
+Rust indices & Error \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+\texttt{0:2} & position \(\delta x^n\) \\
+\texttt{3:5} & velocity \(\delta v^n\) \\
+\texttt{6:8} & sensor-attitude left error \(\psi_{n\tilde n}\) in NED \\
+\texttt{9:11} & specific-force correction \(\delta b_f\) in sensor
+axes \\
+\texttt{12:14} & gyro correction \(\delta b_\omega\) in sensor axes \\
+\texttt{15:17} & mounting left error \(\psi_{c\tilde c}\) in car axes \\
 \end{longtable}
 
-Rotations follow
-\begin{equation}
-  x_a=C_{ab}x_b,\qquad R(q_{ab})=C_{ab},\qquad
-  R(q_1\otimes q_2)=R(q_1)R(q_2).
-\end{equation}
-The align filter supplies a physical vehicle-to-body mount. In the Rust field
-layout this mount is stored in \path{q_bv0..q_bv3}, but its formulation meaning
-is \(q_{bv}\):
-\begin{equation}
-  C_{bv}=R(q_{bv}),\qquad x_b=C_{bv}x_v,\qquad
-  C_{vb}=C_{bv}\T,\qquad x_v=C_{vb}x_b .
-\end{equation}
-The fusion facade exposes a single mount mode. In \texttt{MountMode::Auto},
-Align seeds \(q_{bv}\) and the EKF continues estimating mount internally. In
-\texttt{MountMode::Manual}, the caller supplies a fixed \(q_{bv}\) and EKF
-mount states are frozen.
+\texttt{q\_\allowbreak{}ns0..q\_\allowbreak{}ns3} store sensor attitude; \texttt{q\_\allowbreak{}cs0..q\_\allowbreak{}cs3}
+store sensor-to-car mount. The \path{b_fx/b_fy/b_fz} and
+\path{b_wx/b_wy/b_wz} fields are offsets added to the measured
+sensor channels. Position and velocity fields remain local NED. Car
+attitude and velocity are derived:
 
-\section{Nominal and Error States}
+\[
+q_{nc}=q_{ns}*q_{cs}^{-1},\qquad
+v^c=C_{cs}C_{ns}^{T}v^n.
+\]
 
-The nominal state has 20 scalar components:
-\begin{equation}
-  x=
-  \begin{bmatrix}
-  q_{nv} & v_n\T & p_n\T & b_g\T & b_a\T & q_{bv}
-\end{bmatrix}\T ,
-\end{equation}
-where \(q_{nv}\) rotates vehicle-frame vectors into NED, \(v_n\) is NED
-velocity, \(p_n\) is local NED position, \(b_g\) and \(b_a\) are additive gyro
-and accelerometer corrections in the raw IMU body frame, and \(q_{bv}\) is the
-physical vehicle-to-body mount.
+The 15 process-noise coordinates have three axes each, ordered as:
 
-The 18-dimensional error state is
-\begin{equation}
-  \delta x =
-  \begin{bmatrix}
-  \delta\theta_v &
-  \delta v_n &
-  \delta p_n &
-  \delta b_g &
-  \delta b_a &
-  \delta\psi_{bv}
-  \end{bmatrix}\T .
-\end{equation}
-The Rust index order is:
-\begin{center}
-\begin{tabular}{ll}
-\toprule
-Indices & Error component \\
-\midrule
-0..2 & vehicle-attitude small angle \(\delta\theta_v\) \\
-3..5 & velocity error \(\delta v_n\) \\
-6..8 & position error \(\delta p_n\) \\
-9..11 & gyro-bias error \(\delta b_g\) \\
-12..14 & accelerometer-bias error \(\delta b_a\) \\
-15..17 & vehicle-to-body mount error \(\delta\psi_{bv}\) \\
-\bottomrule
-\end{tabular}
-\end{center}
+\[
+\nu=\operatorname{col}(\nu_{\Delta f_s},\nu_{\Delta\alpha_s},
+\nu_{b_f},\nu_{b_\omega},\nu_{\psi_c}).
+\]
 
-\section{Nominal Propagation}
+\section{Nominal Propagation}\label{nominal-propagation}
 
-The EKF consumes one-sample raw body-frame IMU increments:
-\begin{equation}
-  u_k = \{\Delta\theta_b,\Delta v_b,\dt\}.
-\end{equation}
-Bias-corrected increments are
-\begin{equation}
-  \Delta\theta_b^c=\Delta\theta_b-b_g\dt,\qquad
-  \Delta v_b^c=\Delta v_b-b_a\dt .
-\end{equation}
-The current mount rotates them into the vehicle frame:
-\begin{equation}
-  \Delta\theta_v^c=C_{vb}\Delta\theta_b^c,\qquad
-  \Delta v_v^c=C_{vb}\Delta v_b^c,\qquad C_{vb}=C_{bv}\T .
-\end{equation}
-The generated nominal equations implement
-\begin{align}
-  q_{nv}^{+} &= \operatorname{normalize}\left(q_{nv}^{-}\otimes
-  \dq(\Delta\theta_v^c)\right),\\
-  v_n^{+} &= v_n^{-}+C_{nv}\Delta v_v^c+g_n\dt,\qquad
-  C_{nv}=R(q_{nv}^{+}),\\
-  p_n^{+} &= p_n^{-}+v_n^{+}\dt,\\
-  b_g^{+}&=b_g^{-},\qquad b_a^{+}=b_a^{-},\qquad q_{bv}^{+}=q_{bv}^{-},
-\end{align}
-with \(g_n=[0,0,9.80665]\T\) in NED.
+The facade forms sensor-frame increments from adjacent raw samples:
 
-\section{Error-State Propagation}
+\[
+\Delta\alpha_s=\tilde\omega_{is}\Delta t,\qquad
+\Delta f_s=\tfrac12(\tilde f_{s,k-1}+\tilde f_{s,k})\Delta t.
+\]
 
-The covariance prediction uses generated discrete matrices:
-\begin{equation}
-  \delta x_{k+1}=F_k\delta x_k+G_kw_k,
-  \qquad
-  P_{k+1}^{-}=F_kP_k^{+}F_k\T+G_kQ_kG_k\T .
-\end{equation}
-The 15-noise vector is
-\begin{equation}
-  w=
-  \begin{bmatrix}
-  n_g & n_a & n_{bg} & n_{ba} & n_m
-  \end{bmatrix}\T .
-\end{equation}
-The diagonal covariance entries assembled at runtime are
-\begin{equation}
-  Q_k=\operatorname{diag}\left(
-  \sigma_g^2\dt^2 I_3,\,
-  \sigma_a^2\dt^2 I_3,\,
-  \sigma_{bg}^2\dt I_3,\,
-  \sigma_{ba}^2\dt I_3,\,
-  \sigma_m^2\dt I_3
-  \right).
-\end{equation}
-If mount states are frozen, the mount random-walk block is set to zero
-and the mount covariance rows/columns are cleared.
+Local Earth-rate and transport-rate terms are removed from angular rate
+before the generated model. The facade applies the matching
+Coriolis/transport velocity correction after prediction.
 
-\section{Measurement Updates}
+Correction offsets are added in sensor axes:
 
-Scalar observations use
-\begin{align}
-  r &= z-h(\hat x),\\
-  S &= HPH\T+R,\\
-  K &= PH\T S^{-1},\\
-  \delta x &= Kr .
-\end{align}
-Covariance is updated with a scalar Joseph-form expression. The lateral and
-vertical NHC rows may be fused as one sequential two-row batch so the second
-row sees the covariance and accumulated correction from the first row.
+\[
+\hat{\Delta\alpha}_s=\Delta\alpha_s+b_\omega\Delta t,\qquad
+\hat{\Delta f}_s=\Delta f_s+b_f\Delta t.
+\]
 
-\subsection{GNSS Position and Velocity}
+The current first-order prediction is:
 
-GNSS position and velocity are local NED:
-\begin{align}
-  h_p(x)&=p_n,& H_p&=\begin{bmatrix}0&0&I_3&0&0&0\end{bmatrix},\\
-  h_v(x)&=v_n,& H_v&=\begin{bmatrix}0&I_3&0&0&0&0\end{bmatrix}.
-\end{align}
-The generated GNSS rows have no direct mount Jacobian. The runtime has
-optional mount update scales for GNSS rows; with the current generated \(H\)
-these only affect mount updates induced through covariance cross-correlation.
-The default public \path{fuse_gps} path passes zero scales.
+\[
+\begin{aligned}
+x^{n,+}&=x^n+v^n\Delta t,\\
+v^{n,+}&=v^n+C_{ns}\hat{\Delta f}_s+g^n\Delta t,\\
+q_{ns}^{+}&=\operatorname{normalize}
+\left(q_{ns}*\delta q(\hat{\Delta\alpha}_s)\right).
+\end{aligned}
+\]
 
-\subsection{Zero Velocity}
+Here \(\delta q(a)=\operatorname{normalize}([1,a^T/2]^T)\). Position and
+velocity use the pre-propagation nominal values. Correction offsets and
+\(q_{cs}\) are constant in the nominal prediction, with their configured
+random-walk covariance. Mounting enters car observations and outputs; it
+does not enter sensor-attitude mechanization.
 
-The zero-velocity pseudo-measurement is a GNSS-velocity-shaped update:
-\begin{equation}
-  z_v=0,\qquad h_v(x)=v_n .
-\end{equation}
-It does not directly observe mount because it is expressed in NED, not in
-vehicle coordinates.
+The target paper specifies Heun integration, ECEF gravity, exact
+finite-angle corrections, and additional states. Those changes are not
+implied by this notation and state-coordinate migration.
 
-\subsection{Vehicle Speed and NHC}
+\section{Jacobian Generation}\label{jacobian-generation}
 
-Predicted vehicle-frame velocity is
-\begin{equation}
-  v_v=C_{nv}\T v_n .
-\end{equation}
-The optional wheel/CAN speed measurement observes
-\begin{equation}
-  h_x(x)=e_x\T v_v .
-\end{equation}
-The non-holonomic constraints use zero lateral and vertical vehicle velocity:
-\begin{equation}
-  h_y(x)=e_y\T v_v\approx 0,\qquad
-  h_z(x)=e_z\T v_v\approx 0 .
-\end{equation}
-Because mount is already part of propagation, these instantaneous vehicle-speed
-rows have no direct mount Jacobian:
-\begin{equation}
-  \frac{\partial(e_i\T v_v)}{\partial\delta\psi_{bv}} = 0,\qquad i\in\{x,y,z\}.
-\end{equation}
-Mount is corrected through propagation-induced covariance with attitude and
-velocity.
+\texttt{formulation.py} defines a perturb--propagate--extract
+construction:
 
-\section{Injection and Covariance Reset}
+\begin{enumerate}
+\def\labelenumi{\arabic{enumi}.}
+\tightlist
+\item
+  Form a true state using additive errors and left quaternion errors.
+\item
+  Propagate nominal and perturbed states through the same normalized
+  discrete mechanization.
+\item
+  Add interval sensor noise and calibration random walks.
+\item
+  Extract the next true-minus-nominal error in the stated frames.
+\item
+  Differentiate at zero error and zero noise.
+\end{enumerate}
 
-After each update the error state is injected:
-\begin{align}
-  q_{nv}^{+} &= q_{nv}^{-}\otimes\dq(\delta\theta_v),\\
-  v_n^{+} &= v_n^{-}+\delta v_n,\qquad
-  p_n^{+}=p_n^{-}+\delta p_n,\\
-  b_g^{+} &= b_g^{-}+\delta b_g,\qquad
-  b_a^{+}=b_a^{-}+\delta b_a,\\
-  q_{bv}^{+} &= \dq(\delta\psi_{bv})\otimes q_{bv}^{-}.
-\end{align}
-Both quaternions are normalized. The attitude and mount covariance
-blocks are reset with
-\begin{equation}
-  G_r(\delta\theta)\simeq I-\frac{1}{2}\crossmat{\delta\theta}.
-\end{equation}
-The complete reset matrix is block diagonal with \(G_r\) on the attitude and mount
-blocks and identity elsewhere:
-\begin{equation}
-  P^{+}\leftarrow G_{\mathrm{reset}}P^{+}G_{\mathrm{reset}}\T .
-\end{equation}
+Thus:
 
-\section{Initialization and Mount Modes}
+\[
+F_k=\left.\frac{\partial\delta z_{k+1}}{\partial\delta z_k}\right|_0,
+\qquad
+G_k=\left.\frac{\partial\delta z_{k+1}}{\partial\nu_k}\right|_0,
+\qquad
+P^+=FPF^T+GQG^T.
+\]
 
-At GNSS initialization the filter sets \(q_{nv}\) from GNSS heading or horizontal
-velocity course, copies GNSS NED position and velocity into \(p_n,v_n\), sets
-biases to zero, and initializes \(q_{bv}\) from Align in auto mode or from the
-caller/reference source in manual mode. Covariance is diagonal with
-configuration-controlled bias and mount variances.
+These are discrete matrices, including the quaternion normalization used
+by prediction. The runtime uses their generated sparse row supports.
 
-The fusion facade controls the mount mode:
-\begin{itemize}[leftmargin=1.5em]
-\item \textbf{Auto}: Align seeds \(q_{bv}\) when the EKF initializes; the EKF
-then estimates mount states internally.
-\item \textbf{Manual}: a supplied or reference \(q_{bv}\) is used as a fixed
-mount and EKF mount states are frozen.
+Accelerometer and gyro white-noise intensities contribute variance
+proportional to \(\Delta t\). Offset-random-walk columns of \(G\)
+include \(\Delta t\), so their diagonal \(Q\) entries use intensity
+divided by \(\Delta t\). Mount random-walk columns use identity and
+their \(Q\) entries use intensity times \(\Delta t\); they are zero when
+mount estimation is frozen. See \href{ekf-matrices.md}{EKF Matrices And
+Measurement Jacobians} for the matrix structure and observation
+Jacobians.
+
+\section{Scalar And Sequential
+Updates}\label{scalar-and-sequential-updates}
+
+Every observation uses measured-minus-predicted residual and the same
+true-minus-nominal error:
+
+\[
+r=y-h(z),\qquad
+H=\left.\frac{\partial h(z\oplus\delta z)}{\partial\delta z}\right|_0,
+\qquad
+S=HPH^T+R,\quad K=PH^T/S.
+\]
+
+Standalone scalar updates use Joseph covariance:
+
+\[
+P^{\mathrm{updated}}=(I-KH)P(I-KH)^T+KRK^T.
+\]
+
+GNSS/NHC batches linearize their rows at one nominal state and
+accumulate correction using \(r_i^\star=r_i-H_i\widehat{\delta z}\).
+Their covariance update uses the actual gain after any mounting-gain
+restriction:
+
+\[
+u=PH^T,\qquad
+P^{\mathrm{updated}}=P-Ku^T-uK^T+S K K^T.
+\]
+
+This is the expanded Joseph form. It reduces to the rank-one downdate
+only when \(K=u/S\) is unconstrained. Both batch paths inject the
+accumulated correction once and reset both quaternion error blocks,
+including all cross-covariances.
+
+\section{Measurement Families}\label{measurement-families}
+
+\subsection{GNSS Position And
+Velocity}\label{gnss-position-and-velocity}
+
+GNSS samples are converted from WGS84 into the current local anchor
+frame before they reach the EKF. The facade preprocesses reported
+standard deviations:
+
+\[
+\sigma_p =
+\max\left(
+\frac{\sigma_{p,n}+\sigma_{p,e}+\sigma_{p,d}}{3},
+0.1\,\mathrm{m}
+\right),
+\]
+
+\[
+\sigma_{p,n}'=\sigma_p,\qquad
+\sigma_{p,e}'=\sigma_p,\qquad
+\sigma_{p,d}'=2.5\sigma_p ,
+\]
+
+and velocity sigmas are floored per axis at \(0.01\,\mathrm{m/s}\).
+
+When GNSS position is fused faster than 1 Hz after initialization,
+position standard deviations are multiplied by:
+
+\[
+\sqrt{\frac{1}{\operatorname{clamp}(\Delta t_\mathrm{gnss}, 10^{-3}, 1)}} ,
+\]
+
+so higher GNSS rates do not make position residuals disproportionately
+stiff. Velocity rows are not rate-normalized by this step.
+
+GNSS rows directly observe local NED position and velocity:
+
+\[
+\begin{aligned}
+r_{x_i} &= x_{i,\mathrm{gnss}}^n - x_i^n,\\
+r_{v_i} &= v_{i,\mathrm{gnss}}^n - v_i^n .
+\end{aligned}
+\]
+
+\subsection{GNSS Gating And Events}\label{gnss-gating-and-events}
+
+Position and velocity are gated independently as two three-axis groups.
+The default gate is intentionally loose, at 25 sigma per axis, so
+ordinary urban GNSS drift is fused through the measurement model rather
+than treated as a hard outlier:
+
+\[
+\mathrm{NIS}_i =
+\frac{r_i^2}{P_{ii}+R_i}
+\le 25^2 .
+\]
+
+The gate ignores invalid axes while deciding whether the three-axis
+group has a finite outlier. If the group is accepted, the runtime still
+pushes the full three-axis group to the update path, so callers should
+provide finite positive variances for axes they want fused. A failed
+group is rejected unless one of two bypasses applies:
+
+\begin{itemize}
+\tightlist
+\item
+  the elapsed GNSS update gap is greater than \(3\,\mathrm{s}\);
+\item
+  reported RMS accuracy improves to at most \(0.5\) of the previous RMS.
 \end{itemize}
 
-\section{Known Modeling Boundaries}
+Rejected groups emit public \texttt{gnss\_\allowbreak{}event\_\allowbreak{}mask} bits. From the
+third consecutive rejection onward the runtime also emits the
+corresponding consecutive-rejection bit; it still rejects the group
+rather than forcing a recovery update.
 
-\begin{itemize}[leftmargin=1.5em]
-\item Mount affects inertial propagation directly by rotating raw IMU samples
-into the vehicle frame. This is the primary mount observability path.
-\item GNSS position, GNSS velocity, and zero velocity do not directly observe
-\(q_{bv}\).
-\item Lateral and vertical NHC observations can couple attitude, velocity,
-biases, and mount through covariance generated by propagation.
-\item The physical mount used for plotting is the stored \(q_{bv}\) itself.
+\subsection{Zero Velocity}\label{zero-velocity}
+
+When runtime stationary gates pass, the filter can apply:
+
+\[
+v^n \approx 0 .
+\]
+
+The default runtime value disables this update unless the caller sets a
+positive variance.
+
+\subsection{Car Speed And NHC}\label{car-speed-and-nhc}
+
+The car-frame velocity model is:
+
+\[
+v^c=C_{cs}C_{ns}^{T}v^n=C_{cn}v^n.
+\]
+
+Car speed observes its forward component. Velocity NHC supplies zero
+lateral/vertical observations. In the state ordering above, the full
+three-component Jacobian is:
+
+\[
+H_c=
+\begin{bmatrix}
+0&C_{cn}&C_{cn}[v^n\times]&0&0&-[v^c\times]
+\end{bmatrix}.
+\]
+
+NHC therefore has direct sensor-attitude, velocity, and mounting
+sensitivity, as in Open Aided Navigation. The direct mounting block does
+not imply that every mount axis is observable: its roll column vanishes
+for purely forward car velocity. See \href{observability.md}{Mount
+Observability}.
+
+NHC is eligible only when:
+
+\begin{itemize}
+\tightlist
+\item
+  EKF speed exceeds \(0.05\,\mathrm{m/s}\);
+\item
+  car-frame gyro norm is below \(0.2\,\mathrm{rad/s}\);
+\item
+  accelerometer norm deviation from gravity is below
+  \(1.0\,\mathrm{m/s^2}\).
 \end{itemize}
+
+The default period is \(0.1\,\mathrm{s}\). Inactive epochs reset the
+scheduling timestamp. With a positive period, eligible observations wait
+until \texttt{elapsed\ +\ 1e-4\ \textgreater{}=\ period}. The
+observation variance is:
+
+\[
+R_{\mathrm{eff}}=\frac{R_0}{\min(\Delta t_{\mathrm{obs}},1)}.
+\]
+
+GNSS is queued by \texttt{process\_\allowbreak{}gnss} and fused at the next IMU
+epoch. An eligible GNSS sample no more than \(0.05\,\mathrm{s}\) old can
+share a sequential batch with NHC.
+
+\subsection{Car-Roll Prior}\label{car-roll-prior}
+
+The optional flat-road prior is:
+
+\[
+\operatorname{roll}(q_{nc})\simeq0,\qquad
+q_{nc}=q_{ns}*q_{cs}^{-1}.
+\]
+
+\texttt{set\_\allowbreak{}r\_\allowbreak{}car\_\allowbreak{}roll\_\allowbreak{}prior} configures its variance density,
+defaulting to \(0.1\); zero disables it. It runs at eligible NHC epochs
+using the same interval scaling. Setting both lateral and vertical NHC
+variances to zero also disables that scheduling path.
+
+The predicted car roll depends directly on both sensor attitude and
+mounting. Its Jacobian has nonzero columns in \texttt{6:8} and
+\texttt{15:17}. The prior expresses a car/road-roll assumption;
+sustained road bank can be absorbed into mounting error when that
+assumption is inaccurate.
+
+\section{Injection And Reset}\label{injection-and-reset}
+
+Additive coordinates receive their estimated true-minus-nominal
+corrections with a plus sign. Both rotations receive left corrections:
+
+\[
+q_{ns}^{+}=\delta q(\hat\psi_{n\tilde n})*q_{ns},\qquad
+q_{cs}^{+}=\delta q(\hat\psi_{c\tilde c})*q_{cs}.
+\]
+
+Their first-order reset blocks have the same sign:
+
+\[
+G_n=I+\tfrac12[\hat\psi_{n\tilde n}\times],\qquad
+G_c=I+\tfrac12[\hat\psi_{c\tilde c}\times].
+\]
+
+The reset acts on both quaternion blocks and their cross terms:
+
+\[
+G=\operatorname{diag}(I_3,I_3,G_n,I_3,I_3,G_c),\qquad
+P^+=G P_{\mathrm{updated}}G^T.
+\]
+
+\section{Initialization And Mount
+Modes}\label{initialization-and-mount-modes}
+
+Let \(v_{\min}\) denote \texttt{yaw\_\allowbreak{}init\_\allowbreak{}speed\_\allowbreak{}mps}. Automatic mode
+waits for coarse mounting readiness. Initial car yaw uses
+\texttt{heading\_\allowbreak{}rad}, otherwise GNSS course above
+\(\max(v_{\min},1.0\,\mathrm{m/s})\), otherwise zero. Manual mode
+accepts a caller-supplied sensor-to-car \(q_{cs}\) and waits for
+\texttt{heading\_\allowbreak{}rad} plus speed above
+\(\max(v_{\min},20/3.6\,\mathrm{m/s})\).
+
+The facade composes the initial sensor attitude:
+
+\[
+q_{ns}=q_{nc}*q_{cs}.
+\]
+
+Let \(P_{\mathrm{car},0}\) be the configured car-attitude prior in car
+axes and \(P_{cc}\) the coarse or manual mounting covariance. Preserving
+that car prior requires:
+
+\[
+\begin{aligned}
+P_{nn}&=C_{nc}(P_{\mathrm{car},0}+P_{cc})C_{cn},\\
+P_{nc}&=C_{nc}P_{cc},\qquad P_{cn}=P_{nc}^T.
+\end{aligned}
+\]
+
+The automatic coarse covariance is already in left car-frame mounting
+coordinates and is copied directly into \(P_{cc}\) by default. Manual
+mode uses its configured mounting prior and continues estimating the
+mount. GNSS reseeding preserves the full active calibration covariance,
+including mounting/correction-offset cross terms. If a new car-attitude
+prior is used, its sensor-attitude cross covariance with every retained
+calibration block is rebuilt as
+\(P_{n,\mathrm{cal}}=C_{nc}P_{c,\mathrm{cal}}\). If the previous
+attitude is held, its full attitude/calibration covariance is retained
+and aged. Reseeding does not restore the coarse seed.
+
+\section{Sleep And Reseed Model}\label{sleep-and-reseed-model}
+
+The public facade treats a large IMU timestamp gap as a missing-sample
+interval, not as a long strapdown propagation interval. It clears stream
+coupling and anchors the next IMU sample as the start of a new
+integration interval.
+
+The stationary sleep model is only applied when the caller first marks
+the stream boundary with \texttt{SensorFusion::end\_\allowbreak{}trip()}. Without
+that marker, a gap of at least 1 s is treated as unexpected in-trip data
+loss and the facade enters GNSS reseed mode rather than aging the old
+navigation state.
+
+For each aged diagonal covariance entry:
+
+\[
+P_{ii}^+ = P_{ii} + \sigma_\mathrm{added}^2 .
+\]
+
+Mount covariance is not aged because declared sleep assumes the physical
+mount is unchanged. Short sleep is bounded at 15 minutes and keeps
+navigation usable. Medium sleep is bounded at one hour and enters
+degraded dead reckoning only if the resulting navigation covariance
+passes usability gates. Longer gaps, invalid gaps, or failed usability
+gates enter GNSS reseed mode.
+
+After declared sleep, the next GNSS update must pass the normal position
+and velocity residual gates without the large-gap or
+accuracy-improvement bypass.
+
+For exact public state behavior and sigma values, see
+\href{../runtime-state-and-persistence.md}{Runtime State And
+Persistence}.
+
+\section{Modeling Boundaries}\label{modeling-boundaries}
+
+The current runtime treats GNSS position and velocity at the sensor
+origin and uses point-velocity NHC. It does not implement the target
+paper's antenna/rear axle lever states, GNSS/IMU time-offset state, or
+correlated gyro-turn measurement. Coarse alignment's angular-rate
+constraint remains a separate startup estimator.
+
+NHC directly observes combinations of mounting, sensor attitude, and
+velocity. Direct Jacobian columns alone do not establish
+bank-independent mounting-roll observability. A flat-road roll prior
+remains an explicit assumption.
+
+The facade bounds estimated sensor correction offsets per axis:
+
+\[
+|b_\omega|\le1.5^\circ/\mathrm{s},\qquad
+|b_f|\le1.5\,\mathrm{m/s^2}.
+\]
+
+\clearpage
+\appendix
+\section{Matrix Reference}\label{matrix-matrix-reference}
+
+This page defines the current 18-coordinate local-NED model using the
+same sensor/car and left-error conventions as Open Aided Navigation. The
+symbolic source is \path{sensor_fusion/src/ekf/formulation.py};
+\href{runtime-ekf.md}{Runtime EKF Formulation} describes update policy
+and \href{frames.md}{Frames, Quaternions, And Errors} defines the
+frames.
+
+\section{State And Noise Ordering}\label{matrix-state-and-noise-ordering}
+
+\[
+\delta z=\operatorname{col}(\delta x^n,\delta v^n,\psi_{n\tilde n},
+\delta b_f,\delta b_\omega,\psi_{c\tilde c}).
+\]
+
+The six three-axis blocks begin at zero-based indices \(0,3,6,9,12,15\).
+The noise vector is:
+
+\[
+\nu=\operatorname{col}(\nu_{\Delta f_s},\nu_{\Delta\alpha_s},
+\nu_{b_f},\nu_{b_\omega},\nu_{\psi_c}).
+\]
+
+Here the first two sources are noise in the physical IMU increments. The
+remaining sources drive sensor correction offsets and mounting
+uncertainty.
+
+\section{Nominal Discrete Model}\label{matrix-nominal-discrete-model}
+
+Define:
+
+\[
+C=C_{ns},\qquad
+\alpha=\Delta\alpha_s+b_\omega\Delta t,\qquad
+u=\Delta f_s+b_f\Delta t.
+\]
+
+The generated prediction is:
+
+\[
+\begin{aligned}
+x^{n,+}&=x^n+v^n\Delta t,\\
+v^{n,+}&=v^n+Cu+g^n\Delta t,\\
+q_{ns}^{+}&=\operatorname{normalize}(q_{ns}*\delta q(\alpha)),\\
+b_f^+&=b_f,\qquad b_\omega^+=b_\omega,\qquad q_{cs}^+=q_{cs}.
+\end{aligned}
+\]
+
+The quaternion increment is normalized \([1,\alpha^T/2]^T\). Thus sensor
+attitude propagates directly from sensor increments, and the mounting
+quaternion does not appear in mechanization.
+
+\section{Error Transition}\label{matrix-error-transition}
+
+For unit nominal quaternions, the discrete transition has block
+structure:
+
+\[
+F=
+\begin{bmatrix}
+I&\Delta t I&0&0&0&0\\
+0&I&-[Cu\times]&C\Delta t&0&0\\
+0&0&I&0&J_\alpha\Delta t&0\\
+0&0&0&I&0&0\\
+0&0&0&0&I&0\\
+0&0&0&0&0&I
+\end{bmatrix}.
+\]
+
+The normalized-increment attitude sensitivity is:
+
+\[
+J_\alpha=
+C\,\frac{I+\tfrac12[\alpha\times]}{1+\|\alpha\|^2/4}.
+\]
+
+It maps a sensor-axis increment perturbation into the left attitude
+error in NED. In the small-increment limit, \(J_\alpha\rightarrow C\).
+The velocity attitude block follows from
+\(\delta(Cu)=-[Cu\times]\psi_{n\tilde n}\); the added specific-force
+correction gives the positive block \(C\Delta t\).
+
+The generator differentiates the implemented normalized propagation and
+error extraction directly. Its emitted row-support metadata is
+authoritative for sparse multiplication; the block form above describes
+the unit-quaternion model rather than a manually maintained list of
+scalar nonzero counts.
+
+\section{Noise Input}\label{matrix-noise-input}
+
+With the stated noise ordering:
+
+\[
+G=
+\begin{bmatrix}
+0&0&0&0&0\\
+C&0&0&0&0\\
+0&J_\alpha&0&0&0\\
+0&0&\Delta t I&0&0\\
+0&0&0&\Delta t I&0\\
+0&0&0&0&I
+\end{bmatrix}.
+\]
+
+Covariance prediction is \(P^+=FPF^T+GQG^T\). White IMU increment
+variance is intensity times \(\Delta t\). Offset random-walk variance
+uses intensity divided by \(\Delta t\) because its \(G\) columns already
+include \(\Delta t\). Mount random-walk variance uses intensity times
+\(\Delta t\). No mounting white source is applied when mounting is
+frozen.
+
+These matrices describe the current first-order local-NED interval
+model. The target paper has a different integration rule, process-noise
+structure, and additional states.
+
+\section{Measurement Convention}\label{matrix-measurement-convention}
+
+For every observation:
+
+\[
+r=y-h(z),\qquad
+H=\left.\frac{\partial h(z\oplus\delta z)}{\partial\delta z}\right|_0.
+\]
+
+Positive additive error is true minus nominal. The same sign is used for
+measurement correction, injection, and the reported innovation.
+
+\subsection{GNSS Position And
+Velocity}\label{matrix-gnss-position-and-velocity}
+
+Position and velocity observations use local NED:
+
+\[
+H_x=\begin{bmatrix}I&0&0&0&0&0\end{bmatrix},\qquad
+H_v=\begin{bmatrix}0&I&0&0&0&0\end{bmatrix}.
+\]
+
+The scalar wrappers select the north, east, or down row. The sequential
+GNSS batch constructs the same unit rows at indices \texttt{0:2} and
+\texttt{3:5}.
+
+\subsection{Car-Frame Velocity}\label{matrix-car-frame-velocity}
+
+The predicted velocity is:
+
+\[
+v^c=C_{cs}C_{ns}^{T}v^n=C_{cn}v^n.
+\]
+
+Using left attitude and mounting errors gives:
+
+\[
+\delta v^c=
+C_{cn}\delta v^n
++C_{cn}[v^n\times]\psi_{n\tilde n}
+-[v^c\times]\psi_{c\tilde c}.
+\]
+
+Therefore:
+
+\[
+H_c=
+\begin{bmatrix}
+0&C_{cn}&C_{cn}[v^n\times]&0&0&-[v^c\times]
+\end{bmatrix}.
+\]
+
+\texttt{car\_\allowbreak{}vel\_\allowbreak{}x\_\allowbreak{}observation} supplies forward speed sensitivity.
+\texttt{car\_\allowbreak{}vel\_\allowbreak{}y\_\allowbreak{}observation} and \texttt{car\_\allowbreak{}vel\_\allowbreak{}z\_\allowbreak{}observation}
+supply lateral and vertical NHC sensitivity. All three have direct
+mounting columns in the OAN state coordinates.
+
+For forward motion \(v^c=[V,0,0]^T\):
+
+\[
+-[v^c\times]=
+\begin{bmatrix}
+0&0&0\\
+0&0&V\\
+0&-V&0
+\end{bmatrix}.
+\]
+
+The mounting-roll column is zero even though the mounting-pitch and
+mounting-yaw columns are nonzero.
+
+\subsection{Car-Roll Prior}\label{matrix-car-roll-prior}
+
+Let \(\phi,\theta\) be roll and pitch of \(C_{nc}=C_{ns}C_{cs}^{T}\).
+Away from the Euler singularity, define:
+
+\[
+j_\phi=\begin{bmatrix}1&\sin\phi\tan\theta&\cos\phi\tan\theta\end{bmatrix}.
+\]
+
+Since the derived car attitude error in car axes is
+\(C_{cn}\psi_{n\tilde n}-\psi_{c\tilde c}\):
+
+\[
+H_\phi=
+\begin{bmatrix}
+0&0&j_\phi C_{cn}&0&0&-j_\phi
+\end{bmatrix}.
+\]
+
+The generator differentiates
+\(\operatorname{atan2}(C_{nc,3,2},C_{nc,3,3})\) directly to emit the
+same row. The residual is \(r_\phi=-\operatorname{roll}(q_{nc})\). Its
+direct attitude and mounting columns encode the flat-road assumption;
+they do not constitute an independent road-bank observation.
+
+\section{Update And Reset}\label{matrix-update-and-reset}
+
+Scalar rows use \(S=HPH^T+R\) and an unconstrained gain \(PH^T/S\). With
+the actual gain \(K\) after any correction restriction, covariance is:
+
+\[
+u=PH^T,\qquad P^+=P-Ku^T-uK^T+S K K^T.
+\]
+
+This is Joseph covariance for both full and constrained gains.
+Sequential rows use the corrected residual
+\(r_i-H_i\widehat{\delta z}_{\mathrm{accum}}\) at a common nominal
+state. The accumulated correction is injected once.
+
+Both rotation resets use \(I+\tfrac12[\hat\psi\times]\), since both are
+left errors. Their full block-diagonal transform is applied on both
+sides of the covariance, preserving the required attitude/mount and
+navigation cross-covariance transformations.
 
 \end{document}

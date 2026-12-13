@@ -1,46 +1,28 @@
-"""Symbolic model generator for the local-NED EKF.
+"""Authoritative symbolic model for the 18-error-state local-NED EKF.
 
-This file is the source of truth for the Rust snippets included by
-`sensor_fusion/src/ekf/generated.rs`. Normal Rust builds do not execute this
-script; run it only when changing the EKF mathematical model:
-
+Regenerate Rust fragments with:
     python sensor_fusion/src/ekf/formulation.py --emit-rust
 
-Frame and quaternion convention:
+OAN conventions: C_ab maps b coordinates into a coordinates; quaternions are
+scalar-first Hamilton rotations. n is local NED, s is the IMU sensor, and c is
+the forward/right/down car frame. q_ns propagates sensor attitude; q_cs is the
+constant sensor-to-car mount. Both attitude errors multiply on the left, in
+navigation and car axes respectively. All additive errors are true minus
+nominal. b_f and b_w are sensor corrections ADDED to measured inputs.
 
-- `n`: local navigation frame, North-East-Down.
-- `v`: vehicle frame, x forward, y right, z down.
-- `b`: IMU/body frame.
-- `q`: vehicle attitude in navigation coordinates, `q_nv`.
-  `R(q) = C_nv`, so `x_n = C_nv x_v`.
-- `q_bv`: physical vehicle-to-body mount. `R(q_bv) = C_bv`, so
-  `x_b = C_bv x_v`; `C_vb = C_bv.T` rotates raw IMU samples into vehicle frame.
-- Quaternion multiplication is active composition:
-  `R(q1 * q2) = R(q1) R(q2)`.
+Nominal order: p_n[3], v_n[3], q_ns[4], b_f[3], b_w[3], q_cs[4].
+Error order:   dp_n[3], dv_n[3], psi_n[3], db_f[3], db_w[3], psi_c[3].
+Noise order:   accel_delta_s[3], gyro_delta_s[3], b_f_rw[3], b_w_rw[3], mount_rw_c[3].
 
-Nominal state order generated here:
-
-    q_nv[4], v_n[3], p_n[3], gyro_bias_b[3], accel_bias_b[3], q_bv[4]
-
-Error state order generated here:
-
-    dtheta_v[3], dv_n[3], dp_n[3], dbg_b[3], dba_b[3], dpsi_bv[3]
-
-Noise input order generated here:
-
-    gyro_delta_noise_b[3], accel_delta_noise_b[3],
-    gyro_bias_rw_b[3], accel_bias_rw_b[3], mount_rw_bv[3]
-
-The generated EKF model intentionally uses scalar observation files for GNSS and
-vehicle-frame velocity/NHC updates. Each scalar file contains H, K, and S for a
-one-dimensional Kalman update so runtime code can avoid a dense measurement
-inverse.
+The existing first-order local-NED mechanization and physical noise model are
+retained. The Rust wrapper normalizes q_ns after prediction. The exact local derivative
+of that normalized small-angle quaternion increment is included in F/G. Scalar observations use z-h(nominal) and generated H, K and S.
 """
 
 import sys
 from pathlib import Path
 
-from sympy import Matrix, Symbol, atan2, cse, symbols
+from sympy import Matrix, Symbol, atan2, cse, simplify, sqrt, symbols
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -165,10 +147,10 @@ def quat_conj(q):
     return Matrix([q[0], -q[1], -q[2], -q[3]])
 
 
-def delta_quat(dtheta):
-    """First-order small-angle quaternion `[1, 0.5*dtheta]`."""
+def delta_quat(psi):
+    """First-order small-angle quaternion `[1, 0.5*psi]`."""
 
-    return Matrix([1, 0.5 * dtheta[0], 0.5 * dtheta[1], 0.5 * dtheta[2]])
+    return Matrix([1, 0.5 * psi[0], 0.5 * psi[1], 0.5 * psi[2]])
 
 
 def skew(v):
@@ -177,278 +159,130 @@ def skew(v):
     return Matrix([[0, -v[2], v[1]], [v[2], 0, -v[0]], [-v[1], v[0], 0]])
 
 
-def propagate_nominal(q, v, p, bg, ba, q_bv, d_ang, d_vel, dt, g_n):
-    """EKF nominal mechanization used for generated prediction.
+def normalized_delta_quat(angle):
+    """The runtime's normalized first-order quaternion increment."""
 
-    Inputs `d_ang` and `d_vel` are raw IMU increments in body frame `b` over
-    `dt`. Bias terms are body-frame rates/accelerations, so the bias increments
-    are `bias * dt`. The mount inverse `C_vb` rotates the bias-corrected
-    increments into the vehicle frame before attitude/velocity propagation.
-
-    This symbolic model generates only the nominal quantities updated by the
-    generated prediction snippet: attitude, velocity, and position. Bias and
-    mount nominal states are constant during propagation; their uncertainty
-    evolves through the generated error-state noise model.
-    """
-
-    r_v_to_n = quat_to_rot(q)
-    r_v_to_b = quat_to_rot(q_bv)
-    r_b_to_v = r_v_to_b.T
-    d_ang_true = r_b_to_v * (d_ang - bg * dt)
-    d_vel_true_v = r_b_to_v * (d_vel - ba * dt)
-
-    q_new = quat_mult(q, delta_quat(d_ang_true))
-    v_new = v + r_v_to_n * d_vel_true_v + g_n * dt
-    p_new = p + v * dt
-    bg_new = bg
-    ba_new = ba
-
-    return q_new, v_new, p_new, bg_new, ba_new
-
-
-def inject_true_state(q, v, p, bg, ba, q_bv, dtheta, dv, dp, dbg, dba, dpsi_bv):
-    """Apply EKF error-state perturbations to a nominal state.
-
-    Attitude uses a right vehicle-frame perturbation; mount uses a left
-    body-frame perturbation:
-    `q_true = q_nom * dq(dtheta)` for vehicle attitude and
-    `q_bv_true = dq(dpsi_bv) * q_bv_nom` for mount. This matches the reset and
-    covariance layout used by `sensor_fusion/src/ekf/mod.rs`.
-    """
-
-    q_true = quat_mult(q, delta_quat(dtheta))
-    v_true = v + dv
-    p_true = p + dp
-    bg_true = bg + dbg
-    ba_true = ba + dba
-    q_bv_true = quat_mult(delta_quat(dpsi_bv), q_bv)
-    return q_true, v_true, p_true, bg_true, ba_true, q_bv_true
-
-
-def extract_error_state(q_nom, v_nom, p_nom, bg_nom, ba_nom, q_bv_nom, q_true, v_true, p_true, bg_true, ba_true, q_bv_true):
-    """Recover first-order EKF error state from nominal and true states."""
-
-    dq = quat_mult(quat_conj(q_nom), q_true)
-    dtheta = Matrix([2 * dq[1], 2 * dq[2], 2 * dq[3]])
-    dv = v_true - v_nom
-    dp = p_true - p_nom
-    dbg = bg_true - bg_nom
-    dba = ba_true - ba_nom
-    dq_bv = quat_mult(q_bv_true, quat_conj(q_bv_nom))
-    dpsi_bv = Matrix([2 * dq_bv[1], 2 * dq_bv[2], 2 * dq_bv[3]])
-    return Matrix.vstack(dtheta, dv, dp, dbg, dba, dpsi_bv)
+    q = delta_quat(angle)
+    return q / sqrt(q.dot(q))
 
 
 def build_symbolic_model():
-    """Build symbolic variables and nominal EKF propagation graph."""
+    """Build the nominal graph and native OAN local error coordinates."""
 
     dt = Symbol("dt", real=True)
     g = Symbol("g", real=True)
-
-    q = Matrix(symbols("q0 q1 q2 q3", real=True))
-    v = Matrix(symbols("vn ve vd", real=True))
-    p = Matrix(symbols("pn pe pd", real=True))
-    bg = Matrix(symbols("bgx bgy bgz", real=True))
-    ba = Matrix(symbols("bax bay baz", real=True))
-    q_bv = Matrix(symbols("q_bv0 q_bv1 q_bv2 q_bv3", real=True))
-
-    dtheta = Matrix(symbols("dtheta_x dtheta_y dtheta_z", real=True))
-    dv = Matrix(symbols("dv_n dv_e dv_d", real=True))
-    dp = Matrix(symbols("dp_n dp_e dp_d", real=True))
-    dbg = Matrix(symbols("dbg_x dbg_y dbg_z", real=True))
-    dba = Matrix(symbols("dba_x dba_y dba_z", real=True))
-    dpsi_bv = Matrix(symbols("dpsi_bv_x dpsi_bv_y dpsi_bv_z", real=True))
-
+    p_n = Matrix(symbols("pn pe pd", real=True))
+    v_n = Matrix(symbols("vn ve vd", real=True))
+    q_ns = Matrix(symbols("q_ns0 q_ns1 q_ns2 q_ns3", real=True))
+    b_f = Matrix(symbols("b_fx b_fy b_fz", real=True))
+    b_w = Matrix(symbols("b_wx b_wy b_wz", real=True))
+    q_cs = Matrix(symbols("q_cs0 q_cs1 q_cs2 q_cs3", real=True))
+    dp_n = Matrix(symbols("dp_n dp_e dp_d", real=True))
+    dv_n = Matrix(symbols("dv_n dv_e dv_d", real=True))
+    psi_n = Matrix(symbols("psi_nx psi_ny psi_nz", real=True))
+    db_f = Matrix(symbols("db_fx db_fy db_fz", real=True))
+    db_w = Matrix(symbols("db_wx db_wy db_wz", real=True))
+    psi_c = Matrix(symbols("psi_cx psi_cy psi_cz", real=True))
     d_ang = Matrix(symbols("dax day daz", real=True))
     d_vel = Matrix(symbols("dvx dvy dvz", real=True))
-
-    g_n = Matrix([0, 0, g])
-    q_new, v_new, p_new, bg_new, ba_new = propagate_nominal(
-        q, v, p, bg, ba, q_bv, d_ang, d_vel, dt, g_n
+    c_ns = quat_to_rot(q_ns)
+    c_cs = quat_to_rot(q_cs)
+    delta_angle = d_ang + b_w * dt
+    delta_velocity = d_vel + b_f * dt
+    q_ns_new = quat_mult(q_ns, delta_quat(delta_angle))
+    v_n_new = v_n + c_ns * delta_velocity + Matrix([0, 0, g]) * dt
+    p_n_new = p_n + v_n * dt
+    x_nom = Matrix.vstack(p_n, v_n, q_ns, b_f, b_w, q_cs)
+    x_nom_new = Matrix.vstack(p_n_new, v_n_new, q_ns_new, b_f, b_w, q_cs)
+    dx = Matrix.vstack(dp_n, dv_n, psi_n, db_f, db_w, psi_c)
+    return dict(
+        dt=dt, p_n=p_n, v_n=v_n, q_ns=q_ns, b_f=b_f, b_w=b_w,
+        q_cs=q_cs, dp_n=dp_n, dv_n=dv_n, psi_n=psi_n, db_f=db_f,
+        db_w=db_w, psi_c=psi_c, d_ang=d_ang, d_vel=d_vel, c_ns=c_ns,
+        c_cs=c_cs, delta_angle=delta_angle, delta_velocity=delta_velocity,
+        x_nom=x_nom, x_nom_new=x_nom_new, dx=dx,
+        state_dim_nominal=x_nom.rows, state_dim_error=dx.rows,
+        attitude_reset_jacobian=Matrix.eye(3) + skew(psi_n) / 2,
     )
-
-    x_nom = Matrix.vstack(q, v, p, bg, ba, q_bv)
-    x_nom_new = Matrix.vstack(q_new, v_new, p_new, bg_new, ba_new, q_bv)
-    dx = Matrix.vstack(dtheta, dv, dp, dbg, dba, dpsi_bv)
-
-    return {
-        "dt": dt,
-        "q": q,
-        "v": v,
-        "p": p,
-        "bg": bg,
-        "ba": ba,
-        "q_bv": q_bv,
-        "dtheta": dtheta,
-        "dv": dv,
-        "dp": dp,
-        "dbg": dbg,
-        "dba": dba,
-        "dpsi_bv": dpsi_bv,
-        "d_ang": d_ang,
-        "d_vel": d_vel,
-        "g_n": g_n,
-        "x_nom": x_nom,
-        "x_nom_new": x_nom_new,
-        "dx": dx,
-        "state_dim_nominal": x_nom.shape[0],
-        "state_dim_error": dx.shape[0],
-        "attitude_reset_jacobian": Matrix.eye(3) - skew(dtheta) / 2,
-    }
 
 
 def derive_error_dynamics():
-    """Derive discrete EKF error transition `F` and noise-input `G`.
+    """Differentiate the discrete local errors in their resolved frames.
 
-    The method is a standard perturb-propagate-linearize construction:
-
-    1. Build a nominal state and a first-order perturbed "true" state.
-    2. Propagate both through the same nominal mechanization.
-    3. Add process noise to IMU increments, bias random walks, and mount random
-       walk.
-    4. Extract the post-propagation error state.
-    5. Differentiate with respect to previous error state and noise, then
-       evaluate at zero error/noise.
-
-    The resulting `F` and `G` are discrete-time matrices for one IMU increment,
-    not continuous-time matrices.
+    A common right sensor increment cancels from the navigation-frame left
+    attitude error. A perturbed sensor increment contributes the relative
+    rotation dq(angle + perturbation) * dq(angle)^*. Differentiate that exact
+    normalized increment before transporting it with C_ns. Translation is the
+    first-order expansion of (I + [psi_n x]) C_ns (d_vel + b_f dt).
     """
 
     model = build_symbolic_model()
-
     dt = model["dt"]
-    bg = model["bg"]
-    ba = model["ba"]
-    dx = model["dx"]
-    dtheta = model["dtheta"]
-    dv = model["dv"]
-    dp = model["dp"]
-    dbg = model["dbg"]
-    dba = model["dba"]
-    dpsi_bv = model["dpsi_bv"]
-    d_ang = model["d_ang"]
-    d_vel = model["d_vel"]
-    g_n = model["g_n"]
-
-    n_dang = Matrix(symbols("n_dax n_day n_daz", real=True))
     n_dvel = Matrix(symbols("n_dvx n_dvy n_dvz", real=True))
-    n_dbg = Matrix(symbols("n_dbg_x n_dbg_y n_dbg_z", real=True))
-    n_dba = Matrix(symbols("n_dba_x n_dba_y n_dba_z", real=True))
+    n_dang = Matrix(symbols("n_dax n_day n_daz", real=True))
+    n_b_f = Matrix(symbols("n_b_fx n_b_fy n_b_fz", real=True))
+    n_b_w = Matrix(symbols("n_b_wx n_b_wy n_b_wz", real=True))
     n_mount = Matrix(symbols("n_mount_x n_mount_y n_mount_z", real=True))
-    w = Matrix.vstack(n_dang, n_dvel, n_dbg, n_dba, n_mount)
-
-    q_true, v_true, p_true, bg_true, ba_true, q_bv_true = inject_true_state(
-        model["q"],
-        model["v"],
-        model["p"],
-        bg,
-        ba,
-        model["q_bv"],
-        dtheta,
-        dv,
-        dp,
-        dbg,
-        dba,
-        dpsi_bv,
+    w = Matrix.vstack(n_dvel, n_dang, n_b_f, n_b_w, n_mount)
+    angle = Matrix(symbols("angle_x angle_y angle_z", real=True))
+    perturbation = Matrix(symbols("eps_x eps_y eps_z", real=True))
+    relative = quat_mult(
+        normalized_delta_quat(angle + perturbation),
+        quat_conj(normalized_delta_quat(angle)),
     )
-
-    q_nom_new, v_nom_new, p_nom_new, bg_nom_new, ba_nom_new = propagate_nominal(
-        model["q"], model["v"], model["p"], bg, ba, model["q_bv"], d_ang, d_vel, dt, g_n
+    increment_jacobian = (2 * relative[1:4, 0]).jacobian(perturbation)
+    increment_jacobian = increment_jacobian.subs({x: 0 for x in perturbation}).applyfunc(simplify)
+    increment_jacobian = increment_jacobian.subs(dict(zip(angle, model["delta_angle"])))
+    c_ns = model["c_ns"]
+    dp_next = model["dp_n"] + model["dv_n"] * dt
+    dv_next = (
+        model["dv_n"] - skew(c_ns * model["delta_velocity"]) * model["psi_n"]
+        + c_ns * (model["db_f"] * dt + n_dvel)
     )
-    q_true_new, v_true_new, p_true_new, bg_true_new, ba_true_new = propagate_nominal(
-        q_true,
-        v_true,
-        p_true,
-        bg_true,
-        ba_true,
-        q_bv_true,
-        d_ang + n_dang,
-        d_vel + n_dvel,
-        dt,
-        g_n,
+    psi_n_next = model["psi_n"] + c_ns * increment_jacobian * (model["db_w"] * dt + n_dang)
+    dx_next = Matrix.vstack(
+        dp_next, dv_next, psi_n_next,
+        model["db_f"] + n_b_f * dt,
+        model["db_w"] + n_b_w * dt,
+        model["psi_c"] + n_mount,
     )
-    bg_true_new += n_dbg * dt
-    ba_true_new += n_dba * dt
-    q_bv_nom_new = model["q_bv"]
-    q_bv_true_new = quat_mult(delta_quat(n_mount), q_bv_true)
-
-    dx_next = extract_error_state(
-        q_nom_new,
-        v_nom_new,
-        p_nom_new,
-        bg_nom_new,
-        ba_nom_new,
-        q_bv_nom_new,
-        q_true_new,
-        v_true_new,
-        p_true_new,
-        bg_true_new,
-        ba_true_new,
-        q_bv_true_new,
-    )
-
-    zero_subs = {symbol: 0 for symbol in list(dx) + list(w)}
-    f = dx_next.jacobian(dx).subs(zero_subs)
-    g = dx_next.jacobian(w).subs(zero_subs)
-
-    return {
-        **model,
-        "w": w,
-        "dx_next": dx_next,
-        "F": f,
-        "G": g,
-    }
+    return {**model, "w": w, "dx_next": dx_next,
+            "F": dx_next.jacobian(model["dx"]), "G": dx_next.jacobian(w)}
 
 
 def derive_measurement_model():
-    """Derive scalar EKF observation models.
+    """Derive GNSS, car velocity/NHC, and car-roll scalar rows.
 
-    Generated scalar observations:
-
-    - GNSS position in local NED: `gps_pos_n/e/d`.
-    - GNSS velocity in local NED: `gps_vel_n/e/d`.
-    - Vehicle-frame velocity/NHC rows: `body_vel_x/y/z`.
-    - Vehicle-roll prior row: `vehicle_roll_prior`.
-
-    All rows are linearized at zero error. Runtime code passes the residual
-    `z - h(x_nom)` and the generated row/gain/innovation variance to the shared
-    scalar-update path.
+    C_ns_true=(I+[psi_n x]) C_ns and C_cs_true=(I+[psi_c x]) C_cs.
+    The car velocity is C_cs_true C_ns_true^T (v_n+dv_n), so mount
+    sensitivity is explicit. Car roll is derived from C_nc=C_ns C_cs^T.
     """
 
     model = build_symbolic_model()
     p_cov = create_symmetric_cov_matrix(model["state_dim_error"])
-    zero_error_subs = {symbol: 0 for symbol in list(model["dx"])}
-    q_true, v_true, p_true, bg_true, ba_true, q_bv_true = inject_true_state(
-        model["q"],
-        model["v"],
-        model["p"],
-        model["bg"],
-        model["ba"],
-        model["q_bv"],
-        model["dtheta"],
-        model["dv"],
-        model["dp"],
-        model["dbg"],
-        model["dba"],
-        model["dpsi_bv"],
-    )
-    r_true_to_n = quat_to_rot(q_true)
-    v_true_v = r_true_to_n.T * v_true
-    vehicle_roll = atan2(r_true_to_n[2, 1], r_true_to_n[2, 2])
-    return {
-        **model,
-        "P_cov": p_cov,
-        "gps_pos_n": generate_observation_equations(p_cov, model["dx"], p_true[0], Symbol("R_POS_N", real=True), "tmp_hk_pos_n", zero_error_subs),
-        "gps_pos_e": generate_observation_equations(p_cov, model["dx"], p_true[1], Symbol("R_POS_E", real=True), "tmp_hk_pos_e", zero_error_subs),
-        "gps_pos_d": generate_observation_equations(p_cov, model["dx"], p_true[2], Symbol("R_POS_D", real=True), "tmp_hk_pos_d", zero_error_subs),
-        "gps_vel_n": generate_observation_equations(p_cov, model["dx"], v_true[0], Symbol("R_VEL_N", real=True), "tmp_hk_vel_n", zero_error_subs),
-        "gps_vel_e": generate_observation_equations(p_cov, model["dx"], v_true[1], Symbol("R_VEL_E", real=True), "tmp_hk_vel_e", zero_error_subs),
-        "gps_vel_d": generate_observation_equations(p_cov, model["dx"], v_true[2], Symbol("R_VEL_D", real=True), "tmp_hk_vel_d", zero_error_subs),
-        "body_vel_x": generate_observation_equations(p_cov, model["dx"], v_true_v[0], Symbol("R_BODY_VEL", real=True), "tmp_hk_body_x", zero_error_subs),
-        "body_vel_y": generate_observation_equations(p_cov, model["dx"], v_true_v[1], Symbol("R_BODY_VEL", real=True), "tmp_hk_body_y", zero_error_subs),
-        "body_vel_z": generate_observation_equations(p_cov, model["dx"], v_true_v[2], Symbol("R_BODY_VEL", real=True), "tmp_hk_body_z", zero_error_subs),
-        "vehicle_roll_prior": generate_observation_equations(p_cov, model["dx"], vehicle_roll, Symbol("R_VEHICLE_ROLL", real=True), "tmp_hk_roll_prior", zero_error_subs),
-    }
+    zero = {symbol: 0 for symbol in model["dx"]}
+    c_ns_true = (Matrix.eye(3) + skew(model["psi_n"])) * model["c_ns"]
+    c_cs_true = (Matrix.eye(3) + skew(model["psi_c"])) * model["c_cs"]
+    v_true = model["v_n"] + model["dv_n"]
+    p_true = model["p_n"] + model["dp_n"]
+    v_car = c_cs_true * c_ns_true.T * v_true
+    c_nc_true = c_ns_true * c_cs_true.T
+    car_roll = atan2(c_nc_true[2, 1], c_nc_true[2, 2])
+    observations = {}
+    for axis, component in enumerate("ned"):
+        for name, value, variance in [
+            (f"gps_pos_{component}", p_true[axis], f"R_POS_{component.upper()}"),
+            (f"gps_vel_{component}", v_true[axis], f"R_VEL_{component.upper()}"),
+        ]:
+            observations[name] = generate_observation_equations(
+                p_cov, model["dx"], value, Symbol(variance, real=True), f"tmp_hk_{name}_", zero)
+    for axis, component in enumerate("xyz"):
+        name = f"car_vel_{component}"
+        observations[name] = generate_observation_equations(
+            p_cov, model["dx"], v_car[axis], Symbol("R_CAR_VEL", real=True), f"tmp_hk_{name}_", zero)
+    observations["car_roll_prior"] = generate_observation_equations(
+        p_cov, model["dx"], car_roll, Symbol("R_CAR_ROLL", real=True), "tmp_hk_roll_prior_", zero)
+    return {**model, "P_cov": p_cov, **observations}
 
 
 def emit_cse_matrix_assignments(path, title, matrix, variable_name, symbol_prefix, is_symmetric=False):
@@ -497,9 +331,9 @@ def emit_nominal_prediction_rust(model):
     bias and mount nominal states are unchanged by propagation.
     """
 
-    q_new = model["x_nom_new"][0:4, 0]
-    v_new = model["x_nom_new"][4:7, 0]
-    p_new = model["x_nom_new"][7:10, 0]
+    q_new = model["x_nom_new"][6:10, 0]
+    v_new = model["x_nom_new"][3:6, 0]
+    p_new = model["x_nom_new"][0:3, 0]
     state_new = Matrix.vstack(q_new, v_new, p_new)
     expr = cse(state_new, symbols("tmp_pred0:2000"), optimizations="basic")
     pred_path = GENERATED_RUST_DIR / "nominal_prediction_generated.rs"
@@ -511,7 +345,7 @@ def emit_nominal_prediction_rust(model):
     if len(values) == 1 and isinstance(values[0], Matrix):
         values = values[0]
 
-    state_names = ["q0", "q1", "q2", "q3", "vn", "ve", "vd", "pn", "pe", "pd"]
+    state_names = ["q_ns0", "q_ns1", "q_ns2", "q_ns3", "vn", "ve", "vd", "pn", "pe", "pd"]
     write_string = ""
     for i, name in enumerate(state_names):
         write_string += f"nominal.{name} = {gen.get_ccode(values[i])};\n"
@@ -537,10 +371,10 @@ def emit_generated_rust():
     gps_vel_n_path = GENERATED_RUST_DIR / "gps_vel_n_generated.rs"
     gps_vel_e_path = GENERATED_RUST_DIR / "gps_vel_e_generated.rs"
     gps_vel_d_path = GENERATED_RUST_DIR / "gps_vel_d_generated.rs"
-    body_vel_x_path = GENERATED_RUST_DIR / "body_vel_x_generated.rs"
-    body_vel_y_path = GENERATED_RUST_DIR / "body_vel_y_generated.rs"
-    body_vel_z_path = GENERATED_RUST_DIR / "body_vel_z_generated.rs"
-    vehicle_roll_prior_path = GENERATED_RUST_DIR / "vehicle_roll_prior_generated.rs"
+    car_vel_x_path = GENERATED_RUST_DIR / "car_vel_x_generated.rs"
+    car_vel_y_path = GENERATED_RUST_DIR / "car_vel_y_generated.rs"
+    car_vel_z_path = GENERATED_RUST_DIR / "car_vel_z_generated.rs"
+    car_roll_prior_path = GENERATED_RUST_DIR / "car_roll_prior_generated.rs"
 
     emit_nominal_prediction_rust(model)
     emit_cse_matrix_assignments(
@@ -568,7 +402,7 @@ def emit_generated_rust():
         reset_path,
         "Generated first-order EKF attitude reset Jacobian block",
         model["attitude_reset_jacobian"],
-        "G_reset_theta",
+        "G_reset_psi",
         "tmp_reset",
     )
     state_dim = model["state_dim_error"]
@@ -578,10 +412,10 @@ def emit_generated_rust():
     write_observation_equations(gps_vel_n_path, meas["gps_vel_n"], state_dim)
     write_observation_equations(gps_vel_e_path, meas["gps_vel_e"], state_dim)
     write_observation_equations(gps_vel_d_path, meas["gps_vel_d"], state_dim)
-    write_observation_equations(body_vel_x_path, meas["body_vel_x"], state_dim)
-    write_observation_equations(body_vel_y_path, meas["body_vel_y"], state_dim)
-    write_observation_equations(body_vel_z_path, meas["body_vel_z"], state_dim)
-    write_observation_equations(vehicle_roll_prior_path, meas["vehicle_roll_prior"], state_dim)
+    write_observation_equations(car_vel_x_path, meas["car_vel_x"], state_dim)
+    write_observation_equations(car_vel_y_path, meas["car_vel_y"], state_dim)
+    write_observation_equations(car_vel_z_path, meas["car_vel_z"], state_dim)
+    write_observation_equations(car_roll_prior_path, meas["car_roll_prior"], state_dim)
 
     for path in [
         pred_path,
@@ -594,10 +428,10 @@ def emit_generated_rust():
         gps_vel_n_path,
         gps_vel_e_path,
         gps_vel_d_path,
-        body_vel_x_path,
-        body_vel_y_path,
-        body_vel_z_path,
-        vehicle_roll_prior_path,
+        car_vel_x_path,
+        car_vel_y_path,
+        car_vel_z_path,
+        car_roll_prior_path,
     ]:
         print("Wrote:", path)
 

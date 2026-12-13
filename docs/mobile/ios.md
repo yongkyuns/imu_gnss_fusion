@@ -83,7 +83,7 @@ Policy types keep settings behavior testable:
 - `HarshBehaviorPreset` persists detector sensitivity and is applied to the Rust
   FFI through `FusionEngine::setHarshBehaviorPreset`;
 - `EventAudioSettingsDefaults` persists alert mode and silent-mode behavior;
-- `MountMemoryPolicy` validates scalar-first $q_{bv}$, requires at least 60 s of
+- `MountMemoryPolicy` validates scalar-first $q_{cs}$, requires at least 60 s of
   initialized EKF time before saving, rate-limits periodic stores to 30 s, and
   ignores saved-mount changes below 0.25 deg.
 
@@ -92,6 +92,19 @@ control calls the Rust trip-end API before samples stop, so the retained
 `SensorFusion` object can classify the next gap as declared stationary sleep.
 Saving a mount prior should be tied to a stable fusion state; see
 [](../runtime-state-and-persistence.md).
+
+### Saved Mount Convention
+
+Live Swift and FFI mounting values are scalar-first $q_{cs}$ in car FRD axes.
+`MountMemoryDefaults` writes the `mountMemoryQCS*` keys. At load time, an
+older `mountMemoryQBV*` car-to-sensor quaternion is normalized and conjugated
+once, written in the new format, and removed from the old keys. The original
+save timestamp and enabled setting are preserved. A valid native value takes
+precedence if both formats exist. Clearing a saved calibration removes both
+key sets and the timestamp, while retaining the user's enabled setting.
+
+The raw `.motionfusion` recording schema is unchanged: it contains raw
+samples and platform attitude, not a fused mounting or IMU correction state.
 
 ## Diagnostics Tab
 

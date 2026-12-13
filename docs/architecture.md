@@ -48,7 +48,7 @@ source-specific data into typed fusion samples:
 
 | Component | Input contract | Host-wrapper responsibility |
 | --- | --- | --- |
-| `sensor_fusion` | `ImuSample`, `GnssSample`, optional `VehicleSpeed` | preserve sample order, units, accuracy fields, raw body-frame IMU data, and GNSS position/velocity semantics. |
+| `sensor_fusion` | `ImuSample`, `GnssSample`, optional `VehicleSpeed` | preserve sample order, units, accuracy fields, raw sensor-frame IMU data, and GNSS position/velocity semantics. |
 | Optional `road_events` branch | speed, vehicle pitch, vehicle-frame acceleration, height, and detector-specific motion samples | construct vehicle-motion samples from fusion records and platform measurements, then feed the streaming detectors. |
 
 `sensor_fusion` returns typed records rather than UI-specific data. The host
@@ -109,8 +109,9 @@ Yaw confidence follows propagated sensor and tilt uncertainty.
 The three-state covariance retains tilt/yaw correlations, while constrained
 measurement gains keep acceleration updates in yaw and gyro updates in tilt.
 The turn constraint concerns angular rate; runtime EKF NHC concerns velocity.
-Align uses vehicle-local mount errors, and the facade rotates its covariance
-into the EKF's body-local mount coordinates at handoff.
+Align and the EKF use the same left car-frame mounting errors, so the
+coarse covariance transfers directly. Sensor attitude initializes as
+$q_{ns}=q_{nc}*q_{cs}$ with the resulting attitude/mount cross-covariance.
 
 Initialization uses elapsed time and trapezoidal integration rather than a
 sample-count or stationarity gate. Invalid or discontinuous input restarts
@@ -119,7 +120,7 @@ and does not qualify the alignment seed.
 
 `Align` owns its private state and derives readiness from current covariance
 and observation history. Its read-only accessors expose the coarse estimate
-and diagnostics. `SensorFusion::mount_q_bv()` and `Update::mount_q_bv` report
+and diagnostics. `SensorFusion::mount_q_cs()` and `Update::mount_q_cs` report
 the active mount: the available initialization estimate before EKF startup,
 then the EKF's evolving mount. This keeps coarse diagnostics distinct from
 runtime navigation state.
@@ -137,21 +138,160 @@ medium, or long sleep; long or unsafe gaps wait for GNSS reseed while retaining
 calibration priors. See [](runtime-state-and-persistence.md) for the public
 contract.
 
+(target-navigation-filter-formulation)=
+## Target Navigation Filter Formulation
+
+The [current runtime EKF reference](algorithms/ekf.md) describes the existing
+implementation. The following target design specifies the replacement filter;
+it does not describe functionality already present in the runtime.
+
+{download}`Navigation filter formulation (complete LaTeX paper) <navigation-filter-formulation.tex>`
+
+The paper is the mathematical specification for the replacement. It defines the
+state, continuous error dynamics, discrete prediction, measurement equations,
+complete prediction and observation Jacobians, joint covariance, correction
+permissions, initialization, timing, and noise semantics in one notation.
+
+### State and conventions
+
+The navigation origin is the IMU. Position, velocity and sensor attitude are
+propagated in ECEF; car attitude is derived from sensor attitude and the
+sensor-to-car mounting rotation. The formulation uses the $i,e,n,s,c$ frames
+(inertial, ECEF, local NED, sensor, car), with the car axes forward-right-down.
+A rotation $\mathbf C_{ab}$ maps coordinates from frame $b$ to frame $a$.
+Additive errors are true minus estimated, and both attitude errors are left
+multiplicative in their destination frames. IMU bias-correction states are
+added to the fixed-calibrated sensor readings.
+
+| Error coordinates (one-based) | Quantity | Dimension |
+| --- | --- | ---: |
+| 1–3 | ECEF IMU position | 3 |
+| 4–6 | ECEF IMU velocity | 3 |
+| 7–9 | Sensor attitude error in ECEF | 3 |
+| 10–12 | Accelerometer correction | 3 |
+| 13–15 | Gyro correction | 3 |
+| 16–18 | Sensor-to-car mounting error in car axes | 3 |
+| 19 | GNSS/IMU time offset | 1 |
+| 20 | Antenna height above the IMU | 1 |
+| 21 | Rearward distance from IMU to rear axle | 1 |
+| | Total | **21** |
+
+The nominal state has 23 scalars because each of the two rotations uses a unit
+quaternion. IMU scale factors and persistent constraint-discrepancy states are
+not estimated in this design. The rigid mounting and both installed lengths are
+unknown constants with prior uncertainty and zero process noise. Bias
+corrections and time offset use characterized random-walk drives in the
+baseline; their predicted means remain constant. Initial correction uncertainty
+and subsequent drift are represented by the same states.
+
+### Prediction and measurement models
+
+Prediction uses Heun RK2 with one physical interval-mean IMU measurement held
+through both stages. The same gravity, Earth rotation, compensated inputs and
+quaternion normalization enter the nominal propagation and its derivatives.
+
+GNSS position and velocity refer to the antenna, not the IMU. The antenna
+lever has estimated upward component $h_A$; the rear-axle lever has estimated
+rearward component $\ell_R$. Remaining installation components are known
+fixed geometry; in particular, the IMU-to-axle vertical offset is not
+implicitly zero. The nominal lever vectors in car coordinates are
+
+```{math}
+\mathbf r_A^c=\mathbf r_{A0}^c-\hat h_A\mathbf e_3,\qquad
+\mathbf r_R^c=\mathbf r_{R0}^c-\hat\ell_R\mathbf e_1.
+```
+
+The predicted antenna position includes the rotated antenna lever, and its
+velocity includes the rotational lever velocity. Velocity NHC constrains the
+lateral and vertical velocity of the rear-axle point, including its rotational
+lever velocity. GNSS observations use the physical acquisition epoch
+$t_m=t_g-\hat\tau$, distinct from packet arrival time.
+
+The gyro-turn constraint observes the transverse components of the
+Earth-relative car angular rate. It does not assume zero vehicle roll.
+A turn observation may correct only the two mounting-tilt tangent
+coordinates, not mounting twist, sensor attitude, biases, position, velocity,
+timing or either lever length. After the initial gravity-based prior,
+only qualified gyro-turn observations may refine mounting tilt during
+coarse alignment. Navigation retains the same state and covariance and may
+use ordinary observations for mounting tilt as well.
+
+The turn model is valid only under its stated transverse body-rate
+assumptions. Banked turns, sideslip and suspension motion may violate the
+constraint models. Straight driving does not identify the rear-axle distance
+through NHC, and planar yaw turns alone do not identify a vertical antenna
+lever. The corresponding uncertainty must be retained.
+
+### Estimation and noise
+
+Prediction and the observations that reuse its IMU sample are jointly
+linearized. Shared gyro noise in prediction, antenna velocity, rear-axle NHC
+and gyro-turn is represented by common covariance factors, not by independent
+copies of the same sensor noise. Restricted measurement gains use the allowed
+residual subset for each state group, and the covariance is calculated from
+the actual restricted gain before the rotation-error reset. Nuisance
+uncertainty and cross-covariances are preserved.
+
+Noise parameters are physical intensities or per-fix covariances. For a
+white constraint intensity, the covariance of an integral scales with its
+duration and that of an interval average inversely with duration. GNSS
+covariance is the covariance of a receiver solution, not divided by the
+inter-fix period. These relations assume the stated noise model: processing
+the same sample again cannot add independent information, and rate scaling
+does not make persistent constraint violations white. Numeric tuning and
+observability qualification require representative measurements.
+
+The paper maps fitted Allan white-noise and bias random-walk coefficients to
+the corresponding continuous intensities, with explicit units, spectral
+conventions and sampling assumptions. Bias instability and startup uncertainty
+are separate quantities; per-axis Allan curves do not determine cross-source
+correlations. Characterization describes the calibrated input stream and its
+supported operating range. Clock, receiver and physical constraint errors
+require their own characterization.
+
+A conditional Gauss–Markov alternative specifies the connected bias dynamics,
+Heun derivatives, latent covariance and GNSS timing changes for a characterized
+mean-reverting residual. It retains 21 error coordinates when replacing the
+existing bias dynamics. Adding a separate persistent correction plus a second
+six-axis bias process would require 27 coordinates and independent justification.
+The held interval-noise covariance is an aperture-dependent approximation to
+continuous white-noise propagation, with its limitation stated in the paper.
+
+### Target module ownership
+
+The replacement should follow the mathematical separation, without moving
+navigation logic into host adapters or duplicating it across the facade and
+the filter:
+
+| Responsibility | Target boundary |
+| --- | --- |
+| Configuration | One validated hierarchical configuration, supplied at construction; no hidden per-measurement tuning defaults or covariance scaling. |
+| State | State/error ordering, frame conventions, corrections and rotation reset. |
+| Prediction | ECEF mechanization, RK2, transition and input-noise Jacobians, process covariance. |
+| Measurement | Separate GNSS position, GNSS velocity, rear-axle velocity NHC and gyro-turn models, each owning its prediction, Jacobians and observation noise. |
+| Estimation | Common joint covariance, statistical editing, constrained gains and correction covariance. |
+| Alignment and timing | Initialization prior, coarse correction permissions and physical observation epochs; reuse the same filter equations. |
+| Facade | Lifecycle and typed input/output dispatch, not an alternative estimator. |
+
+The detailed equations remain in the formulation paper rather than being
+duplicated across architecture and runtime reference pages. The current
+runtime sections below remain descriptive until the replacement is implemented.
+
 ## Frames
 
-- `b`: raw IMU body/sensor frame.
-- `v`: physical vehicle frame, forward-right-down.
-- `n`: local NED frame.
-- `e`: ECEF frame for WGS84 conversion and global position calculations.
+- `i`: quasi-inertial frame.
+- `e`: ECEF, used by WGS84 conversion and global position calculations.
+- `n`: the current local NED navigation frame.
+- `s`: IMU sensor axes.
+- `c`: forward-right-down car axes.
 
-Raw IMU samples are not pre-rotated by callers. The runtime rotates body-frame
-increments through the physical mount internally.
+The public mount is sensor-to-car $q_{cs}$. Raw IMU samples remain in sensor
+axes and propagate stored sensor attitude $q_{ns}$ directly. Car attitude is
+derived as $q_{nc}=q_{ns}*q_{cs}^{-1}$.
 
-Rotation indices, Hamilton quaternion composition, and true-minus-nominal
-additive errors follow Open Aided Navigation. The established API frame names
-`b` and `v` correspond to its `s` and `c`; the API mount $q_{bv}$ is the inverse
-of its sensor-to-car $q_{cs}$. See [](algorithms/frames.md) for the full
-state, bias-sign, and error-coordinate mapping.
+The frame symbols, quaternion direction and composition, added sensor
+correction offsets, and destination-frame left rotation errors follow
+Open Aided Navigation throughout the runtime. See [](algorithms/frames.md).
 
 ## Replay Data Flow
 
@@ -222,7 +362,7 @@ Common diagnostic tools:
 | Tool | Purpose |
 | --- | --- |
 | `visualizer` | Interactive replay inspection. |
-| `diag_mount_observability` | Synthetic roll/pitch mount observability diagnostic. |
+| `diag_mount_observability` | Synthetic EKF mounting-seed sensitivity experiment. |
 | `synthetic_bad_basin_sweep` | Synthetic early-convergence stress sweep. |
 | `export_synthetic_replay_generic` | Synthetic replay export to the generic CSV schema. |
 

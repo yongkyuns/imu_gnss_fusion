@@ -182,7 +182,7 @@ mod tests {
             show_ekf: false,
         };
         assert!(!ekf_off.allows(&trace("EKF mount roll [deg]")));
-        assert!(!ekf_off.allows(&trace("EKF accel bias sigma X [m/s^2]")));
+        assert!(!ekf_off.allows(&trace("EKF accel correction sigma X [m/s^2]")));
         assert!(!ekf_off.allows(&trace("EKF attitude roll sigma [deg]")));
         assert!(!ekf_off.allows(&trace("EKF pitch HPF [deg]")));
         assert!(!ekf_off.allows(&trace("EKF vehicle speed [m/s]")));

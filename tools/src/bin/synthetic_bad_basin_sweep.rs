@@ -6,7 +6,7 @@ use fusion_tools::datasets::generic_replay::{
     GenericGnssSample, GenericImuSample, fusion_gnss_sample, fusion_imu_sample,
 };
 use fusion_tools::eval::gnss_ins::{
-    as_q64, quat_angle_deg, quat_from_rpy_alg_deg, quat_mul, quat_rotate, wrap_deg180,
+    as_q64, quat_angle_deg, quat_conj, quat_from_rpy_alg_deg, quat_mul, quat_rotate, wrap_deg180,
 };
 use fusion_tools::eval::replay::{ReplayEvent, for_each_event};
 use fusion_tools::synthetic::gnss_ins_path::{
@@ -14,12 +14,12 @@ use fusion_tools::synthetic::gnss_ins_path::{
     PathGenConfig, generate_with_noise,
 };
 use fusion_tools::visualizer::math::{ecef_to_ned, lla_to_ecef, quat_rpy_deg};
-use fusion_tools::visualizer::pipeline::generic::reference_mount_rpy_to_q_bv;
+use fusion_tools::visualizer::pipeline::generic::mount_rpy_to_q_cs;
 use sensor_fusion::SensorFusion;
 
 const DIAG_GPS_VEL: usize = 1;
-const DIAG_BODY_VEL_Y: usize = 4;
-const DIAG_BODY_VEL_Z: usize = 5;
+const DIAG_CAR_VEL_Y: usize = 4;
+const DIAG_CAR_VEL_Z: usize = 5;
 const DIAG_TYPES: usize = sensor_fusion::ekf::UPDATE_DIAG_TYPES;
 const RAD_TO_DEG: f64 = 180.0 / std::f64::consts::PI;
 const RADPS_TO_DPS: f64 = 180.0 / std::f64::consts::PI;
@@ -37,10 +37,13 @@ struct Args {
     #[arg(long, default_value_t = 20260426)]
     seed: u64,
     #[arg(long, default_value_t = 5.0)]
+    /// Sensor-to-car FRD mount roll, in degrees.
     mount_roll_deg: f64,
     #[arg(long, default_value_t = -5.0)]
+    /// Sensor-to-car FRD mount pitch, in degrees.
     mount_pitch_deg: f64,
     #[arg(long, default_value_t = 5.0)]
+    /// Sensor-to-car FRD mount yaw, in degrees.
     mount_yaw_deg: f64,
     #[arg(long, default_value_t = 100.0)]
     imu_hz: f64,
@@ -67,15 +70,15 @@ struct Args {
     #[arg(long, default_value_t = 200.0)]
     early_fault_end_s: f64,
     #[arg(long, default_value_t = 0.5)]
-    r_body_vel: f32,
+    r_car_vel: f32,
     #[arg(long, default_value_t = 0.5)]
-    r_body_vel_z: f32,
+    r_car_vel_z: f32,
     #[arg(long, default_value_t = 2.0)]
     yaw_init_sigma_deg: f32,
     #[arg(long, default_value_t = 0.125)]
-    gyro_bias_init_sigma_dps: f32,
+    gyro_correction_init_sigma_dps: f32,
     #[arg(long, default_value_t = 0.15)]
-    accel_bias_init_sigma_mps2: f32,
+    accel_correction_init_sigma_mps2: f32,
     #[arg(long, default_value_t = 6.0)]
     mount_init_sigma_deg: f32,
     #[arg(long, default_value_t = 0.04)]
@@ -135,41 +138,41 @@ struct SweepResult {
     handoff_yaw_err_deg: f64,
     handoff_vel_err_mps: f64,
     handoff_yaw_sigma_deg: f64,
-    handoff_bgz_sigma_dps: f64,
-    handoff_mount_yaw_sigma_deg: f64,
+    handoff_b_wz_sigma_dps: f64,
+    handoff_psi_cz_sigma_deg: f64,
     early_end_mount_qerr_deg: f64,
     early_end_yaw_err_deg: f64,
     early_end_vel_err_mps: f64,
     early_end_yaw_sigma_deg: f64,
-    early_end_bgz_sigma_dps: f64,
-    early_end_mount_yaw_sigma_deg: f64,
+    early_end_b_wz_sigma_dps: f64,
+    early_end_psi_cz_sigma_deg: f64,
     final_mount_qerr_deg: f64,
     final_att_qerr_deg: f64,
     final_yaw_err_deg: f64,
     final_vel_err_mps: f64,
     final_pos_err_m: f64,
     final_yaw_sigma_deg: f64,
-    final_bgz_sigma_dps: f64,
-    final_mount_yaw_sigma_deg: f64,
+    final_b_wz_sigma_dps: f64,
+    final_psi_cz_sigma_deg: f64,
     tail_mount_qerr_mean_deg: f64,
     tail_att_qerr_mean_deg: f64,
-    body_vel_y_innov_abs: f64,
-    gps_vel_yaw_dx_abs_deg: f64,
-    gps_vel_bgz_dx_abs_dps: f64,
-    gps_vel_mount_yaw_dx_abs_deg: f64,
+    car_vel_y_innov_abs: f64,
+    gps_vel_psi_nz_dx_abs_deg: f64,
+    gps_vel_b_wz_dx_abs_dps: f64,
+    gps_vel_psi_cz_dx_abs_deg: f64,
     gps_vel_nis_mean: f64,
     gps_vel_nis_max: f64,
     gps_vel_h_mount_norm_mean: f64,
     gps_vel_k_mount_norm_mean: f64,
-    gps_vel_yaw_mount_corr_abs_mean: f64,
-    body_vel_y_yaw_dx_abs_deg: f64,
-    body_vel_y_bgz_dx_abs_dps: f64,
-    body_vel_y_mount_yaw_dx_abs_deg: f64,
-    body_vel_y_nis_mean: f64,
-    body_vel_y_nis_max: f64,
-    body_vel_y_h_mount_norm_mean: f64,
-    body_vel_y_k_mount_norm_mean: f64,
-    body_vel_y_yaw_mount_corr_abs_mean: f64,
+    gps_vel_psi_nz_psi_cz_corr_abs_mean: f64,
+    car_vel_y_psi_nz_dx_abs_deg: f64,
+    car_vel_y_b_wz_dx_abs_dps: f64,
+    car_vel_y_psi_cz_dx_abs_deg: f64,
+    car_vel_y_nis_mean: f64,
+    car_vel_y_nis_max: f64,
+    car_vel_y_h_mount_norm_mean: f64,
+    car_vel_y_k_mount_norm_mean: f64,
+    car_vel_y_psi_nz_psi_cz_corr_abs_mean: f64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -185,22 +188,22 @@ struct Snapshot {
     yaw_err_deg: f64,
     vel_err_mps: f64,
     pos_err_m: f64,
-    bgz_dps: f64,
-    theta_z_var: f64,
-    mount_z_var: f64,
+    b_wz_dps: f64,
+    psi_nz_var: f64,
+    psi_cz_var: f64,
     yaw_sigma_deg: f64,
-    bgz_sigma_dps: f64,
-    mount_yaw_sigma_deg: f64,
+    b_wz_sigma_dps: f64,
+    psi_cz_sigma_deg: f64,
     type_counts: [u32; DIAG_TYPES],
-    sum_dx_yaw_deg: [f64; DIAG_TYPES],
-    sum_abs_dx_yaw_deg: [f64; DIAG_TYPES],
+    sum_dx_psi_nz_deg: [f64; DIAG_TYPES],
+    sum_abs_dx_psi_nz_deg: [f64; DIAG_TYPES],
     sum_abs_dx_vel_h_mps: [f64; DIAG_TYPES],
-    sum_dx_gyro_bias_z_dps: [f64; DIAG_TYPES],
-    sum_abs_dx_gyro_bias_z_dps: [f64; DIAG_TYPES],
-    sum_dx_mount_yaw_deg: [f64; DIAG_TYPES],
+    sum_dx_b_wz_dps: [f64; DIAG_TYPES],
+    sum_abs_dx_b_wz_dps: [f64; DIAG_TYPES],
+    sum_dx_psi_cz_deg: [f64; DIAG_TYPES],
     sum_abs_innovation: [f64; DIAG_TYPES],
     sum_nis: [f64; DIAG_TYPES],
-    sum_abs_dx_mount_yaw_deg: [f64; DIAG_TYPES],
+    sum_abs_dx_psi_cz_deg: [f64; DIAG_TYPES],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -249,22 +252,22 @@ impl Snapshot {
             yaw_err_deg: f64::NAN,
             vel_err_mps: f64::NAN,
             pos_err_m: f64::NAN,
-            bgz_dps: f64::NAN,
-            theta_z_var: f64::NAN,
-            mount_z_var: f64::NAN,
+            b_wz_dps: f64::NAN,
+            psi_nz_var: f64::NAN,
+            psi_cz_var: f64::NAN,
             yaw_sigma_deg: f64::NAN,
-            bgz_sigma_dps: f64::NAN,
-            mount_yaw_sigma_deg: f64::NAN,
+            b_wz_sigma_dps: f64::NAN,
+            psi_cz_sigma_deg: f64::NAN,
             type_counts: [0; DIAG_TYPES],
-            sum_dx_yaw_deg: [0.0; DIAG_TYPES],
-            sum_abs_dx_yaw_deg: [0.0; DIAG_TYPES],
+            sum_dx_psi_nz_deg: [0.0; DIAG_TYPES],
+            sum_abs_dx_psi_nz_deg: [0.0; DIAG_TYPES],
             sum_abs_dx_vel_h_mps: [0.0; DIAG_TYPES],
-            sum_dx_gyro_bias_z_dps: [0.0; DIAG_TYPES],
-            sum_abs_dx_gyro_bias_z_dps: [0.0; DIAG_TYPES],
-            sum_dx_mount_yaw_deg: [0.0; DIAG_TYPES],
+            sum_dx_b_wz_dps: [0.0; DIAG_TYPES],
+            sum_abs_dx_b_wz_dps: [0.0; DIAG_TYPES],
+            sum_dx_psi_cz_deg: [0.0; DIAG_TYPES],
             sum_abs_innovation: [0.0; DIAG_TYPES],
             sum_nis: [0.0; DIAG_TYPES],
-            sum_abs_dx_mount_yaw_deg: [0.0; DIAG_TYPES],
+            sum_abs_dx_psi_cz_deg: [0.0; DIAG_TYPES],
         }
     }
 }
@@ -304,7 +307,7 @@ fn prepare_scenario(args: &Args, scenario: &Path) -> Result<PreparedScenario> {
         noise,
         args.seed,
     )?;
-    let q_truth_mount = reference_mount_rpy_to_q_bv([
+    let q_truth_mount = mount_rpy_to_q_cs([
         args.mount_roll_deg,
         args.mount_pitch_deg,
         args.mount_yaw_deg,
@@ -314,8 +317,8 @@ fn prepare_scenario(args: &Args, scenario: &Path) -> Result<PreparedScenario> {
         .iter()
         .map(|s| GenericImuSample {
             t_s: s.t_s,
-            gyro_radps: quat_rotate(q_truth_mount, s.gyro_vehicle_radps),
-            accel_mps2: quat_rotate(q_truth_mount, s.accel_vehicle_mps2),
+            gyro_radps: quat_rotate(quat_conj(q_truth_mount), s.gyro_car_radps),
+            accel_mps2: quat_rotate(quat_conj(q_truth_mount), s.accel_car_mps2),
         })
         .collect::<Vec<_>>();
     let gnss_base = generated
@@ -428,7 +431,7 @@ fn run_eval_matrix(args: &Args) -> Result<()> {
         variants.len()
     );
     println!(
-        "matrix_case,variant,scenario,fault,shift_ms,bias_e_mps,mount_ready_t_s,ekf_init_t_s,handoff_yaw_err_deg,handoff_vel_err_mps,early_mount_qerr_mean_deg,final_mount_qerr_deg,final_att_qerr_deg,final_yaw_err_deg,final_vel_err_mps,final_pos_err_m,tail_mount_qerr_mean_deg,body_vel_y_mount_yaw_dx_abs_deg,gps_vel_nis_mean,gps_vel_nis_max,body_vel_y_nis_mean,body_vel_y_nis_max,body_vel_y_h_mount_norm_mean,body_vel_y_k_mount_norm_mean,body_vel_y_yaw_mount_corr_abs_mean"
+        "matrix_case,variant,scenario,fault,shift_ms,bias_e_mps,mount_ready_t_s,ekf_init_t_s,handoff_yaw_err_deg,handoff_vel_err_mps,early_mount_qerr_mean_deg,final_mount_qerr_deg,final_att_qerr_deg,final_yaw_err_deg,final_vel_err_mps,final_pos_err_m,tail_mount_qerr_mean_deg,car_vel_y_psi_cz_dx_abs_deg,gps_vel_nis_mean,gps_vel_nis_max,car_vel_y_nis_mean,car_vel_y_nis_max,car_vel_y_h_mount_norm_mean,car_vel_y_k_mount_norm_mean,car_vel_y_psi_nz_psi_cz_corr_abs_mean"
     );
 
     let mut rows = Vec::new();
@@ -480,14 +483,14 @@ fn run_eval_matrix(args: &Args) -> Result<()> {
                     result.final_vel_err_mps,
                     result.final_pos_err_m,
                     result.tail_mount_qerr_mean_deg,
-                    result.body_vel_y_mount_yaw_dx_abs_deg,
+                    result.car_vel_y_psi_cz_dx_abs_deg,
                     result.gps_vel_nis_mean,
                     result.gps_vel_nis_max,
-                    result.body_vel_y_nis_mean,
-                    result.body_vel_y_nis_max,
-                    result.body_vel_y_h_mount_norm_mean,
-                    result.body_vel_y_k_mount_norm_mean,
-                    result.body_vel_y_yaw_mount_corr_abs_mean
+                    result.car_vel_y_nis_mean,
+                    result.car_vel_y_nis_max,
+                    result.car_vel_y_h_mount_norm_mean,
+                    result.car_vel_y_k_mount_norm_mean,
+                    result.car_vel_y_psi_nz_psi_cz_corr_abs_mean
                 );
                 rows.push(MatrixRow {
                     variant: variant.name,
@@ -641,7 +644,7 @@ fn run_case(
     shift_ms: f64,
     early_vel_bias_ned_mps: [f64; 3],
 ) -> Result<SweepResult> {
-    let q_truth_mount = reference_mount_rpy_to_q_bv([
+    let q_truth_mount = mount_rpy_to_q_cs([
         args.mount_roll_deg,
         args.mount_pitch_deg,
         args.mount_yaw_deg,
@@ -655,7 +658,7 @@ fn run_case(
                 args.seed_error_pitch_deg,
                 args.seed_error_yaw_deg,
             );
-            Some(quat_mul(q_truth_mount, dq))
+            Some(quat_mul(dq, q_truth_mount))
         }
     };
     let mut fusion = if let Some(q_seed) = q_seed {
@@ -747,16 +750,15 @@ fn run_case(
     let early_end_snapshot =
         snapshot_at_or_after(&snapshots, args.early_window_end_s).unwrap_or_else(Snapshot::nan);
     let update_diag = fusion.ekf().map(|ekf| ekf.update_diag);
-    let body_vel_y_innov_abs = update_diag
-        .map(|diag| diag.sum_abs_innovation[DIAG_BODY_VEL_Y] as f64)
+    let car_vel_y_innov_abs = update_diag
+        .map(|diag| diag.sum_abs_innovation[DIAG_CAR_VEL_Y] as f64)
         .unwrap_or(f64::NAN);
-    let gps_vel_yaw_dx_abs_deg =
-        diag_abs_rad_to_deg(update_diag, |diag| diag.sum_abs_dx_yaw[DIAG_GPS_VEL]);
-    let gps_vel_bgz_dx_abs_dps = diag_abs_rad_to_dps(update_diag, |diag| {
-        diag.sum_abs_dx_gyro_bias_z[DIAG_GPS_VEL]
-    });
-    let gps_vel_mount_yaw_dx_abs_deg =
-        diag_abs_rad_to_deg(update_diag, |diag| diag.sum_abs_dx_mount_yaw[DIAG_GPS_VEL]);
+    let gps_vel_psi_nz_dx_abs_deg =
+        diag_abs_rad_to_deg(update_diag, |diag| diag.sum_abs_dx_psi_nz[DIAG_GPS_VEL]);
+    let gps_vel_b_wz_dx_abs_dps =
+        diag_abs_rad_to_dps(update_diag, |diag| diag.sum_abs_dx_b_wz[DIAG_GPS_VEL]);
+    let gps_vel_psi_cz_dx_abs_deg =
+        diag_abs_rad_to_deg(update_diag, |diag| diag.sum_abs_dx_psi_cz[DIAG_GPS_VEL]);
     let gps_vel_nis_mean = diag_mean(update_diag, DIAG_GPS_VEL, |diag| diag.sum_nis[DIAG_GPS_VEL]);
     let gps_vel_nis_max = diag_value(update_diag, |diag| diag.max_nis[DIAG_GPS_VEL]);
     let gps_vel_h_mount_norm_mean = diag_mean(update_diag, DIAG_GPS_VEL, |diag| {
@@ -765,29 +767,27 @@ fn run_case(
     let gps_vel_k_mount_norm_mean = diag_mean(update_diag, DIAG_GPS_VEL, |diag| {
         diag.sum_k_mount_norm[DIAG_GPS_VEL]
     });
-    let gps_vel_yaw_mount_corr_abs_mean = diag_mean(update_diag, DIAG_GPS_VEL, |diag| {
-        diag.sum_abs_corr_yaw_mount_yaw[DIAG_GPS_VEL]
+    let gps_vel_psi_nz_psi_cz_corr_abs_mean = diag_mean(update_diag, DIAG_GPS_VEL, |diag| {
+        diag.sum_abs_corr_psi_nz_psi_cz[DIAG_GPS_VEL]
     });
-    let body_vel_y_yaw_dx_abs_deg =
-        diag_abs_rad_to_deg(update_diag, |diag| diag.sum_abs_dx_yaw[DIAG_BODY_VEL_Y]);
-    let body_vel_y_bgz_dx_abs_dps = diag_abs_rad_to_dps(update_diag, |diag| {
-        diag.sum_abs_dx_gyro_bias_z[DIAG_BODY_VEL_Y]
+    let car_vel_y_psi_nz_dx_abs_deg =
+        diag_abs_rad_to_deg(update_diag, |diag| diag.sum_abs_dx_psi_nz[DIAG_CAR_VEL_Y]);
+    let car_vel_y_b_wz_dx_abs_dps =
+        diag_abs_rad_to_dps(update_diag, |diag| diag.sum_abs_dx_b_wz[DIAG_CAR_VEL_Y]);
+    let car_vel_y_psi_cz_dx_abs_deg =
+        diag_abs_rad_to_deg(update_diag, |diag| diag.sum_abs_dx_psi_cz[DIAG_CAR_VEL_Y]);
+    let car_vel_y_nis_mean = diag_mean(update_diag, DIAG_CAR_VEL_Y, |diag| {
+        diag.sum_nis[DIAG_CAR_VEL_Y]
     });
-    let body_vel_y_mount_yaw_dx_abs_deg = diag_abs_rad_to_deg(update_diag, |diag| {
-        diag.sum_abs_dx_mount_yaw[DIAG_BODY_VEL_Y]
+    let car_vel_y_nis_max = diag_value(update_diag, |diag| diag.max_nis[DIAG_CAR_VEL_Y]);
+    let car_vel_y_h_mount_norm_mean = diag_mean(update_diag, DIAG_CAR_VEL_Y, |diag| {
+        diag.sum_h_mount_norm[DIAG_CAR_VEL_Y]
     });
-    let body_vel_y_nis_mean = diag_mean(update_diag, DIAG_BODY_VEL_Y, |diag| {
-        diag.sum_nis[DIAG_BODY_VEL_Y]
+    let car_vel_y_k_mount_norm_mean = diag_mean(update_diag, DIAG_CAR_VEL_Y, |diag| {
+        diag.sum_k_mount_norm[DIAG_CAR_VEL_Y]
     });
-    let body_vel_y_nis_max = diag_value(update_diag, |diag| diag.max_nis[DIAG_BODY_VEL_Y]);
-    let body_vel_y_h_mount_norm_mean = diag_mean(update_diag, DIAG_BODY_VEL_Y, |diag| {
-        diag.sum_h_mount_norm[DIAG_BODY_VEL_Y]
-    });
-    let body_vel_y_k_mount_norm_mean = diag_mean(update_diag, DIAG_BODY_VEL_Y, |diag| {
-        diag.sum_k_mount_norm[DIAG_BODY_VEL_Y]
-    });
-    let body_vel_y_yaw_mount_corr_abs_mean = diag_mean(update_diag, DIAG_BODY_VEL_Y, |diag| {
-        diag.sum_abs_corr_yaw_mount_yaw[DIAG_BODY_VEL_Y]
+    let car_vel_y_psi_nz_psi_cz_corr_abs_mean = diag_mean(update_diag, DIAG_CAR_VEL_Y, |diag| {
+        diag.sum_abs_corr_psi_nz_psi_cz[DIAG_CAR_VEL_Y]
     });
 
     Ok(SweepResult {
@@ -805,41 +805,41 @@ fn run_case(
         handoff_yaw_err_deg: handoff_snapshot.yaw_err_deg,
         handoff_vel_err_mps: handoff_snapshot.vel_err_mps,
         handoff_yaw_sigma_deg: handoff_snapshot.yaw_sigma_deg,
-        handoff_bgz_sigma_dps: handoff_snapshot.bgz_sigma_dps,
-        handoff_mount_yaw_sigma_deg: handoff_snapshot.mount_yaw_sigma_deg,
+        handoff_b_wz_sigma_dps: handoff_snapshot.b_wz_sigma_dps,
+        handoff_psi_cz_sigma_deg: handoff_snapshot.psi_cz_sigma_deg,
         early_end_mount_qerr_deg: early_end_snapshot.mount_qerr_deg,
         early_end_yaw_err_deg: early_end_snapshot.yaw_err_deg,
         early_end_vel_err_mps: early_end_snapshot.vel_err_mps,
         early_end_yaw_sigma_deg: early_end_snapshot.yaw_sigma_deg,
-        early_end_bgz_sigma_dps: early_end_snapshot.bgz_sigma_dps,
-        early_end_mount_yaw_sigma_deg: early_end_snapshot.mount_yaw_sigma_deg,
+        early_end_b_wz_sigma_dps: early_end_snapshot.b_wz_sigma_dps,
+        early_end_psi_cz_sigma_deg: early_end_snapshot.psi_cz_sigma_deg,
         final_mount_qerr_deg: final_snapshot.mount_qerr_deg,
         final_att_qerr_deg: final_snapshot.att_qerr_deg,
         final_yaw_err_deg: final_snapshot.yaw_err_deg,
         final_vel_err_mps: final_snapshot.vel_err_mps,
         final_pos_err_m: final_snapshot.pos_err_m,
         final_yaw_sigma_deg: final_snapshot.yaw_sigma_deg,
-        final_bgz_sigma_dps: final_snapshot.bgz_sigma_dps,
-        final_mount_yaw_sigma_deg: final_snapshot.mount_yaw_sigma_deg,
+        final_b_wz_sigma_dps: final_snapshot.b_wz_sigma_dps,
+        final_psi_cz_sigma_deg: final_snapshot.psi_cz_sigma_deg,
         tail_mount_qerr_mean_deg: mean_or_nan(tail.iter().map(|s| s.mount_qerr_deg)),
         tail_att_qerr_mean_deg: mean_or_nan(tail.iter().map(|s| s.att_qerr_deg)),
-        body_vel_y_innov_abs,
-        gps_vel_yaw_dx_abs_deg,
-        gps_vel_bgz_dx_abs_dps,
-        gps_vel_mount_yaw_dx_abs_deg,
+        car_vel_y_innov_abs,
+        gps_vel_psi_nz_dx_abs_deg,
+        gps_vel_b_wz_dx_abs_dps,
+        gps_vel_psi_cz_dx_abs_deg,
         gps_vel_nis_mean,
         gps_vel_nis_max,
         gps_vel_h_mount_norm_mean,
         gps_vel_k_mount_norm_mean,
-        gps_vel_yaw_mount_corr_abs_mean,
-        body_vel_y_yaw_dx_abs_deg,
-        body_vel_y_bgz_dx_abs_dps,
-        body_vel_y_mount_yaw_dx_abs_deg,
-        body_vel_y_nis_mean,
-        body_vel_y_nis_max,
-        body_vel_y_h_mount_norm_mean,
-        body_vel_y_k_mount_norm_mean,
-        body_vel_y_yaw_mount_corr_abs_mean,
+        gps_vel_psi_nz_psi_cz_corr_abs_mean,
+        car_vel_y_psi_nz_dx_abs_deg,
+        car_vel_y_b_wz_dx_abs_dps,
+        car_vel_y_psi_cz_dx_abs_deg,
+        car_vel_y_nis_mean,
+        car_vel_y_nis_max,
+        car_vel_y_h_mount_norm_mean,
+        car_vel_y_k_mount_norm_mean,
+        car_vel_y_psi_nz_psi_cz_corr_abs_mean,
     })
 }
 
@@ -870,18 +870,13 @@ fn snapshot_state(
 ) -> Option<Snapshot> {
     let ekf = fusion.ekf()?;
     let truth = truth?;
-    let q_bv = as_q64([
-        ekf.nominal.q_bv0,
-        ekf.nominal.q_bv1,
-        ekf.nominal.q_bv2,
-        ekf.nominal.q_bv3,
+    let q_cs = as_q64([
+        ekf.nominal.q_cs0,
+        ekf.nominal.q_cs1,
+        ekf.nominal.q_cs2,
+        ekf.nominal.q_cs3,
     ]);
-    let q_vehicle = as_q64([
-        ekf.nominal.q0,
-        ekf.nominal.q1,
-        ekf.nominal.q2,
-        ekf.nominal.q3,
-    ]);
+    let q_car = as_q64(ekf.nominal.car_attitude_quaternion());
     let (ref_ecef, ref_lat_deg, ref_lon_deg) = fusion
         .anchor_lla_debug()
         .map(|anchor| {
@@ -899,36 +894,31 @@ fn snapshot_state(
     let truth_ecef = lla_to_ecef(truth.lat_deg, truth.lon_deg, truth.height_m);
     let truth_pos_ned = ecef_to_ned(truth_ecef, ref_ecef, ref_lat_deg, ref_lon_deg);
     let (_, _, yaw) = quat_rpy_deg(
-        q_vehicle[0] as f32,
-        q_vehicle[1] as f32,
-        q_vehicle[2] as f32,
-        q_vehicle[3] as f32,
+        q_car[0] as f32,
+        q_car[1] as f32,
+        q_car[2] as f32,
+        q_car[3] as f32,
     );
     let (_, _, truth_yaw) = quat_rpy_deg(
-        truth.q_bn[0] as f32,
-        truth.q_bn[1] as f32,
-        truth.q_bn[2] as f32,
-        truth.q_bn[3] as f32,
+        truth.q_nc[0] as f32,
+        truth.q_nc[1] as f32,
+        truth.q_nc[2] as f32,
+        truth.q_nc[3] as f32,
     );
     let gnss_vel = last_gnss
         .map(|sample| sample.vel_ned_mps)
         .unwrap_or(truth.vel_ned_mps);
     let gnss_course_deg = course_deg(gnss_vel[0], gnss_vel[1]);
     let nominal_course_deg = course_deg(ekf.nominal.vn as f64, ekf.nominal.ve as f64);
-    let c_n_b = quat_to_rotmat(as_q64([
-        ekf.nominal.q0,
-        ekf.nominal.q1,
-        ekf.nominal.q2,
-        ekf.nominal.q3,
-    ]));
+    let c_ns = quat_to_rotmat(as_q64(ekf.nominal.sensor_attitude_quaternion()));
     let c_c_s = quat_to_rotmat(as_q64([
-        ekf.nominal.q_bv0,
-        ekf.nominal.q_bv1,
-        ekf.nominal.q_bv2,
-        ekf.nominal.q_bv3,
+        ekf.nominal.q_cs0,
+        ekf.nominal.q_cs1,
+        ekf.nominal.q_cs2,
+        ekf.nominal.q_cs3,
     ]));
     let vel_seed = mat_vec(
-        transpose3(c_n_b),
+        transpose3(c_ns),
         [
             ekf.nominal.vn as f64,
             ekf.nominal.ve as f64,
@@ -943,8 +933,8 @@ fn snapshot_state(
         nominal_course_gnss_deg: wrap_deg180(nominal_course_deg - gnss_course_deg),
         yaw_nominal_course_deg: wrap_deg180(yaw - nominal_course_deg),
         lat_vel_mps: vel_vehicle[1],
-        mount_qerr_deg: quat_angle_deg(q_bv, q_truth_mount),
-        att_qerr_deg: quat_angle_deg(q_vehicle, truth.q_bn),
+        mount_qerr_deg: quat_angle_deg(q_cs, q_truth_mount),
+        att_qerr_deg: quat_angle_deg(q_car, truth.q_nc),
         yaw_err_deg: wrap_deg180(yaw - truth_yaw),
         vel_err_mps: norm3([
             ekf.nominal.vn as f64 - truth.vel_ned_mps[0],
@@ -956,40 +946,42 @@ fn snapshot_state(
             ekf.nominal.pe as f64 - truth_pos_ned[1],
             ekf.nominal.pd as f64 - truth_pos_ned[2],
         ]),
-        bgz_dps: ekf.nominal.bgz as f64 * RADPS_TO_DPS,
-        theta_z_var: ekf.p[2][2] as f64,
-        mount_z_var: ekf.p[17][17] as f64,
-        yaw_sigma_deg: sigma_from_var(ekf.p[2][2] as f64) * RAD_TO_DEG,
-        bgz_sigma_dps: sigma_from_var(ekf.p[11][11] as f64) * RADPS_TO_DPS,
-        mount_yaw_sigma_deg: sigma_from_var(ekf.p[17][17] as f64) * RAD_TO_DEG,
+        b_wz_dps: ekf.nominal.b_wz as f64 * RADPS_TO_DPS,
+        psi_nz_var: ekf.p[8][8] as f64,
+        psi_cz_var: ekf.p[17][17] as f64,
+        yaw_sigma_deg: sigma_from_var(ekf.car_attitude_covariance()[2][2] as f64) * RAD_TO_DEG,
+        b_wz_sigma_dps: sigma_from_var(ekf.p[14][14] as f64) * RADPS_TO_DPS,
+        psi_cz_sigma_deg: sigma_from_var(ekf.p[17][17] as f64) * RAD_TO_DEG,
         type_counts: ekf.update_diag.type_counts,
-        sum_dx_yaw_deg: std::array::from_fn(|i| ekf.update_diag.sum_dx_yaw[i] as f64 * RAD_TO_DEG),
-        sum_abs_dx_yaw_deg: std::array::from_fn(|i| {
-            ekf.update_diag.sum_abs_dx_yaw[i] as f64 * RAD_TO_DEG
+        sum_dx_psi_nz_deg: std::array::from_fn(|i| {
+            ekf.update_diag.sum_dx_psi_nz[i] as f64 * RAD_TO_DEG
+        }),
+        sum_abs_dx_psi_nz_deg: std::array::from_fn(|i| {
+            ekf.update_diag.sum_abs_dx_psi_nz[i] as f64 * RAD_TO_DEG
         }),
         sum_abs_dx_vel_h_mps: std::array::from_fn(|i| ekf.update_diag.sum_abs_dx_vel_h[i] as f64),
-        sum_dx_gyro_bias_z_dps: std::array::from_fn(|i| {
-            ekf.update_diag.sum_dx_gyro_bias_z[i] as f64 * RADPS_TO_DPS
+        sum_dx_b_wz_dps: std::array::from_fn(|i| {
+            ekf.update_diag.sum_dx_b_wz[i] as f64 * RADPS_TO_DPS
         }),
-        sum_abs_dx_gyro_bias_z_dps: std::array::from_fn(|i| {
-            ekf.update_diag.sum_abs_dx_gyro_bias_z[i] as f64 * RADPS_TO_DPS
+        sum_abs_dx_b_wz_dps: std::array::from_fn(|i| {
+            ekf.update_diag.sum_abs_dx_b_wz[i] as f64 * RADPS_TO_DPS
         }),
-        sum_dx_mount_yaw_deg: std::array::from_fn(|i| {
-            ekf.update_diag.sum_dx_mount_yaw[i] as f64 * RAD_TO_DEG
+        sum_dx_psi_cz_deg: std::array::from_fn(|i| {
+            ekf.update_diag.sum_dx_psi_cz[i] as f64 * RAD_TO_DEG
         }),
         sum_abs_innovation: std::array::from_fn(|i| ekf.update_diag.sum_abs_innovation[i] as f64),
         sum_nis: std::array::from_fn(|i| ekf.update_diag.sum_nis[i] as f64),
-        sum_abs_dx_mount_yaw_deg: std::array::from_fn(|i| {
-            ekf.update_diag.sum_abs_dx_mount_yaw[i] as f64 * RAD_TO_DEG
+        sum_abs_dx_psi_cz_deg: std::array::from_fn(|i| {
+            ekf.update_diag.sum_abs_dx_psi_cz[i] as f64 * RAD_TO_DEG
         }),
     })
 }
 
 fn apply_fusion_config(fusion: &mut SensorFusion, args: &Args) {
-    fusion.set_r_body_vel_yz(args.r_body_vel, args.r_body_vel_z);
+    fusion.set_r_car_vel_yz(args.r_car_vel, args.r_car_vel_z);
     fusion.set_yaw_init_sigma_rad(args.yaw_init_sigma_deg.to_radians());
-    fusion.set_gyro_bias_init_sigma_radps(args.gyro_bias_init_sigma_dps.to_radians());
-    fusion.set_accel_bias_init_sigma_mps2(args.accel_bias_init_sigma_mps2);
+    fusion.set_gyro_correction_init_sigma_radps(args.gyro_correction_init_sigma_dps.to_radians());
+    fusion.set_accel_correction_init_sigma_mps2(args.accel_correction_init_sigma_mps2);
     fusion.set_mount_init_sigma_rad(args.mount_init_sigma_deg.to_radians());
     fusion.set_r_vehicle_speed(args.r_vehicle_speed);
     fusion.set_r_zero_vel(args.r_zero_vel);
@@ -998,7 +990,7 @@ fn apply_fusion_config(fusion: &mut SensorFusion, args: &Args) {
 
 fn print_sweep_header() {
     println!(
-        "shift_ms,bias_n_mps,bias_e_mps,bias_d_mps,mount_ready_t_s,ekf_init_t_s,early_mount_qerr_max_deg,early_mount_qerr_mean_deg,early_att_qerr_mean_deg,early_yaw_err_mean_deg,handoff_mount_qerr_deg,handoff_yaw_err_deg,handoff_vel_err_mps,handoff_yaw_sigma_deg,handoff_bgz_sigma_dps,handoff_mount_yaw_sigma_deg,early_end_mount_qerr_deg,early_end_yaw_err_deg,early_end_vel_err_mps,early_end_yaw_sigma_deg,early_end_bgz_sigma_dps,early_end_mount_yaw_sigma_deg,final_mount_qerr_deg,final_att_qerr_deg,final_yaw_err_deg,final_vel_err_mps,final_pos_err_m,final_yaw_sigma_deg,final_bgz_sigma_dps,final_mount_yaw_sigma_deg,tail_mount_qerr_mean_deg,tail_att_qerr_mean_deg,body_vel_y_innov_abs,gps_vel_yaw_dx_abs_deg,gps_vel_bgz_dx_abs_dps,gps_vel_mount_yaw_dx_abs_deg,gps_vel_nis_mean,gps_vel_nis_max,gps_vel_h_mount_norm_mean,gps_vel_k_mount_norm_mean,gps_vel_yaw_mount_corr_abs_mean,body_vel_y_yaw_dx_abs_deg,body_vel_y_bgz_dx_abs_dps,body_vel_y_mount_yaw_dx_abs_deg,body_vel_y_nis_mean,body_vel_y_nis_max,body_vel_y_h_mount_norm_mean,body_vel_y_k_mount_norm_mean,body_vel_y_yaw_mount_corr_abs_mean"
+        "shift_ms,bias_n_mps,bias_e_mps,bias_d_mps,mount_ready_t_s,ekf_init_t_s,early_mount_qerr_max_deg,early_mount_qerr_mean_deg,early_att_qerr_mean_deg,early_yaw_err_mean_deg,handoff_mount_qerr_deg,handoff_yaw_err_deg,handoff_vel_err_mps,handoff_yaw_sigma_deg,handoff_b_wz_sigma_dps,handoff_psi_cz_sigma_deg,early_end_mount_qerr_deg,early_end_yaw_err_deg,early_end_vel_err_mps,early_end_yaw_sigma_deg,early_end_b_wz_sigma_dps,early_end_psi_cz_sigma_deg,final_mount_qerr_deg,final_att_qerr_deg,final_yaw_err_deg,final_vel_err_mps,final_pos_err_m,final_yaw_sigma_deg,final_b_wz_sigma_dps,final_psi_cz_sigma_deg,tail_mount_qerr_mean_deg,tail_att_qerr_mean_deg,car_vel_y_innov_abs,gps_vel_psi_nz_dx_abs_deg,gps_vel_b_wz_dx_abs_dps,gps_vel_psi_cz_dx_abs_deg,gps_vel_nis_mean,gps_vel_nis_max,gps_vel_h_mount_norm_mean,gps_vel_k_mount_norm_mean,gps_vel_psi_nz_psi_cz_corr_abs_mean,car_vel_y_psi_nz_dx_abs_deg,car_vel_y_b_wz_dx_abs_dps,car_vel_y_psi_cz_dx_abs_deg,car_vel_y_nis_mean,car_vel_y_nis_max,car_vel_y_h_mount_norm_mean,car_vel_y_k_mount_norm_mean,car_vel_y_psi_nz_psi_cz_corr_abs_mean"
     );
 }
 
@@ -1050,41 +1042,41 @@ fn print_result(result: &SweepResult) {
         result.handoff_yaw_err_deg,
         result.handoff_vel_err_mps,
         result.handoff_yaw_sigma_deg,
-        result.handoff_bgz_sigma_dps,
-        result.handoff_mount_yaw_sigma_deg,
+        result.handoff_b_wz_sigma_dps,
+        result.handoff_psi_cz_sigma_deg,
         result.early_end_mount_qerr_deg,
         result.early_end_yaw_err_deg,
         result.early_end_vel_err_mps,
         result.early_end_yaw_sigma_deg,
-        result.early_end_bgz_sigma_dps,
-        result.early_end_mount_yaw_sigma_deg,
+        result.early_end_b_wz_sigma_dps,
+        result.early_end_psi_cz_sigma_deg,
         result.final_mount_qerr_deg,
         result.final_att_qerr_deg,
         result.final_yaw_err_deg,
         result.final_vel_err_mps,
         result.final_pos_err_m,
         result.final_yaw_sigma_deg,
-        result.final_bgz_sigma_dps,
-        result.final_mount_yaw_sigma_deg,
+        result.final_b_wz_sigma_dps,
+        result.final_psi_cz_sigma_deg,
         result.tail_mount_qerr_mean_deg,
         result.tail_att_qerr_mean_deg,
-        result.body_vel_y_innov_abs,
-        result.gps_vel_yaw_dx_abs_deg,
-        result.gps_vel_bgz_dx_abs_dps,
-        result.gps_vel_mount_yaw_dx_abs_deg,
+        result.car_vel_y_innov_abs,
+        result.gps_vel_psi_nz_dx_abs_deg,
+        result.gps_vel_b_wz_dx_abs_dps,
+        result.gps_vel_psi_cz_dx_abs_deg,
         result.gps_vel_nis_mean,
         result.gps_vel_nis_max,
         result.gps_vel_h_mount_norm_mean,
         result.gps_vel_k_mount_norm_mean,
-        result.gps_vel_yaw_mount_corr_abs_mean,
-        result.body_vel_y_yaw_dx_abs_deg,
-        result.body_vel_y_bgz_dx_abs_dps,
-        result.body_vel_y_mount_yaw_dx_abs_deg,
-        result.body_vel_y_nis_mean,
-        result.body_vel_y_nis_max,
-        result.body_vel_y_h_mount_norm_mean,
-        result.body_vel_y_k_mount_norm_mean,
-        result.body_vel_y_yaw_mount_corr_abs_mean,
+        result.gps_vel_psi_nz_psi_cz_corr_abs_mean,
+        result.car_vel_y_psi_nz_dx_abs_deg,
+        result.car_vel_y_b_wz_dx_abs_dps,
+        result.car_vel_y_psi_cz_dx_abs_deg,
+        result.car_vel_y_nis_mean,
+        result.car_vel_y_nis_max,
+        result.car_vel_y_h_mount_norm_mean,
+        result.car_vel_y_k_mount_norm_mean,
+        result.car_vel_y_psi_nz_psi_cz_corr_abs_mean,
     );
 }
 
@@ -1094,15 +1086,15 @@ fn print_timeline(rows: &[TimelineRow]) {
         return;
     }
     println!(
-        "target_s\tsample_s\tinterval_s\tyaw_truth_deg\tyaw_gnss_course_deg\tnominal_course_gnss_deg\tyaw_nominal_course_deg\tlat_vel_mps\tmount_qerr_deg\tbgz_dps\ttheta_z_var\tmount_z_var\tgps_vel_n\tgps_vel_innov_abs\tgps_vel_yaw_dx_deg\tgps_vel_abs_yaw_dx_deg\tgps_vel_bgz_dx_dps\tgps_vel_abs_bgz_dx_dps\tgps_vel_velh_abs_mps\tgps_vel_nis_mean\tbody_y_n\tbody_y_innov_abs\tbody_y_yaw_dx_deg\tbody_y_abs_yaw_dx_deg\tbody_y_bgz_dx_dps\tbody_y_mount_yaw_dx_deg\tbody_y_abs_mount_yaw_dx_deg\tbody_y_nis_mean\tbody_z_n\tbody_z_mount_yaw_dx_deg"
+        "target_s\tsample_s\tinterval_s\tyaw_truth_deg\tyaw_gnss_course_deg\tnominal_course_gnss_deg\tyaw_nominal_course_deg\tlat_vel_mps\tmount_qerr_deg\tb_wz_dps\tpsi_nz_var\tpsi_cz_var\tgps_vel_n\tgps_vel_innov_abs\tgps_vel_psi_nz_dx_deg\tgps_vel_abs_psi_nz_dx_deg\tgps_vel_b_wz_dx_dps\tgps_vel_abs_b_wz_dx_dps\tgps_vel_velh_abs_mps\tgps_vel_nis_mean\tcar_y_n\tcar_y_innov_abs\tcar_y_psi_nz_dx_deg\tcar_y_abs_psi_nz_dx_deg\tcar_y_b_wz_dx_dps\tcar_y_psi_cz_dx_deg\tcar_y_abs_psi_cz_dx_deg\tcar_y_nis_mean\tcar_z_n\tcar_z_psi_cz_dx_deg"
     );
     for (idx, row) in rows.iter().enumerate() {
         let prev = idx.checked_sub(1).and_then(|prev_idx| rows.get(prev_idx));
         let snap = row.snap;
         let interval_s = prev.map(|prev| snap.t_s - prev.snap.t_s).unwrap_or(0.0);
         let gps_vel = timeline_delta(prev, snap, DIAG_GPS_VEL);
-        let body_y = timeline_delta(prev, snap, DIAG_BODY_VEL_Y);
-        let body_z = timeline_delta(prev, snap, DIAG_BODY_VEL_Z);
+        let car_y = timeline_delta(prev, snap, DIAG_CAR_VEL_Y);
+        let car_z = timeline_delta(prev, snap, DIAG_CAR_VEL_Z);
         println!(
             "{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.4}\t{:.6e}\t{:.6e}\t{}\t{:.3}\t{:.3}\t{:.3}\t{:.4}\t{:.4}\t{:.3}\t{:.3}\t{}\t{:.3}\t{:.3}\t{:.3}\t{:.4}\t{:.3}\t{:.3}\t{:.3}\t{}\t{:.3}",
             row.target_t_s,
@@ -1114,27 +1106,27 @@ fn print_timeline(rows: &[TimelineRow]) {
             snap.yaw_nominal_course_deg,
             snap.lat_vel_mps,
             snap.mount_qerr_deg,
-            snap.bgz_dps,
-            snap.theta_z_var,
-            snap.mount_z_var,
+            snap.b_wz_dps,
+            snap.psi_nz_var,
+            snap.psi_cz_var,
             gps_vel.count,
             gps_vel.innov_abs,
-            gps_vel.yaw_dx,
-            gps_vel.yaw_dx_abs,
-            gps_vel.bgz_dx,
-            gps_vel.bgz_dx_abs,
+            gps_vel.psi_nz_dx,
+            gps_vel.psi_nz_dx_abs,
+            gps_vel.b_wz_dx,
+            gps_vel.b_wz_dx_abs,
             gps_vel.vel_h_abs,
             gps_vel.nis_mean,
-            body_y.count,
-            body_y.innov_abs,
-            body_y.yaw_dx,
-            body_y.yaw_dx_abs,
-            body_y.bgz_dx,
-            body_y.mount_yaw_dx,
-            body_y.mount_yaw_dx_abs,
-            body_y.nis_mean,
-            body_z.count,
-            body_z.mount_yaw_dx,
+            car_y.count,
+            car_y.innov_abs,
+            car_y.psi_nz_dx,
+            car_y.psi_nz_dx_abs,
+            car_y.b_wz_dx,
+            car_y.psi_cz_dx,
+            car_y.psi_cz_dx_abs,
+            car_y.nis_mean,
+            car_z.count,
+            car_z.psi_cz_dx,
         );
     }
 }
@@ -1143,13 +1135,13 @@ fn print_timeline(rows: &[TimelineRow]) {
 struct TimelineDelta {
     count: u32,
     innov_abs: f64,
-    yaw_dx: f64,
-    yaw_dx_abs: f64,
+    psi_nz_dx: f64,
+    psi_nz_dx_abs: f64,
     vel_h_abs: f64,
-    bgz_dx: f64,
-    bgz_dx_abs: f64,
-    mount_yaw_dx: f64,
-    mount_yaw_dx_abs: f64,
+    b_wz_dx: f64,
+    b_wz_dx_abs: f64,
+    psi_cz_dx: f64,
+    psi_cz_dx_abs: f64,
     nis_mean: f64,
 }
 
@@ -1162,28 +1154,25 @@ fn timeline_delta(prev: Option<&TimelineRow>, snap: Snapshot, cue: usize) -> Tim
         count,
         innov_abs: snap.sum_abs_innovation[cue]
             - prev_snap.map(|s| s.sum_abs_innovation[cue]).unwrap_or(0.0),
-        yaw_dx: snap.sum_dx_yaw_deg[cue] - prev_snap.map(|s| s.sum_dx_yaw_deg[cue]).unwrap_or(0.0),
-        yaw_dx_abs: snap.sum_abs_dx_yaw_deg[cue]
-            - prev_snap.map(|s| s.sum_abs_dx_yaw_deg[cue]).unwrap_or(0.0),
+        psi_nz_dx: snap.sum_dx_psi_nz_deg[cue]
+            - prev_snap.map(|s| s.sum_dx_psi_nz_deg[cue]).unwrap_or(0.0),
+        psi_nz_dx_abs: snap.sum_abs_dx_psi_nz_deg[cue]
+            - prev_snap
+                .map(|s| s.sum_abs_dx_psi_nz_deg[cue])
+                .unwrap_or(0.0),
         vel_h_abs: snap.sum_abs_dx_vel_h_mps[cue]
             - prev_snap
                 .map(|s| s.sum_abs_dx_vel_h_mps[cue])
                 .unwrap_or(0.0),
-        bgz_dx: snap.sum_dx_gyro_bias_z_dps[cue]
+        b_wz_dx: snap.sum_dx_b_wz_dps[cue]
+            - prev_snap.map(|s| s.sum_dx_b_wz_dps[cue]).unwrap_or(0.0),
+        b_wz_dx_abs: snap.sum_abs_dx_b_wz_dps[cue]
+            - prev_snap.map(|s| s.sum_abs_dx_b_wz_dps[cue]).unwrap_or(0.0),
+        psi_cz_dx: snap.sum_dx_psi_cz_deg[cue]
+            - prev_snap.map(|s| s.sum_dx_psi_cz_deg[cue]).unwrap_or(0.0),
+        psi_cz_dx_abs: snap.sum_abs_dx_psi_cz_deg[cue]
             - prev_snap
-                .map(|s| s.sum_dx_gyro_bias_z_dps[cue])
-                .unwrap_or(0.0),
-        bgz_dx_abs: snap.sum_abs_dx_gyro_bias_z_dps[cue]
-            - prev_snap
-                .map(|s| s.sum_abs_dx_gyro_bias_z_dps[cue])
-                .unwrap_or(0.0),
-        mount_yaw_dx: snap.sum_dx_mount_yaw_deg[cue]
-            - prev_snap
-                .map(|s| s.sum_dx_mount_yaw_deg[cue])
-                .unwrap_or(0.0),
-        mount_yaw_dx_abs: snap.sum_abs_dx_mount_yaw_deg[cue]
-            - prev_snap
-                .map(|s| s.sum_abs_dx_mount_yaw_deg[cue])
+                .map(|s| s.sum_abs_dx_psi_cz_deg[cue])
                 .unwrap_or(0.0),
         nis_mean: if count == 0 {
             0.0

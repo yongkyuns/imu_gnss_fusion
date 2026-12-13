@@ -51,7 +51,7 @@ struct VehicleMotionDisplay: Equatable, Sendable {
 
     static func make(
         nedVelocityMps: NavigationVectorNED,
-        attitudeQNV: Quaternion,
+        carAttitudeQNC: Quaternion,
         yawRateRadps: Double? = nil,
         longitudinalAccelerationMps2: Double? = nil,
         verticalAccelerationMps2: Double? = nil,
@@ -59,8 +59,8 @@ struct VehicleMotionDisplay: Equatable, Sendable {
         stoppedSpeedThresholdMps: Double = 0.5,
         sideslipMinimumForwardSpeedMps: Double = 2.0
     ) -> VehicleMotionDisplay {
-        let vehicleVelocity = MotionKinematics.vehicleFRDVelocity(
-            qNV: attitudeQNV,
+        let vehicleVelocity = MotionKinematics.carFRDVelocity(
+            qNC: carAttitudeQNC,
             nedVelocityMps: nedVelocityMps
         )
         let groundSpeed = MotionKinematics.groundSpeed(nedVelocityMps)

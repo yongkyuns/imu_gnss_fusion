@@ -4,9 +4,9 @@
 //! operational questions from filter state and input history:
 //!
 //! - is the fusion state usable now?
-//! - has it converged enough that mount/bias priors are worth persisting?
+//! - has it converged enough that mount/correction priors are worth persisting?
 
-use crate::ekf::State;
+use crate::ekf::{IDX_PSI_C, State};
 use crate::math::sqrt_f32;
 
 const TAIL_CAP: usize = 180;
@@ -18,10 +18,10 @@ const MIN_STABLE_TAIL_S: f32 = 90.0;
 const MIN_STABLE_SAMPLES: usize = 30;
 const MAX_MOUNT_DRIFT_DEG: f32 = 0.50;
 const MAX_MOUNT_STD_DEG: f32 = 0.35;
-const MAX_GYRO_BIAS_DRIFT_RADPS: f32 = 0.00035;
-const MAX_GYRO_BIAS_STD_RADPS: f32 = 0.00020;
-const MAX_ACCEL_BIAS_DRIFT_MPS2: f32 = 0.05;
-const MAX_ACCEL_BIAS_STD_MPS2: f32 = 0.035;
+const MAX_GYRO_CORRECTION_DRIFT_RADPS: f32 = 0.00035;
+const MAX_GYRO_CORRECTION_STD_RADPS: f32 = 0.00020;
+const MAX_ACCEL_CORRECTION_DRIFT_MPS2: f32 = 0.05;
+const MAX_ACCEL_CORRECTION_STD_MPS2: f32 = 0.035;
 const MAX_MOUNT_SIGMA_DEG: f32 = 2.0;
 const MAX_ATTITUDE_SIGMA_DEG: f32 = 6.0;
 const MAX_RECENT_GNSS_ISSUES: u32 = 12;
@@ -34,7 +34,7 @@ pub const FUSION_HEALTH_REASON_INSUFFICIENT_TIME: u32 = 1 << 3;
 pub const FUSION_HEALTH_REASON_INSUFFICIENT_MOTION: u32 = 1 << 4;
 pub const FUSION_HEALTH_REASON_TAIL_TOO_SHORT: u32 = 1 << 5;
 pub const FUSION_HEALTH_REASON_MOUNT_UNSTABLE: u32 = 1 << 6;
-pub const FUSION_HEALTH_REASON_BIAS_UNSTABLE: u32 = 1 << 7;
+pub const FUSION_HEALTH_REASON_CORRECTION_UNSTABLE: u32 = 1 << 7;
 pub const FUSION_HEALTH_REASON_COVARIANCE_HIGH: u32 = 1 << 8;
 pub const FUSION_HEALTH_REASON_GNSS_REJECTING: u32 = 1 << 9;
 pub const FUSION_HEALTH_REASON_NUMERIC_INVALID: u32 = 1 << 10;
@@ -72,10 +72,10 @@ pub struct FusionHealthMetrics {
     pub tail_samples: u32,
     pub mount_tail_drift_deg: f32,
     pub mount_tail_std_deg: f32,
-    pub gyro_bias_tail_drift_radps: f32,
-    pub gyro_bias_tail_std_radps: f32,
-    pub accel_bias_tail_drift_mps2: f32,
-    pub accel_bias_tail_std_mps2: f32,
+    pub gyro_correction_tail_drift_radps: f32,
+    pub gyro_correction_tail_std_radps: f32,
+    pub accel_correction_tail_drift_mps2: f32,
+    pub accel_correction_tail_std_mps2: f32,
     pub mount_sigma_max_deg: f32,
     pub attitude_sigma_max_deg: f32,
     pub recent_gnss_issue_count: u32,
@@ -96,9 +96,9 @@ pub struct FusionHealth {
 #[derive(Clone, Copy, Debug, Default)]
 struct HealthSample {
     t_s: f32,
-    q_bv: [f32; 4],
-    gyro_bias: [f32; 3],
-    accel_bias: [f32; 3],
+    q_cs: [f32; 4],
+    gyro_correction: [f32; 3],
+    accel_correction: [f32; 3],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -224,14 +224,14 @@ impl FusionHealthMonitor {
         self.last_state_sample_t_s = Some(t_s);
         self.samples[self.sample_next] = HealthSample {
             t_s,
-            q_bv: [
-                state.nominal.q_bv0,
-                state.nominal.q_bv1,
-                state.nominal.q_bv2,
-                state.nominal.q_bv3,
+            q_cs: [
+                state.nominal.q_cs0,
+                state.nominal.q_cs1,
+                state.nominal.q_cs2,
+                state.nominal.q_cs3,
             ],
-            gyro_bias: [state.nominal.bgx, state.nominal.bgy, state.nominal.bgz],
-            accel_bias: [state.nominal.bax, state.nominal.bay, state.nominal.baz],
+            gyro_correction: [state.nominal.b_wx, state.nominal.b_wy, state.nominal.b_wz],
+            accel_correction: [state.nominal.b_fx, state.nominal.b_fy, state.nominal.b_fz],
         };
         self.sample_next = (self.sample_next + 1) % TAIL_CAP;
         self.sample_len = (self.sample_len + 1).min(TAIL_CAP);
@@ -310,12 +310,12 @@ impl FusionHealthMonitor {
         {
             reason_mask |= FUSION_HEALTH_REASON_MOUNT_UNSTABLE;
         }
-        if metrics.gyro_bias_tail_drift_radps > MAX_GYRO_BIAS_DRIFT_RADPS
-            || metrics.gyro_bias_tail_std_radps > MAX_GYRO_BIAS_STD_RADPS
-            || metrics.accel_bias_tail_drift_mps2 > MAX_ACCEL_BIAS_DRIFT_MPS2
-            || metrics.accel_bias_tail_std_mps2 > MAX_ACCEL_BIAS_STD_MPS2
+        if metrics.gyro_correction_tail_drift_radps > MAX_GYRO_CORRECTION_DRIFT_RADPS
+            || metrics.gyro_correction_tail_std_radps > MAX_GYRO_CORRECTION_STD_RADPS
+            || metrics.accel_correction_tail_drift_mps2 > MAX_ACCEL_CORRECTION_DRIFT_MPS2
+            || metrics.accel_correction_tail_std_mps2 > MAX_ACCEL_CORRECTION_STD_MPS2
         {
-            reason_mask |= FUSION_HEALTH_REASON_BIAS_UNSTABLE;
+            reason_mask |= FUSION_HEALTH_REASON_CORRECTION_UNSTABLE;
         }
 
         let stable_blockers = FUSION_HEALTH_REASON_NOT_INITIALIZED
@@ -325,7 +325,7 @@ impl FusionHealthMonitor {
             | FUSION_HEALTH_REASON_INSUFFICIENT_MOTION
             | FUSION_HEALTH_REASON_TAIL_TOO_SHORT
             | FUSION_HEALTH_REASON_MOUNT_UNSTABLE
-            | FUSION_HEALTH_REASON_BIAS_UNSTABLE
+            | FUSION_HEALTH_REASON_CORRECTION_UNSTABLE
             | FUSION_HEALTH_REASON_COVARIANCE_HIGH
             | FUSION_HEALTH_REASON_GNSS_REJECTING
             | FUSION_HEALTH_REASON_NUMERIC_INVALID
@@ -389,10 +389,10 @@ impl FusionHealthMonitor {
             tail_samples: tail.samples as u32,
             mount_tail_drift_deg: tail.mount_drift_deg,
             mount_tail_std_deg: tail.mount_std_deg,
-            gyro_bias_tail_drift_radps: tail.gyro_bias_drift,
-            gyro_bias_tail_std_radps: tail.gyro_bias_std,
-            accel_bias_tail_drift_mps2: tail.accel_bias_drift,
-            accel_bias_tail_std_mps2: tail.accel_bias_std,
+            gyro_correction_tail_drift_radps: tail.gyro_correction_drift,
+            gyro_correction_tail_std_radps: tail.gyro_correction_std,
+            accel_correction_tail_drift_mps2: tail.accel_correction_drift,
+            accel_correction_tail_std_mps2: tail.accel_correction_std,
             mount_sigma_max_deg,
             attitude_sigma_max_deg,
             recent_gnss_issue_count: self.recent_gnss_issue_count,
@@ -412,18 +412,18 @@ impl FusionHealthMonitor {
             return TailStats::default();
         };
         let duration_s = (latest.t_s - first.t_s).max(0.0);
-        let mount_drift_deg = quat_angle_deg(first.q_bv, latest.q_bv);
-        let gyro_bias_drift = vec_distance(first.gyro_bias, latest.gyro_bias);
-        let accel_bias_drift = vec_distance(first.accel_bias, latest.accel_bias);
+        let mount_drift_deg = quat_angle_deg(first.q_cs, latest.q_cs);
+        let gyro_correction_drift = vec_distance(first.gyro_correction, latest.gyro_correction);
+        let accel_correction_drift = vec_distance(first.accel_correction, latest.accel_correction);
 
         let mut mount_sum = 0.0;
         let mut gyro_sum = 0.0;
         let mut accel_sum = 0.0;
         for age in 0..self.sample_len {
             if let Some(sample) = self.sample_at_age(age) {
-                mount_sum += quat_angle_deg(latest.q_bv, sample.q_bv);
-                gyro_sum += vec_distance(latest.gyro_bias, sample.gyro_bias);
-                accel_sum += vec_distance(latest.accel_bias, sample.accel_bias);
+                mount_sum += quat_angle_deg(latest.q_cs, sample.q_cs);
+                gyro_sum += vec_distance(latest.gyro_correction, sample.gyro_correction);
+                accel_sum += vec_distance(latest.accel_correction, sample.accel_correction);
             }
         }
         let n = self.sample_len as f32;
@@ -435,9 +435,10 @@ impl FusionHealthMonitor {
         let mut accel_var = 0.0;
         for age in 0..self.sample_len {
             if let Some(sample) = self.sample_at_age(age) {
-                let dm = quat_angle_deg(latest.q_bv, sample.q_bv) - mount_mean;
-                let dg = vec_distance(latest.gyro_bias, sample.gyro_bias) - gyro_mean;
-                let da = vec_distance(latest.accel_bias, sample.accel_bias) - accel_mean;
+                let dm = quat_angle_deg(latest.q_cs, sample.q_cs) - mount_mean;
+                let dg = vec_distance(latest.gyro_correction, sample.gyro_correction) - gyro_mean;
+                let da =
+                    vec_distance(latest.accel_correction, sample.accel_correction) - accel_mean;
                 mount_var += dm * dm;
                 gyro_var += dg * dg;
                 accel_var += da * da;
@@ -449,10 +450,10 @@ impl FusionHealthMonitor {
             samples: self.sample_len,
             mount_drift_deg,
             mount_std_deg: sqrt_f32(mount_var / n),
-            gyro_bias_drift,
-            gyro_bias_std: sqrt_f32(gyro_var / n),
-            accel_bias_drift,
-            accel_bias_std: sqrt_f32(accel_var / n),
+            gyro_correction_drift,
+            gyro_correction_std: sqrt_f32(gyro_var / n),
+            accel_correction_drift,
+            accel_correction_std: sqrt_f32(accel_var / n),
         }
     }
 
@@ -485,24 +486,25 @@ struct TailStats {
     samples: usize,
     mount_drift_deg: f32,
     mount_std_deg: f32,
-    gyro_bias_drift: f32,
-    gyro_bias_std: f32,
-    accel_bias_drift: f32,
-    accel_bias_std: f32,
+    gyro_correction_drift: f32,
+    gyro_correction_std: f32,
+    accel_correction_drift: f32,
+    accel_correction_std: f32,
 }
 
 fn covariance_sigmas_deg(state: &State) -> (f32, f32) {
     let mount_sigma = sqrt_f32(
-        state.p[15][15]
+        state.p[IDX_PSI_C][IDX_PSI_C]
             .max(0.0)
-            .max(state.p[16][16].max(0.0))
-            .max(state.p[17][17].max(0.0)),
+            .max(state.p[IDX_PSI_C + 1][IDX_PSI_C + 1].max(0.0))
+            .max(state.p[IDX_PSI_C + 2][IDX_PSI_C + 2].max(0.0)),
     ) * DEG_PER_RAD;
+    let car_p = state.car_attitude_covariance();
     let attitude_sigma = sqrt_f32(
-        state.p[0][0]
+        car_p[0][0]
             .max(0.0)
-            .max(state.p[1][1].max(0.0))
-            .max(state.p[2][2].max(0.0)),
+            .max(car_p[1][1].max(0.0))
+            .max(car_p[2][2].max(0.0)),
     ) * DEG_PER_RAD;
     (mount_sigma, attitude_sigma)
 }
@@ -510,8 +512,8 @@ fn covariance_sigmas_deg(state: &State) -> (f32, f32) {
 fn state_finite(state: &State) -> bool {
     let n = &state.nominal;
     [
-        n.q0, n.q1, n.q2, n.q3, n.vn, n.ve, n.vd, n.pn, n.pe, n.pd, n.bgx, n.bgy, n.bgz, n.bax,
-        n.bay, n.baz, n.q_bv0, n.q_bv1, n.q_bv2, n.q_bv3,
+        n.q_ns0, n.q_ns1, n.q_ns2, n.q_ns3, n.vn, n.ve, n.vd, n.pn, n.pe, n.pd, n.b_wx, n.b_wy,
+        n.b_wz, n.b_fx, n.b_fy, n.b_fz, n.q_cs0, n.q_cs1, n.q_cs2, n.q_cs3,
     ]
     .iter()
     .all(|v| v.is_finite())
@@ -525,10 +527,10 @@ fn metrics_finite(metrics: FusionHealthMetrics) -> bool {
         metrics.tail_duration_s,
         metrics.mount_tail_drift_deg,
         metrics.mount_tail_std_deg,
-        metrics.gyro_bias_tail_drift_radps,
-        metrics.gyro_bias_tail_std_radps,
-        metrics.accel_bias_tail_drift_mps2,
-        metrics.accel_bias_tail_std_mps2,
+        metrics.gyro_correction_tail_drift_radps,
+        metrics.gyro_correction_tail_std_radps,
+        metrics.accel_correction_tail_drift_mps2,
+        metrics.accel_correction_tail_std_mps2,
         metrics.mount_sigma_max_deg,
         metrics.attitude_sigma_max_deg,
     ]
@@ -557,20 +559,21 @@ fn vec_distance(a: [f32; 3], b: [f32; 3]) -> f32 {
 mod tests {
     use super::*;
     use crate::ProcessNoise;
+    use crate::ekf::IDX_PSI_N;
 
     fn state_with_covariance(mount_sigma_deg: f32, attitude_sigma_deg: f32) -> State {
         let mut state = State::default();
-        state.nominal.q_bv0 = 1.0;
+        state.nominal.q_cs0 = 1.0;
         for i in 0..18 {
             state.p[i][i] = 0.0;
         }
         let mount_var = (mount_sigma_deg / DEG_PER_RAD) * (mount_sigma_deg / DEG_PER_RAD);
         let attitude_var = (attitude_sigma_deg / DEG_PER_RAD) * (attitude_sigma_deg / DEG_PER_RAD);
-        for i in 15..18 {
-            state.p[i][i] = mount_var;
-        }
-        for i in 0..3 {
-            state.p[i][i] = attitude_var;
+        for axis in 0..3 {
+            state.p[IDX_PSI_C + axis][IDX_PSI_C + axis] = mount_var;
+            state.p[IDX_PSI_N + axis][IDX_PSI_N + axis] = attitude_var + mount_var;
+            state.p[IDX_PSI_N + axis][IDX_PSI_C + axis] = mount_var;
+            state.p[IDX_PSI_C + axis][IDX_PSI_N + axis] = mount_var;
         }
         state.noise = ProcessNoise::lsm6dso_104hz();
         state

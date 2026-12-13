@@ -184,11 +184,10 @@ pub struct HarshCornerEvent {
 pub struct HarshCornerSample {
     pub t_s: f32,
     pub speed_mps: f32,
-    /// Vehicle-frame lateral acceleration/specific-force sample.
+    /// Corrected car-right specific force in m/s².
     ///
     /// This represents passenger side-load, including bank effects. Callers
-    /// should provide the bias-corrected accelerometer specific force rotated
-    /// into vehicle frame.
+    /// provide `f_c = C_cs (raw_specific_force_s + b_f)` without adding gravity.
     pub lateral_accel_mps2: f32,
 }
 
@@ -213,7 +212,8 @@ pub struct TripSample {
     pub height_frame_id: u32,
     /// Gravity-compensated vehicle-frame longitudinal acceleration.
     pub longitudinal_accel_mps2: f32,
-    /// Vehicle-frame lateral acceleration magnitude or signed lateral acceleration.
+    /// Car-right specific force (passenger side-load), signed or magnitude.
+    /// Uses the same quantity as [`HarshCornerSample::lateral_accel_mps2`].
     pub lateral_accel_mps2: f32,
 }
 

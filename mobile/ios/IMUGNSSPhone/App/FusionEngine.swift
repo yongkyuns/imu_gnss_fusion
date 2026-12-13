@@ -6,7 +6,7 @@ struct FusionStatus {
     let mountReadyChanged: Bool
     let navigationUsable: Bool
     let navigationStarted: Bool
-    let mountQBV: Quaternion?
+    let mountQCS: Quaternion?
     let gnssEvents: FusionGnssEvents
 }
 
@@ -27,11 +27,12 @@ struct FusionSnapshot {
     let positionNedM: NavigationVectorNED
     let coordinate: GeographicCoordinate?
     let velocityNedMps: (n: Double, e: Double, d: Double)
-    let attitudeQNV: Quaternion
-    let mountQBV: Quaternion
+    let sensorAttitudeQNS: Quaternion
+    let carAttitudeQNC: Quaternion
+    let mountQCS: Quaternion
     let eulerRad: (roll: Double, pitch: Double, yaw: Double)
-    let gyroBiasRadps: (x: Double, y: Double, z: Double)
-    let accelBiasMps2: (x: Double, y: Double, z: Double)
+    let gyroCorrectionRadps: (x: Double, y: Double, z: Double)
+    let accelCorrectionMps2: (x: Double, y: Double, z: Double)
     let initialized: Bool
     let mountReady: Bool
 }
@@ -173,11 +174,11 @@ final class FusionEngine {
     }
 
     func resetEkfManualIdentity() {
-        resetEkfManual(qBV: .identity)
+        resetEkfManual(qCS: .identity)
     }
 
-    func resetEkfManual(qBV: Quaternion) {
-        let q = qBV.normalized
+    func resetEkfManual(qCS: Quaternion) {
+        let q = qCS.normalized
         streamEpoch = nil
         if let handle {
             sensor_fusion_reset_ekf_manual(handle, Float(q.w), Float(q.x), Float(q.y), Float(q.z))
@@ -293,8 +294,9 @@ final class FusionEngine {
         guard let handle else { return nil }
         var raw = SensorFusionFfiEkfSnapshot()
         guard sensor_fusion_snapshot_ekf(handle, &raw) else { return nil }
-        let attitudeQNV = Quaternion(w: Double(raw.q0), x: Double(raw.q1), y: Double(raw.q2), z: Double(raw.q3))
-        let eulerRad = Self.eulerRad(q0: raw.q0, q1: raw.q1, q2: raw.q2, q3: raw.q3)
+        let sensorAttitudeQNS = Quaternion(w: Double(raw.q_ns0), x: Double(raw.q_ns1), y: Double(raw.q_ns2), z: Double(raw.q_ns3))
+        let carAttitudeQNC = Quaternion(w: Double(raw.q_nc0), x: Double(raw.q_nc1), y: Double(raw.q_nc2), z: Double(raw.q_nc3))
+        let eulerRad = Self.eulerRad(q: carAttitudeQNC)
         return FusionSnapshot(
             positionNedM: NavigationVectorNED(
                 north: Double(raw.pos_n_m),
@@ -313,23 +315,24 @@ final class FusionEngine {
                 e: Double(raw.vel_e_mps),
                 d: Double(raw.vel_d_mps)
             ),
-            attitudeQNV: attitudeQNV,
-            mountQBV: Quaternion(
-                w: Double(raw.q_bv0),
-                x: Double(raw.q_bv1),
-                y: Double(raw.q_bv2),
-                z: Double(raw.q_bv3)
+            sensorAttitudeQNS: sensorAttitudeQNS,
+            carAttitudeQNC: carAttitudeQNC,
+            mountQCS: Quaternion(
+                w: Double(raw.q_cs0),
+                x: Double(raw.q_cs1),
+                y: Double(raw.q_cs2),
+                z: Double(raw.q_cs3)
             ),
             eulerRad: eulerRad,
-            gyroBiasRadps: (
-                x: Double(raw.gyro_bias_x_radps),
-                y: Double(raw.gyro_bias_y_radps),
-                z: Double(raw.gyro_bias_z_radps)
+            gyroCorrectionRadps: (
+                x: Double(raw.b_wx_radps),
+                y: Double(raw.b_wy_radps),
+                z: Double(raw.b_wz_radps)
             ),
-            accelBiasMps2: (
-                x: Double(raw.accel_bias_x_mps2),
-                y: Double(raw.accel_bias_y_mps2),
-                z: Double(raw.accel_bias_z_mps2)
+            accelCorrectionMps2: (
+                x: Double(raw.b_fx_mps2),
+                y: Double(raw.b_fy_mps2),
+                z: Double(raw.b_fz_mps2)
             ),
             initialized: raw.initialized,
             mountReady: raw.mount_ready
@@ -368,6 +371,8 @@ final class FusionEngine {
         )
     }
 
+    /// Longitudinal/vertical inputs are kinematic car acceleration. Lateral is
+    /// car-right specific force (passenger side-load), including bank effects.
     func processRoadEventMotion(
         tSec: Double,
         forwardVelocityMps: Double,
@@ -461,12 +466,12 @@ final class FusionEngine {
     }
 
     private static func status(from raw: SensorFusionFfiUpdate) -> FusionStatus {
-        let mountQBV = raw.mount_q_bv_valid
+        let mountQCS = raw.mount_q_cs_valid
             ? Quaternion(
-                w: Double(raw.mount_q_bv.0),
-                x: Double(raw.mount_q_bv.1),
-                y: Double(raw.mount_q_bv.2),
-                z: Double(raw.mount_q_bv.3)
+                w: Double(raw.mount_q_cs.0),
+                x: Double(raw.mount_q_cs.1),
+                y: Double(raw.mount_q_cs.2),
+                z: Double(raw.mount_q_cs.3)
             )
             : nil
         return FusionStatus(
@@ -475,7 +480,7 @@ final class FusionEngine {
             mountReadyChanged: raw.mount_ready_changed,
             navigationUsable: raw.navigation_usable,
             navigationStarted: raw.navigation_started,
-            mountQBV: mountQBV,
+            mountQCS: mountQCS,
             gnssEvents: FusionGnssEvents(rawValue: raw.gnss_event_mask)
         )
     }
@@ -512,11 +517,11 @@ final class FusionEngine {
         )
     }
 
-    private static func eulerRad(q0: Float, q1: Float, q2: Float, q3: Float) -> (roll: Double, pitch: Double, yaw: Double) {
-        let w = Double(q0)
-        let x = Double(q1)
-        let y = Double(q2)
-        let z = Double(q3)
+    private static func eulerRad(q: Quaternion) -> (roll: Double, pitch: Double, yaw: Double) {
+        let w = q.w
+        let x = q.x
+        let y = q.y
+        let z = q.z
 
         let sinrCosp = 2.0 * (w * x + y * z)
         let cosrCosp = 1.0 - 2.0 * (x * x + y * y)

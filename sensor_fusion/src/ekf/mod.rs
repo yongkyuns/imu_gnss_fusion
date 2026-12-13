@@ -5,17 +5,17 @@
 //! generated-code and diagnostics data layout. Focused state-operation helpers
 //! live under [`crate::ekf::state_ops`].
 //!
-//! Raw IMU deltas are expressed in body frame `b`; `q_bv0..q_bv3` store the
-//! physical vehicle-to-body mount `q_bv`, with `R(q_bv) = C_bv` and
-//! `x_b = C_bv x_v`; propagation rotates body increments through
-//! `C_vb = C_bv^T`; and the attitude quaternion is `q_nv`, the
-//! NED/navigation-frame attitude with respect to the vehicle frame, with
-//! `R(q_nv) = C_nv` and `x_n = C_nv x_v`.
+//! Raw IMU deltas are resolved in sensor axes `s`. The stored attitude `q_ns`
+//! maps sensor to local NED; `q_cs` maps sensor to car. Both rotation errors
+//! multiply on the left, in navigation/car axes, and correction offsets are
+//! added to raw sensor channels. Car attitude is derived as `q_nc=q_ns*q_sc`.
 
 use libm::{atan2f, fabsf, sqrtf};
 
 use crate::covariance::{self, SparseCovariancePolicy};
-use crate::math::{normalize_quat_f32, quat_multiply_f32, quat_to_dcm_f32};
+use crate::math::{mat_vec3_f32, quat_to_dcm_f32, transpose3_f32};
+#[cfg(test)]
+use crate::math::{normalize_quat_f32, quat_multiply_f32};
 #[doc(hidden)]
 pub mod generated;
 pub mod state_ops;
@@ -28,9 +28,11 @@ use crate::fusion_types::{
     GNSS_EVENT_VELOCITY_ACCURACY_BYPASS, GNSS_EVENT_VELOCITY_CONSECUTIVE_REJECTED,
     GNSS_EVENT_VELOCITY_GAP_BYPASS, GNSS_EVENT_VELOCITY_REJECTED,
 };
-use generated::{ERROR_STATES, NOISE_STATES};
+pub use generated::ERROR_STATES;
+use generated::NOISE_STATES;
 pub use types::{
-    GnssSample, GnssUpdateResult, ImuDelta, NominalState, State, UPDATE_DIAG_TYPES, UpdateDiag,
+    GnssSample, GnssUpdateResult, IDX_B_F, IDX_B_W, IDX_POS_N, IDX_PSI_C, IDX_PSI_N, IDX_VEL_N,
+    ImuDelta, NominalState, State, UPDATE_DIAG_TYPES, UpdateDiag,
 };
 
 const RUNTIME_ZERO_VEL_R_DIAG: f32 = 0.01;
@@ -38,15 +40,33 @@ const RUNTIME_ZERO_VEL_R_DIAG: f32 = 0.01;
 const DIAG_GPS_POS: usize = 0;
 const DIAG_GPS_VEL: usize = 1;
 const DIAG_ZERO_VEL: usize = 2;
-const DIAG_BODY_SPEED_X: usize = 3;
-const DIAG_BODY_VEL_Y: usize = 4;
-const DIAG_BODY_VEL_Z: usize = 5;
+const DIAG_CAR_SPEED_X: usize = 3;
+const DIAG_CAR_VEL_Y: usize = 4;
+const DIAG_CAR_VEL_Z: usize = 5;
 const DIAG_GPS_POS_D: usize = 6;
 const DIAG_GPS_VEL_D: usize = 7;
 const DIAG_ZERO_VEL_D: usize = 8;
-const DIAG_VEHICLE_ROLL_PRIOR: usize = 9;
-const BODY_VEL_Y_SUPPORT: [usize; 8] = [0, 1, 2, 3, 4, 5, 15, 17];
-const BODY_VEL_Z_SUPPORT: [usize; 8] = [0, 1, 2, 3, 4, 5, 15, 16];
+const DIAG_CAR_ROLL_PRIOR: usize = 9;
+const CAR_VEL_Y_SUPPORT: [usize; 8] = [
+    IDX_VEL_N,
+    IDX_VEL_N + 1,
+    IDX_VEL_N + 2,
+    IDX_PSI_N,
+    IDX_PSI_N + 1,
+    IDX_PSI_N + 2,
+    IDX_PSI_C,
+    IDX_PSI_C + 2,
+];
+const CAR_VEL_Z_SUPPORT: [usize; 8] = [
+    IDX_VEL_N,
+    IDX_VEL_N + 1,
+    IDX_VEL_N + 2,
+    IDX_PSI_N,
+    IDX_PSI_N + 1,
+    IDX_PSI_N + 2,
+    IDX_PSI_C,
+    IDX_PSI_C + 1,
+];
 const MAX_BATCH_OBS: usize = 8;
 const GNSS_OUTLIER_GATE_SIGMA: f32 = 25.0;
 const GNSS_OUTLIER_GAP_BYPASS_S: f32 = 3.0;
@@ -79,8 +99,8 @@ impl Filter {
     pub fn new(noise: ProcessNoise) -> Self {
         let mut raw = State {
             nominal: NominalState {
-                q0: 1.0,
-                q_bv0: 1.0,
+                q_ns0: 1.0,
+                q_cs0: 1.0,
                 ..NominalState::default()
             },
             p: [[0.0; ERROR_STATES]; ERROR_STATES],
@@ -183,65 +203,71 @@ impl Filter {
 
     /// Initializes nominal attitude, velocity, and position from GNSS.
     ///
-    /// `q_nv` is the NED/navigation-frame attitude with respect to the vehicle
-    /// frame and must satisfy `R(q_nv) = C_nv`, `x_n = C_nv x_v`.
-    pub fn init_nominal_from_gnss(&mut self, q_nv: [f32; 4], gnss: GnssSample) {
-        const DEFAULT_GYRO_BIAS_SIGMA_DPS: f32 = 0.125;
-        const DEFAULT_ACCEL_BIAS_SIGMA_MPS2: f32 = 0.15;
+    /// `q_ns` is the sensor-to-navigation attitude and must satisfy `R(q_ns) = C_ns`, `x_n = C_ns x_s`.
+    pub fn init_nominal_from_gnss(&mut self, q_ns: [f32; 4], gnss: GnssSample) {
+        const DEFAULT_GYRO_CORRECTION_SIGMA_DPS: f32 = 0.125;
+        const DEFAULT_ACCEL_CORRECTION_SIGMA_MPS2: f32 = 0.15;
 
-        self.raw.nominal.q0 = q_nv[0];
-        self.raw.nominal.q1 = q_nv[1];
-        self.raw.nominal.q2 = q_nv[2];
-        self.raw.nominal.q3 = q_nv[3];
+        self.raw.nominal.q_ns0 = q_ns[0];
+        self.raw.nominal.q_ns1 = q_ns[1];
+        self.raw.nominal.q_ns2 = q_ns[2];
+        self.raw.nominal.q_ns3 = q_ns[3];
         self.raw.nominal.vn = gnss.vel_ned_mps[0];
         self.raw.nominal.ve = gnss.vel_ned_mps[1];
         self.raw.nominal.vd = gnss.vel_ned_mps[2];
         self.raw.nominal.pn = gnss.pos_ned_m[0];
         self.raw.nominal.pe = gnss.pos_ned_m[1];
         self.raw.nominal.pd = gnss.pos_ned_m[2];
-        self.raw.nominal.q_bv0 = 1.0;
-        self.raw.nominal.q_bv1 = 0.0;
-        self.raw.nominal.q_bv2 = 0.0;
-        self.raw.nominal.q_bv3 = 0.0;
+        self.raw.nominal.q_cs0 = 1.0;
+        self.raw.nominal.q_cs1 = 0.0;
+        self.raw.nominal.q_cs2 = 0.0;
+        self.raw.nominal.q_cs3 = 0.0;
 
         self.raw.p = [[0.0; ERROR_STATES]; ERROR_STATES];
         let att_sigma_rad = 2.0 * core::f32::consts::PI / 180.0;
         let att_var = att_sigma_rad * att_sigma_rad;
-        self.raw.p[0][0] = att_var;
-        self.raw.p[1][1] = att_var;
-        self.raw.p[2][2] = att_var;
+        self.raw.p[IDX_PSI_N][IDX_PSI_N] = att_var;
+        self.raw.p[IDX_PSI_N + 1][IDX_PSI_N + 1] = att_var;
+        self.raw.p[IDX_PSI_N + 2][IDX_PSI_N + 2] = att_var;
 
         let vel_std = gnss.vel_std_mps[0]
             .max(gnss.vel_std_mps[1])
             .max(gnss.vel_std_mps[2])
             .max(0.2);
         let vel_var = vel_std * vel_std;
-        self.raw.p[3][3] = vel_var;
-        self.raw.p[4][4] = vel_var;
-        self.raw.p[5][5] = vel_var;
+        self.raw.p[IDX_VEL_N][IDX_VEL_N] = vel_var;
+        self.raw.p[IDX_VEL_N + 1][IDX_VEL_N + 1] = vel_var;
+        self.raw.p[IDX_VEL_N + 2][IDX_VEL_N + 2] = vel_var;
 
         let pos_n = gnss.pos_std_m[0].max(0.5);
         let pos_e = gnss.pos_std_m[1].max(0.5);
         let pos_d = gnss.pos_std_m[2].max(0.5);
-        self.raw.p[6][6] = pos_n * pos_n;
-        self.raw.p[7][7] = pos_e * pos_e;
-        self.raw.p[8][8] = pos_d * pos_d;
+        self.raw.p[IDX_POS_N][IDX_POS_N] = pos_n * pos_n;
+        self.raw.p[IDX_POS_N + 1][IDX_POS_N + 1] = pos_e * pos_e;
+        self.raw.p[IDX_POS_N + 2][IDX_POS_N + 2] = pos_d * pos_d;
 
-        let gyro_bias_sigma_radps = DEFAULT_GYRO_BIAS_SIGMA_DPS * core::f32::consts::PI / 180.0;
-        let accel_bias_sigma_mps2 = DEFAULT_ACCEL_BIAS_SIGMA_MPS2;
-        self.raw.p[9][9] = gyro_bias_sigma_radps * gyro_bias_sigma_radps;
-        self.raw.p[10][10] = gyro_bias_sigma_radps * gyro_bias_sigma_radps;
-        self.raw.p[11][11] = gyro_bias_sigma_radps * gyro_bias_sigma_radps;
-        self.raw.p[12][12] = accel_bias_sigma_mps2 * accel_bias_sigma_mps2;
-        self.raw.p[13][13] = accel_bias_sigma_mps2 * accel_bias_sigma_mps2;
-        self.raw.p[14][14] = accel_bias_sigma_mps2 * accel_bias_sigma_mps2;
+        let gyro_correction_sigma_radps =
+            DEFAULT_GYRO_CORRECTION_SIGMA_DPS * core::f32::consts::PI / 180.0;
+        let accel_correction_sigma_mps2 = DEFAULT_ACCEL_CORRECTION_SIGMA_MPS2;
+        self.raw.p[IDX_B_W][IDX_B_W] = gyro_correction_sigma_radps * gyro_correction_sigma_radps;
+        self.raw.p[IDX_B_W + 1][IDX_B_W + 1] =
+            gyro_correction_sigma_radps * gyro_correction_sigma_radps;
+        self.raw.p[IDX_B_W + 2][IDX_B_W + 2] =
+            gyro_correction_sigma_radps * gyro_correction_sigma_radps;
+        self.raw.p[IDX_B_F][IDX_B_F] = accel_correction_sigma_mps2 * accel_correction_sigma_mps2;
+        self.raw.p[IDX_B_F + 1][IDX_B_F + 1] =
+            accel_correction_sigma_mps2 * accel_correction_sigma_mps2;
+        self.raw.p[IDX_B_F + 2][IDX_B_F + 2] =
+            accel_correction_sigma_mps2 * accel_correction_sigma_mps2;
         if self.freeze_misalignment_states {
             freeze_mount_covariance(&mut self.raw.p);
         } else {
             let mount_residual_sigma_rad = 10.0 * core::f32::consts::PI / 180.0;
-            self.raw.p[15][15] = mount_residual_sigma_rad * mount_residual_sigma_rad;
-            self.raw.p[16][16] = mount_residual_sigma_rad * mount_residual_sigma_rad;
-            self.raw.p[17][17] = mount_residual_sigma_rad * mount_residual_sigma_rad;
+            self.raw.p[IDX_PSI_C][IDX_PSI_C] = mount_residual_sigma_rad * mount_residual_sigma_rad;
+            self.raw.p[IDX_PSI_C + 1][IDX_PSI_C + 1] =
+                mount_residual_sigma_rad * mount_residual_sigma_rad;
+            self.raw.p[IDX_PSI_C + 2][IDX_PSI_C + 2] =
+                mount_residual_sigma_rad * mount_residual_sigma_rad;
         }
         self.gnss_position_gate_state = GnssOutlierGateState {
             consecutive_rejections: 0,
@@ -265,7 +291,7 @@ impl Filter {
         };
     }
 
-    /// Predicts nominal state and covariance from one raw body-frame IMU delta.
+    /// Predicts nominal state and covariance from one raw sensor-frame IMU delta.
     pub fn predict(&mut self, imu: ImuDelta) {
         if imu.dt <= 0.0 || !imu.dt.is_finite() {
             return;
@@ -273,26 +299,25 @@ impl Filter {
         self.clear_last_batch_diag();
         let (f, g) = self.compute_error_transition_with_noise(imu);
         generated::predict_nominal_with_gravity(&mut self.raw.nominal, imu, self.gravity_mss);
-        normalize_nominal_quat(&mut self.raw.nominal);
 
         let dt = imu.dt;
         let mut q = [0.0; NOISE_STATES];
         // `gyro_var` and `accel_var` are continuous white-noise densities.
         // The generated G matrix maps those noises directly into attitude and
         // velocity error, so the discrete covariance is density * dt.
-        q[0] = self.raw.noise.gyro_var * dt;
+        q[0] = self.raw.noise.accel_var * dt;
         q[1] = q[0];
         q[2] = q[0];
-        q[3] = self.raw.noise.accel_var * dt;
+        q[3] = self.raw.noise.gyro_var * dt;
         q[4] = q[3];
         q[5] = q[3];
-        // Generated bias RW columns include a `dt` factor because the symbolic
-        // model injects continuous bias-rate noise as `db = w_b * dt`. Use
+        // Generated correction RW columns include a `dt` factor because the symbolic
+        // model injects continuous correction-rate noise as `db = w_b * dt`. Use
         // density / dt here so G Q G^T contributes density * dt.
-        q[6] = self.raw.noise.gyro_bias_rw_var / dt;
+        q[6] = self.raw.noise.accel_correction_rw_var / dt;
         q[7] = q[6];
         q[8] = q[6];
-        q[9] = self.raw.noise.accel_bias_rw_var / dt;
+        q[9] = self.raw.noise.gyro_correction_rw_var / dt;
         q[10] = q[9];
         q[11] = q[9];
         q[12] = if self.freeze_misalignment_states {
@@ -349,7 +374,7 @@ impl Filter {
         ];
         if self.gnss_group_passes_per_axis_sigma_gate(
             sample.t_s,
-            6,
+            IDX_POS_N,
             pos_residuals,
             pos_variances,
             true,
@@ -372,7 +397,7 @@ impl Filter {
         ];
         if self.gnss_group_passes_per_axis_sigma_gate(
             sample.t_s,
-            3,
+            IDX_VEL_N,
             vel_residuals,
             vel_variances,
             false,
@@ -394,8 +419,8 @@ impl Filter {
     pub fn fuse_gps_nhc_batch(
         &mut self,
         sample: GnssSample,
-        r_body_vel_y: Option<f32>,
-        r_body_vel_z: Option<f32>,
+        r_car_vel_y: Option<f32>,
+        r_car_vel_z: Option<f32>,
     ) -> GnssUpdateResult {
         let mut result = GnssUpdateResult::default();
         let mut h_rows = [[0.0; ERROR_STATES]; MAX_BATCH_OBS];
@@ -416,7 +441,7 @@ impl Filter {
         ];
         if self.gnss_group_passes_per_axis_sigma_gate(
             sample.t_s,
-            6,
+            IDX_POS_N,
             pos_residuals,
             pos_variances,
             true,
@@ -429,7 +454,7 @@ impl Filter {
                     &mut variances,
                     &mut diag_types,
                     &mut obs_count,
-                    gps_axis_h(6 + axis),
+                    gps_axis_h(IDX_POS_N + axis),
                     pos_residuals[axis],
                     pos_variances[axis],
                     if axis == 2 {
@@ -453,7 +478,7 @@ impl Filter {
         ];
         if self.gnss_group_passes_per_axis_sigma_gate(
             sample.t_s,
-            3,
+            IDX_VEL_N,
             vel_residuals,
             vel_variances,
             false,
@@ -466,7 +491,7 @@ impl Filter {
                     &mut variances,
                     &mut diag_types,
                     &mut obs_count,
-                    gps_axis_h(3 + axis),
+                    gps_axis_h(IDX_VEL_N + axis),
                     vel_residuals[axis],
                     vel_variances[axis],
                     if axis == 2 {
@@ -478,9 +503,9 @@ impl Filter {
             }
         }
 
-        let v_vehicle = nominal_vehicle_velocity(&self.raw.nominal);
-        if let Some(r) = r_body_vel_y.filter(|r| *r > 0.0 && r.is_finite()) {
-            let obs = generated::body_vel_y_observation(&self.raw.nominal, &self.raw.p, r);
+        let v_car = nominal_car_velocity(&self.raw.nominal);
+        if let Some(r) = r_car_vel_y.filter(|r| *r > 0.0 && r.is_finite()) {
+            let obs = generated::car_vel_y_observation(&self.raw.nominal, &self.raw.p, r);
             push_batch_row(
                 &mut h_rows,
                 &mut residuals,
@@ -488,13 +513,13 @@ impl Filter {
                 &mut diag_types,
                 &mut obs_count,
                 obs.h,
-                -v_vehicle[1],
+                -v_car[1],
                 r,
-                DIAG_BODY_VEL_Y,
+                DIAG_CAR_VEL_Y,
             );
         }
-        if let Some(r) = r_body_vel_z.filter(|r| *r > 0.0 && r.is_finite()) {
-            let obs = generated::body_vel_z_observation(&self.raw.nominal, &self.raw.p, r);
+        if let Some(r) = r_car_vel_z.filter(|r| *r > 0.0 && r.is_finite()) {
+            let obs = generated::car_vel_z_observation(&self.raw.nominal, &self.raw.p, r);
             push_batch_row(
                 &mut h_rows,
                 &mut residuals,
@@ -502,9 +527,9 @@ impl Filter {
                 &mut diag_types,
                 &mut obs_count,
                 obs.h,
-                -v_vehicle[2],
+                -v_car[2],
                 r,
-                DIAG_BODY_VEL_Z,
+                DIAG_CAR_VEL_Z,
             );
         }
 
@@ -519,49 +544,45 @@ impl Filter {
         self.fuse_gps_vel_d_impl(0.0, r_zero_vel, true);
     }
 
-    /// Fuses forward vehicle speed as a vehicle-frame X velocity observation.
-    pub fn fuse_body_speed_x(&mut self, speed_mps: f32, r_speed: f32) {
-        let obs = generated::body_vel_x_observation(&self.raw.nominal, &self.raw.p, r_speed);
-        let v_vehicle = nominal_vehicle_velocity(&self.raw.nominal);
-        let innovation = speed_mps - v_vehicle[0];
+    /// Fuses forward vehicle speed as a car-frame X velocity observation.
+    pub fn fuse_car_speed_x(&mut self, speed_mps: f32, r_speed: f32) {
+        let obs = generated::car_vel_x_observation(&self.raw.nominal, &self.raw.p, r_speed);
+        let v_car = nominal_car_velocity(&self.raw.nominal);
+        let innovation = speed_mps - v_car[0];
         let mut k = obs.k;
         let mut dx = gain_dx(k, innovation);
         self.freeze_mount_update_if_needed(&mut k, &mut dx);
-        self.record_update_diag(DIAG_BODY_SPEED_X, innovation, obs.s, &obs.h, &k, &dx);
+        self.record_update_diag(DIAG_CAR_SPEED_X, innovation, obs.s, &obs.h, &k, &dx);
         self.fuse_measurement(obs.s, &obs.h, &k, &dx);
     }
 
-    /// Fuses lateral and vertical nonholonomic vehicle-frame velocity constraints.
-    pub fn fuse_body_vel(&mut self, r_body_vel: f32) {
-        self.fuse_body_vel_yz(r_body_vel, r_body_vel);
+    /// Fuses lateral and vertical nonholonomic car-frame velocity constraints.
+    pub fn fuse_car_vel(&mut self, r_car_vel: f32) {
+        self.fuse_car_vel_yz(r_car_vel, r_car_vel);
     }
 
-    /// Fuses lateral and vertical nonholonomic vehicle-frame velocity constraints with
+    /// Fuses lateral and vertical nonholonomic car-frame velocity constraints with
     /// separate measurement variances for the vehicle Y and Z axes.
-    pub fn fuse_body_vel_yz(&mut self, r_body_vel_y: f32, r_body_vel_z: f32) {
-        self.fuse_body_vel_yz_batch(r_body_vel_y, r_body_vel_z);
+    pub fn fuse_car_vel_yz(&mut self, r_car_vel_y: f32, r_car_vel_z: f32) {
+        self.fuse_car_vel_yz_batch(r_car_vel_y, r_car_vel_z);
     }
 
     /// Fuses a Chapter-6-style soft prior that vehicle roll is near zero.
     ///
     /// This is not a mount-roll measurement. It anchors the vehicle-roll side
     /// of the vehicle/mount roll split and can therefore push the EKF to
-    /// explain persistent body roll as mount roll. It is useful as an explicit
+    /// explain persistent sensor roll as mount roll. It is useful as an explicit
     /// flat-road prior, but it is not bank-safe. The [`crate::SensorFusion`]
     /// facade currently enables it by default with a density of `0.1`.
-    pub fn fuse_vehicle_roll_prior(&mut self, r_vehicle_roll: f32) {
-        if r_vehicle_roll <= 0.0 || !r_vehicle_roll.is_finite() {
+    pub fn fuse_car_roll_prior(&mut self, r_car_roll: f32) {
+        if r_car_roll <= 0.0 || !r_car_roll.is_finite() {
             return;
         }
-        let h0 = vehicle_roll_rad(&self.raw.nominal);
+        let h0 = car_roll_rad(&self.raw.nominal);
         if !h0.is_finite() {
             return;
         }
-        let obs = generated::vehicle_roll_prior_observation(
-            &self.raw.nominal,
-            &self.raw.p,
-            r_vehicle_roll,
-        );
+        let obs = generated::car_roll_prior_observation(&self.raw.nominal, &self.raw.p, r_car_roll);
         if obs.s <= 0.0 || !obs.s.is_finite() {
             return;
         }
@@ -570,7 +591,7 @@ impl Filter {
         let mut k = obs.k;
         let mut dx = gain_dx(k, innovation);
         self.freeze_mount_update_if_needed(&mut k, &mut dx);
-        self.record_update_diag(DIAG_VEHICLE_ROLL_PRIOR, innovation, obs.s, &obs.h, &k, &dx);
+        self.record_update_diag(DIAG_CAR_ROLL_PRIOR, innovation, obs.s, &obs.h, &k, &dx);
         self.fuse_measurement(obs.s, &obs.h, &k, &dx);
     }
 
@@ -680,31 +701,31 @@ impl Filter {
     }
 
     #[allow(clippy::needless_range_loop, clippy::neg_cmp_op_on_partial_ord)]
-    fn fuse_body_vel_yz_batch(&mut self, r_body_vel_y: f32, r_body_vel_z: f32) {
+    fn fuse_car_vel_yz_batch(&mut self, r_car_vel_y: f32, r_car_vel_z: f32) {
         self.clear_last_batch_diag();
-        let obs_y = generated::body_vel_y_observation(&self.raw.nominal, &self.raw.p, r_body_vel_y);
-        let obs_z = generated::body_vel_z_observation(&self.raw.nominal, &self.raw.p, r_body_vel_z);
-        let v_vehicle = nominal_vehicle_velocity(&self.raw.nominal);
+        let obs_y = generated::car_vel_y_observation(&self.raw.nominal, &self.raw.p, r_car_vel_y);
+        let obs_z = generated::car_vel_z_observation(&self.raw.nominal, &self.raw.p, r_car_vel_z);
+        let v_car = nominal_car_velocity(&self.raw.nominal);
         let observations = [
-            (obs_y, -v_vehicle[1], r_body_vel_y, DIAG_BODY_VEL_Y),
-            (obs_z, -v_vehicle[2], r_body_vel_z, DIAG_BODY_VEL_Z),
+            (obs_y, -v_car[1], r_car_vel_y, DIAG_CAR_VEL_Y),
+            (obs_z, -v_car[2], r_car_vel_z, DIAG_CAR_VEL_Z),
         ];
         let mut dx = [0.0; ERROR_STATES];
         let mut obs_count = 0usize;
 
-        for (obs_index, (obs, residual, r_body_vel, diag_type)) in
+        for (obs_index, (obs, residual, r_car_vel, diag_type)) in
             observations.into_iter().enumerate()
         {
-            if r_body_vel <= 0.0 || !r_body_vel.is_finite() {
+            if r_car_vel <= 0.0 || !r_car_vel.is_finite() {
                 continue;
             }
             let support = if obs_index == 0 {
-                &BODY_VEL_Y_SUPPORT
+                &CAR_VEL_Y_SUPPORT
             } else {
-                &BODY_VEL_Z_SUPPORT
+                &CAR_VEL_Z_SUPPORT
             };
             let mut ph = [0.0; ERROR_STATES];
-            let mut s = r_body_vel;
+            let mut s = r_car_vel;
             let mut hd = 0.0;
             for i in 0..ERROR_STATES {
                 for &state in support {
@@ -751,9 +772,9 @@ impl Filter {
             }
         }
 
-        self.raw.update_diag.last_dx_mount_roll = dx[15];
-        self.raw.update_diag.last_dx_mount_pitch = dx[16];
-        self.raw.update_diag.last_dx_mount_yaw = dx[17];
+        self.raw.update_diag.last_dx_psi_cx = dx[IDX_PSI_C];
+        self.raw.update_diag.last_dx_psi_cy = dx[IDX_PSI_C + 1];
+        self.raw.update_diag.last_dx_psi_cz = dx[IDX_PSI_C + 2];
         self.raw.last_dx = dx;
         self.raw.last_obs_count = obs_count as i32;
         inject_error_state(&mut self.raw.nominal, &dx);
@@ -843,15 +864,15 @@ impl Filter {
             self.record_update_diag(diag_types[row], effective_residual, s, h, &k, &row_dx);
             for i in 0..ERROR_STATES {
                 for j in i..ERROR_STATES {
-                    let value = self.raw.p[i][j] - ph[i] * ph[j] / s;
+                    let value = self.raw.p[i][j] - k[i] * ph[j] - ph[i] * k[j] + s * k[i] * k[j];
                     self.raw.p[i][j] = value;
                     self.raw.p[j][i] = value;
                 }
             }
         }
-        self.raw.update_diag.last_dx_mount_roll = dx[15];
-        self.raw.update_diag.last_dx_mount_pitch = dx[16];
-        self.raw.update_diag.last_dx_mount_yaw = dx[17];
+        self.raw.update_diag.last_dx_psi_cx = dx[IDX_PSI_C];
+        self.raw.update_diag.last_dx_psi_cy = dx[IDX_PSI_C + 1];
+        self.raw.update_diag.last_dx_psi_cz = dx[IDX_PSI_C + 2];
         self.raw.last_dx = dx;
         self.raw.last_obs_count = recorded_obs as i32;
 
@@ -951,35 +972,39 @@ impl Filter {
         let diag = &mut self.raw.update_diag;
         diag.total_updates += 1;
         diag.type_counts[diag_type] += 1;
-        diag.sum_dx_att_roll[diag_type] += dx[0];
-        diag.sum_abs_dx_att_roll[diag_type] += fabsf(dx[0]);
-        diag.sum_dx_yaw[diag_type] += dx[2];
-        diag.sum_abs_dx_yaw[diag_type] += fabsf(dx[2]);
-        diag.sum_dx_pitch[diag_type] += dx[1];
-        diag.sum_abs_dx_pitch[diag_type] += fabsf(dx[1]);
-        diag.sum_dx_vel_n[diag_type] += dx[3];
-        diag.sum_dx_vel_e[diag_type] += dx[4];
-        diag.sum_dx_vel_d[diag_type] += dx[5];
-        diag.sum_abs_dx_vel_n[diag_type] += fabsf(dx[3]);
-        diag.sum_abs_dx_vel_e[diag_type] += fabsf(dx[4]);
-        diag.sum_abs_dx_vel_d[diag_type] += fabsf(dx[5]);
-        diag.sum_abs_dx_vel_h[diag_type] += sqrtf(dx[3] * dx[3] + dx[4] * dx[4]);
-        diag.sum_dx_gyro_bias_z[diag_type] += dx[11];
-        diag.sum_abs_dx_gyro_bias_z[diag_type] += fabsf(dx[11]);
+        diag.sum_dx_psi_nx[diag_type] += dx[IDX_PSI_N];
+        diag.sum_abs_dx_psi_nx[diag_type] += fabsf(dx[IDX_PSI_N]);
+        diag.sum_dx_psi_nz[diag_type] += dx[IDX_PSI_N + 2];
+        diag.sum_abs_dx_psi_nz[diag_type] += fabsf(dx[IDX_PSI_N + 2]);
+        diag.sum_dx_psi_ny[diag_type] += dx[IDX_PSI_N + 1];
+        diag.sum_abs_dx_psi_ny[diag_type] += fabsf(dx[IDX_PSI_N + 1]);
+        diag.sum_dx_vel_n[diag_type] += dx[IDX_VEL_N];
+        diag.sum_dx_vel_e[diag_type] += dx[IDX_VEL_N + 1];
+        diag.sum_dx_vel_d[diag_type] += dx[IDX_VEL_N + 2];
+        diag.sum_abs_dx_vel_n[diag_type] += fabsf(dx[IDX_VEL_N]);
+        diag.sum_abs_dx_vel_e[diag_type] += fabsf(dx[IDX_VEL_N + 1]);
+        diag.sum_abs_dx_vel_d[diag_type] += fabsf(dx[IDX_VEL_N + 2]);
+        diag.sum_abs_dx_vel_h[diag_type] +=
+            sqrtf(dx[IDX_VEL_N] * dx[IDX_VEL_N] + dx[IDX_VEL_N + 1] * dx[IDX_VEL_N + 1]);
+        diag.sum_dx_b_wz[diag_type] += dx[IDX_B_W + 2];
+        diag.sum_abs_dx_b_wz[diag_type] += fabsf(dx[IDX_B_W + 2]);
         for axis in 0..3 {
-            diag.sum_dx_gyro_bias[diag_type][axis] += dx[9 + axis];
-            diag.sum_abs_dx_gyro_bias[diag_type][axis] += fabsf(dx[9 + axis]);
-            diag.sum_dx_accel_bias[diag_type][axis] += dx[12 + axis];
-            diag.sum_abs_dx_accel_bias[diag_type][axis] += fabsf(dx[12 + axis]);
+            diag.sum_dx_b_w[diag_type][axis] += dx[IDX_B_W + axis];
+            diag.sum_abs_dx_b_w[diag_type][axis] += fabsf(dx[IDX_B_W + axis]);
+            diag.sum_dx_b_f[diag_type][axis] += dx[IDX_B_F + axis];
+            diag.sum_abs_dx_b_f[diag_type][axis] += fabsf(dx[IDX_B_F + axis]);
         }
-        diag.sum_abs_dx_mount_norm[diag_type] +=
-            sqrtf(dx[15] * dx[15] + dx[16] * dx[16] + dx[17] * dx[17]);
-        diag.sum_dx_mount_roll[diag_type] += dx[15];
-        diag.sum_dx_mount_pitch[diag_type] += dx[16];
-        diag.sum_dx_mount_yaw[diag_type] += dx[17];
-        diag.sum_abs_dx_mount_roll[diag_type] += fabsf(dx[15]);
-        diag.sum_abs_dx_mount_pitch[diag_type] += fabsf(dx[16]);
-        diag.sum_abs_dx_mount_yaw[diag_type] += fabsf(dx[17]);
+        diag.sum_abs_dx_mount_norm[diag_type] += sqrtf(
+            dx[IDX_PSI_C] * dx[IDX_PSI_C]
+                + dx[IDX_PSI_C + 1] * dx[IDX_PSI_C + 1]
+                + dx[IDX_PSI_C + 2] * dx[IDX_PSI_C + 2],
+        );
+        diag.sum_dx_psi_cx[diag_type] += dx[IDX_PSI_C];
+        diag.sum_dx_psi_cy[diag_type] += dx[IDX_PSI_C + 1];
+        diag.sum_dx_psi_cz[diag_type] += dx[IDX_PSI_C + 2];
+        diag.sum_abs_dx_psi_cx[diag_type] += fabsf(dx[IDX_PSI_C]);
+        diag.sum_abs_dx_psi_cy[diag_type] += fabsf(dx[IDX_PSI_C + 1]);
+        diag.sum_abs_dx_psi_cz[diag_type] += fabsf(dx[IDX_PSI_C + 2]);
         diag.sum_innovation[diag_type] += innovation;
         diag.sum_abs_innovation[diag_type] += fabsf(innovation);
         let nis = if innovation_var > 0.0 && innovation_var.is_finite() {
@@ -987,24 +1012,32 @@ impl Filter {
         } else {
             0.0
         };
-        let h_mount_norm = sqrtf(h[15] * h[15] + h[16] * h[16] + h[17] * h[17]);
-        let k_mount_norm = sqrtf(k[15] * k[15] + k[16] * k[16] + k[17] * k[17]);
-        let corr_yaw_mount_yaw = corr_from_cov(&self.raw.p, 2, 17);
+        let h_mount_norm = sqrtf(
+            h[IDX_PSI_C] * h[IDX_PSI_C]
+                + h[IDX_PSI_C + 1] * h[IDX_PSI_C + 1]
+                + h[IDX_PSI_C + 2] * h[IDX_PSI_C + 2],
+        );
+        let k_mount_norm = sqrtf(
+            k[IDX_PSI_C] * k[IDX_PSI_C]
+                + k[IDX_PSI_C + 1] * k[IDX_PSI_C + 1]
+                + k[IDX_PSI_C + 2] * k[IDX_PSI_C + 2],
+        );
+        let corr_psi_nz_psi_cz = corr_from_cov(&self.raw.p, IDX_PSI_N + 2, IDX_PSI_C + 2);
         diag.sum_nis[diag_type] += nis;
         diag.max_nis[diag_type] = diag.max_nis[diag_type].max(nis);
-        diag.sum_abs_h_yaw[diag_type] += fabsf(h[2]);
-        diag.sum_abs_h_gyro_bias_z[diag_type] += fabsf(h[11]);
+        diag.sum_abs_h_psi_nz[diag_type] += fabsf(h[IDX_PSI_N + 2]);
+        diag.sum_abs_h_b_wz[diag_type] += fabsf(h[IDX_B_W + 2]);
         diag.sum_h_mount_norm[diag_type] += h_mount_norm;
-        diag.sum_abs_k_yaw[diag_type] += fabsf(k[2]);
+        diag.sum_abs_k_psi_nz[diag_type] += fabsf(k[IDX_PSI_N + 2]);
         diag.sum_k_mount_norm[diag_type] += k_mount_norm;
-        diag.sum_abs_corr_yaw_mount_yaw[diag_type] += fabsf(corr_yaw_mount_yaw);
-        diag.last_dx_mount_roll = dx[15];
-        diag.last_dx_mount_pitch = dx[16];
-        diag.last_dx_mount_yaw = dx[17];
-        diag.last_dx_mount_roll_by_type[diag_type] = dx[15];
-        diag.last_dx_mount_pitch_by_type[diag_type] = dx[16];
-        diag.last_dx_mount_yaw_by_type[diag_type] = dx[17];
-        diag.last_k_mount_yaw = k[17];
+        diag.sum_abs_corr_psi_nz_psi_cz[diag_type] += fabsf(corr_psi_nz_psi_cz);
+        diag.last_dx_psi_cx = dx[IDX_PSI_C];
+        diag.last_dx_psi_cy = dx[IDX_PSI_C + 1];
+        diag.last_dx_psi_cz = dx[IDX_PSI_C + 2];
+        diag.last_dx_psi_cx_by_type[diag_type] = dx[IDX_PSI_C];
+        diag.last_dx_psi_cy_by_type[diag_type] = dx[IDX_PSI_C + 1];
+        diag.last_dx_psi_cz_by_type[diag_type] = dx[IDX_PSI_C + 2];
+        diag.last_k_psi_cz = k[IDX_PSI_C + 2];
         diag.last_innovation = innovation;
         diag.last_innovation_by_type[diag_type] = innovation;
         diag.last_innovation_var = innovation_var;
@@ -1012,7 +1045,7 @@ impl Filter {
         diag.last_nis_by_type[diag_type] = nis;
         diag.last_h_mount_norm = h_mount_norm;
         diag.last_h_mount_norm_by_type[diag_type] = h_mount_norm;
-        diag.last_corr_yaw_mount_yaw = corr_yaw_mount_yaw;
+        diag.last_corr_psi_nz_psi_cz = corr_psi_nz_psi_cz;
         diag.last_type = diag_type as u32;
     }
 }
@@ -1155,23 +1188,23 @@ fn push_batch_row(
 }
 
 fn block_mount_injection(dx: &mut [f32; ERROR_STATES]) {
-    dx[15] = 0.0;
-    dx[16] = 0.0;
-    dx[17] = 0.0;
+    dx[IDX_PSI_C] = 0.0;
+    dx[IDX_PSI_C + 1] = 0.0;
+    dx[IDX_PSI_C + 2] = 0.0;
 }
 
 fn scale_mount_entries(k: &mut [f32; ERROR_STATES], dx: &mut [f32; ERROR_STATES], scale: f32) {
     if (scale - 1.0).abs() <= f32::EPSILON {
         return;
     }
-    for idx in 15..18 {
+    for idx in IDX_PSI_C..ERROR_STATES {
         k[idx] *= scale;
         dx[idx] *= scale;
     }
 }
 
 fn freeze_mount_covariance(p: &mut [[f32; ERROR_STATES]; ERROR_STATES]) {
-    for i in 15..18 {
+    for i in IDX_PSI_C..ERROR_STATES {
         for j in 0..ERROR_STATES {
             p[i][j] = 0.0;
             p[j][i] = 0.0;
@@ -1189,10 +1222,9 @@ fn corr_from_cov(p: &[[f32; ERROR_STATES]; ERROR_STATES], a: usize, b: usize) ->
     }
 }
 
-fn vehicle_roll_rad(nominal: &NominalState) -> f32 {
-    let q = [nominal.q0, nominal.q1, nominal.q2, nominal.q3];
-    let c_nv = quat_to_dcm_f32(q);
-    atan2f(c_nv[2][1], c_nv[2][2])
+fn car_roll_rad(nominal: &NominalState) -> f32 {
+    let c_nc = quat_to_dcm_f32(nominal.car_attitude_quaternion());
+    atan2f(c_nc[2][1], c_nc[2][2])
 }
 
 #[allow(clippy::needless_range_loop)]
@@ -1237,70 +1269,38 @@ fn predict_covariance_sparse(
     )
 }
 
+#[cfg(test)]
 fn normalize_nominal_quat(nominal: &mut NominalState) {
-    let mut q = [nominal.q0, nominal.q1, nominal.q2, nominal.q3];
+    let mut q = [nominal.q_ns0, nominal.q_ns1, nominal.q_ns2, nominal.q_ns3];
     normalize_quat_f32(&mut q);
-    nominal.q0 = q[0];
-    nominal.q1 = q[1];
-    nominal.q2 = q[2];
-    nominal.q3 = q[3];
+    nominal.q_ns0 = q[0];
+    nominal.q_ns1 = q[1];
+    nominal.q_ns2 = q[2];
+    nominal.q_ns3 = q[3];
 }
 
+#[cfg(test)]
 fn normalize_nominal_mount_quat(nominal: &mut NominalState) {
-    let mut q = [nominal.q_bv0, nominal.q_bv1, nominal.q_bv2, nominal.q_bv3];
+    let mut q = [nominal.q_cs0, nominal.q_cs1, nominal.q_cs2, nominal.q_cs3];
     normalize_quat_f32(&mut q);
-    nominal.q_bv0 = q[0];
-    nominal.q_bv1 = q[1];
-    nominal.q_bv2 = q[2];
-    nominal.q_bv3 = q[3];
+    nominal.q_cs0 = q[0];
+    nominal.q_cs1 = q[1];
+    nominal.q_cs2 = q[2];
+    nominal.q_cs3 = q[3];
 }
 
 fn inject_error_state(nominal: &mut NominalState, dx: &[f32; ERROR_STATES]) {
-    let dq = [1.0, 0.5 * dx[0], 0.5 * dx[1], 0.5 * dx[2]];
-    let q_old = [nominal.q0, nominal.q1, nominal.q2, nominal.q3];
-    let q_new = quat_multiply_f32(q_old, dq);
-    nominal.q0 = q_new[0];
-    nominal.q1 = q_new[1];
-    nominal.q2 = q_new[2];
-    nominal.q3 = q_new[3];
-    normalize_nominal_quat(nominal);
-
-    nominal.vn += dx[3];
-    nominal.ve += dx[4];
-    nominal.vd += dx[5];
-    nominal.pn += dx[6];
-    nominal.pe += dx[7];
-    nominal.pd += dx[8];
-    nominal.bgx += dx[9];
-    nominal.bgy += dx[10];
-    nominal.bgz += dx[11];
-    nominal.bax += dx[12];
-    nominal.bay += dx[13];
-    nominal.baz += dx[14];
-
-    let dq_bv = [1.0, 0.5 * dx[15], 0.5 * dx[16], 0.5 * dx[17]];
-    let q_bv_old = [nominal.q_bv0, nominal.q_bv1, nominal.q_bv2, nominal.q_bv3];
-    let q_bv_new = quat_multiply_f32(dq_bv, q_bv_old);
-    nominal.q_bv0 = q_bv_new[0];
-    nominal.q_bv1 = q_bv_new[1];
-    nominal.q_bv2 = q_bv_new[2];
-    nominal.q_bv3 = q_bv_new[3];
-    normalize_nominal_mount_quat(nominal);
+    nominal.inject_error(state_ops::ErrorState::from_array(*dx));
 }
 
 fn apply_reset(p: &mut [[f32; ERROR_STATES]; ERROR_STATES], dx: &[f32; ERROR_STATES]) {
-    apply_reset_block(
-        p,
-        0,
-        generated::attitude_reset_jacobian([dx[0], dx[1], dx[2]]),
-    );
-    // Mount uses left injection: J_left(dpsi) = J_right(-dpsi).
-    // Apply both blocks so attitude/mount and all other cross terms recenter.
-    apply_reset_block(
-        p,
-        15,
-        generated::attitude_reset_jacobian([-dx[15], -dx[16], -dx[17]]),
-    );
+    for offset in [IDX_PSI_N, IDX_PSI_C] {
+        apply_reset_block(
+            p,
+            offset,
+            generated::attitude_reset_jacobian([dx[offset], dx[offset + 1], dx[offset + 2]]),
+        );
+    }
     covariance::symmetrize(p);
 }
 
@@ -1356,25 +1356,9 @@ fn apply_reset_block(
     }
 }
 
-fn nominal_vehicle_velocity(nominal: &NominalState) -> [f32; 3] {
-    let q0 = nominal.q0;
-    let q1 = nominal.q1;
-    let q2 = nominal.q2;
-    let q3 = nominal.q3;
-    let vn = nominal.vn;
-    let ve = nominal.ve;
-    let vd = nominal.vd;
-    [
-        (1.0 - 2.0 * q2 * q2 - 2.0 * q3 * q3) * vn
-            + 2.0 * (q1 * q2 + q0 * q3) * ve
-            + 2.0 * (q1 * q3 - q0 * q2) * vd,
-        2.0 * (q1 * q2 - q0 * q3) * vn
-            + (1.0 - 2.0 * q1 * q1 - 2.0 * q3 * q3) * ve
-            + 2.0 * (q2 * q3 + q0 * q1) * vd,
-        2.0 * (q1 * q3 + q0 * q2) * vn
-            + 2.0 * (q2 * q3 - q0 * q1) * ve
-            + (1.0 - 2.0 * q1 * q1 - 2.0 * q2 * q2) * vd,
-    ]
+fn nominal_car_velocity(nominal: &NominalState) -> [f32; 3] {
+    let c_cn = transpose3_f32(quat_to_dcm_f32(nominal.car_attitude_quaternion()));
+    mat_vec3_f32(c_cn, [nominal.vn, nominal.ve, nominal.vd])
 }
 
 #[cfg(test)]
@@ -1382,23 +1366,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn zero_mount_gain_preserves_variance_while_conditioning_cross_covariance() {
+        let mut filter = Filter::new(ProcessNoise::default());
+        filter.raw.p[IDX_VEL_N][IDX_PSI_C] = 0.2;
+        filter.raw.p[IDX_PSI_C][IDX_VEL_N] = 0.2;
+        filter.analysis_set_gnss_velocity_mount_gain_scale(0.0);
+        // Zero residual keeps both quaternion corrections/reset blocks zero.
+        // Only the covariance is conditioned on the unit-variance velocity row.
+        filter.fuse_gps_nhc_batch(
+            GnssSample {
+                t_s: 1.0,
+                pos_ned_m: [0.0; 3],
+                vel_ned_mps: [0.0; 3],
+                pos_std_m: [1.0; 3],
+                vel_std_mps: [1.0; 3],
+                heading_rad: None,
+            },
+            None,
+            None,
+        );
+        assert_eq!(filter.raw.p[IDX_PSI_C][IDX_PSI_C], 1.0);
+        assert!((filter.raw.p[IDX_VEL_N][IDX_VEL_N] - 0.5).abs() < 1.0e-6);
+        assert!((filter.raw.p[IDX_VEL_N][IDX_PSI_C] - 0.1).abs() < 1.0e-6);
+        assert_eq!(
+            filter.raw.p[IDX_VEL_N][IDX_PSI_C],
+            filter.raw.p[IDX_PSI_C][IDX_VEL_N]
+        );
+        assert_eq!(filter.raw.last_dx, [0.0; ERROR_STATES]);
+    }
+
+    #[test]
     fn covariance_reset_matches_quaternion_finite_difference_with_mount_cross_terms() {
         let mut nominal = NominalState {
-            q0: 0.8,
-            q1: 0.2,
-            q2: -0.3,
-            q3: 0.4,
-            q_bv0: 0.7,
-            q_bv1: -0.1,
-            q_bv2: 0.5,
-            q_bv3: 0.2,
+            q_ns0: 0.8,
+            q_ns1: 0.2,
+            q_ns2: -0.3,
+            q_ns3: 0.4,
+            q_cs0: 0.7,
+            q_cs1: -0.1,
+            q_cs2: 0.5,
+            q_cs3: 0.2,
             ..NominalState::default()
         };
         normalize_nominal_quat(&mut nominal);
         normalize_nominal_mount_quat(&mut nominal);
         let mut dx = [0.0; ERROR_STATES];
-        dx[..3].copy_from_slice(&[0.01, -0.02, 0.015]);
-        dx[15..].copy_from_slice(&[-0.015, 0.01, 0.02]);
+        dx[IDX_PSI_N..IDX_PSI_N + 3].copy_from_slice(&[0.01, -0.02, 0.015]);
+        dx[IDX_PSI_C..].copy_from_slice(&[-0.015, 0.01, 0.02]);
         let mut corrected = nominal;
         inject_error_state(&mut corrected, &dx);
 
@@ -1406,21 +1420,31 @@ mod tests {
         // extraction, independently of the generated reset formula.
         let error_after_reset = |true_state: &NominalState| {
             let attitude = quat_multiply_f32(
-                [corrected.q0, -corrected.q1, -corrected.q2, -corrected.q3],
-                [true_state.q0, true_state.q1, true_state.q2, true_state.q3],
+                [
+                    true_state.q_ns0,
+                    true_state.q_ns1,
+                    true_state.q_ns2,
+                    true_state.q_ns3,
+                ],
+                [
+                    corrected.q_ns0,
+                    -corrected.q_ns1,
+                    -corrected.q_ns2,
+                    -corrected.q_ns3,
+                ],
             );
             let mount = quat_multiply_f32(
                 [
-                    true_state.q_bv0,
-                    true_state.q_bv1,
-                    true_state.q_bv2,
-                    true_state.q_bv3,
+                    true_state.q_cs0,
+                    true_state.q_cs1,
+                    true_state.q_cs2,
+                    true_state.q_cs3,
                 ],
                 [
-                    corrected.q_bv0,
-                    -corrected.q_bv1,
-                    -corrected.q_bv2,
-                    -corrected.q_bv3,
+                    corrected.q_cs0,
+                    -corrected.q_cs1,
+                    -corrected.q_cs2,
+                    -corrected.q_cs3,
                 ],
             );
             [
@@ -1436,7 +1460,7 @@ mod tests {
         for (i, row) in numerical.iter_mut().enumerate() {
             row[i] = 1.0;
         }
-        let rotation_indices = [0, 1, 2, 15, 16, 17];
+        let rotation_indices = [6, 7, 8, 15, 16, 17];
         const EPS: f32 = 1.0e-3;
         for col in rotation_indices {
             let mut plus_dx = dx;
@@ -1487,31 +1511,31 @@ mod tests {
         }
     }
 
-    fn old_finite_difference_vehicle_roll_prior_observation(
+    fn finite_difference_car_roll_prior_observation(
         nominal: &NominalState,
         p: &[[f32; ERROR_STATES]; ERROR_STATES],
-        r_vehicle_roll: f32,
+        r_car_roll: f32,
     ) -> generated::ScalarObservation {
-        let h0 = vehicle_roll_rad(nominal);
+        let h0 = car_roll_rad(nominal);
         let mut h = [0.0; ERROR_STATES];
         const EPS: f32 = 1.0e-4;
-        for state in 0..=2 {
+        for state in [6, 7, 8, 15, 16, 17] {
             let mut perturbed = *nominal;
             let mut dx = [0.0; ERROR_STATES];
             dx[state] = EPS;
             inject_error_state(&mut perturbed, &dx);
-            let hi = vehicle_roll_rad(&perturbed);
+            let hi = car_roll_rad(&perturbed);
             h[state] = (hi - h0) / EPS;
         }
 
         let mut ph = [0.0; ERROR_STATES];
-        let mut s = r_vehicle_roll;
+        let mut s = r_car_roll;
         for i in 0..ERROR_STATES {
-            for state in 0..=2 {
+            for state in [6, 7, 8, 15, 16, 17] {
                 ph[i] += p[i][state] * h[state];
             }
         }
-        for state in 0..=2 {
+        for state in [6, 7, 8, 15, 16, 17] {
             s += h[state] * ph[state];
         }
 
@@ -1528,10 +1552,10 @@ mod tests {
         let qy = [(0.5 * pitch).cos(), 0.0, (0.5 * pitch).sin(), 0.0];
         let qz = [(0.5 * yaw).cos(), 0.0, 0.0, (0.5 * yaw).sin()];
         let q = quat_multiply_f32(quat_multiply_f32(qz, qy), qx);
-        nominal.q0 = q[0];
-        nominal.q1 = q[1];
-        nominal.q2 = q[2];
-        nominal.q3 = q[3];
+        nominal.q_ns0 = q[0];
+        nominal.q_ns1 = q[1];
+        nominal.q_ns2 = q[2];
+        nominal.q_ns3 = q[3];
         normalize_nominal_quat(nominal);
     }
 
@@ -1551,7 +1575,7 @@ mod tests {
     }
 
     #[test]
-    fn generated_vehicle_roll_prior_matches_previous_finite_difference_row() {
+    fn generated_car_roll_prior_matches_finite_difference_row() {
         let cases = [
             (0.0_f32, 0.0_f32, 0.0_f32),
             (5.0_f32, 0.0_f32, 0.0_f32),
@@ -1568,9 +1592,8 @@ mod tests {
                 yaw_deg.to_radians(),
             );
 
-            let generated = generated::vehicle_roll_prior_observation(&nominal, &p, 0.1);
-            let finite_diff =
-                old_finite_difference_vehicle_roll_prior_observation(&nominal, &p, 0.1);
+            let generated = generated::car_roll_prior_observation(&nominal, &p, 0.1);
+            let finite_diff = finite_difference_car_roll_prior_observation(&nominal, &p, 0.1);
 
             for i in 0..ERROR_STATES {
                 assert!(
@@ -1596,31 +1619,25 @@ mod tests {
     }
 
     #[test]
-    fn vehicle_roll_prior_reduces_vehicle_roll_without_direct_mount_jacobian() {
+    fn car_roll_prior_reduces_car_roll_with_direct_mount_jacobian() {
         let mut filter = Filter::new(ProcessNoise::default());
         let roll = 5.0_f32.to_radians();
-        filter.raw.nominal.q0 = (0.5 * roll).cos();
-        filter.raw.nominal.q1 = (0.5 * roll).sin();
-        filter.raw.nominal.q2 = 0.0;
-        filter.raw.nominal.q3 = 0.0;
-        filter.raw.nominal.q_bv0 = 1.0;
-        filter.raw.nominal.q_bv1 = 0.0;
-        filter.raw.nominal.q_bv2 = 0.0;
-        filter.raw.nominal.q_bv3 = 0.0;
+        filter.raw.nominal.q_ns0 = (0.5 * roll).cos();
+        filter.raw.nominal.q_ns1 = (0.5 * roll).sin();
+        filter.raw.nominal.q_ns2 = 0.0;
+        filter.raw.nominal.q_ns3 = 0.0;
+        filter.raw.nominal.q_cs0 = 1.0;
+        filter.raw.nominal.q_cs1 = 0.0;
+        filter.raw.nominal.q_cs2 = 0.0;
+        filter.raw.nominal.q_cs3 = 0.0;
         for i in 0..ERROR_STATES {
             filter.raw.p[i][i] = 0.1;
         }
 
-        filter.fuse_vehicle_roll_prior(0.01);
+        filter.fuse_car_roll_prior(0.01);
 
-        assert!(vehicle_roll_rad(&filter.raw.nominal).abs() < roll.abs());
-        assert_eq!(
-            filter.raw.update_diag.type_counts[DIAG_VEHICLE_ROLL_PRIOR],
-            1
-        );
-        assert_eq!(
-            filter.raw.update_diag.last_h_mount_norm_by_type[DIAG_VEHICLE_ROLL_PRIOR],
-            0.0
-        );
+        assert!(car_roll_rad(&filter.raw.nominal).abs() < roll.abs());
+        assert_eq!(filter.raw.update_diag.type_counts[DIAG_CAR_ROLL_PRIOR], 1);
+        assert!(filter.raw.update_diag.last_h_mount_norm_by_type[DIAG_CAR_ROLL_PRIOR] > 0.0);
     }
 }

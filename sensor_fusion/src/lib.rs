@@ -4,22 +4,23 @@
 //! standalone [`align`] and [`ekf`] modules for focused filter work and
 //! diagnostics. Public APIs use SI units unless a field name states otherwise.
 //!
-//! Frame and quaternion convention:
+//! Frames, quaternions, and errors follow Open Aided Navigation (OAN):
 //!
-//! - `b`: raw IMU body/sensor frame.
-//! - `v`: vehicle frame, forward-right-down.
-//! - `n`: local NED navigation frame used by [`ekf`].
-//! - Direction cosine matrix `C_ab` maps coordinates from frame `b` to frame
-//!   `a`: `x_a = C_ab x_b`.
-//! - Quaternion `q_ab` follows `R(q_ab) = C_ab`; products compose as
-//!   `R(q1 * q2) = R(q1) R(q2)`.
-//! - The mount quaternion stored in `q_bv0..q_bv3` is the current physical
-//!   vehicle-to-body mount: `R(q_bv) = C_bv`, `x_b = C_bv x_v`. The filter uses
-//!   `C_vb = C_bv^T` to rotate raw IMU vectors into the vehicle frame during
-//!   propagation.
-//! - EKF attitude `q0..q3` is `q_nv`: the NED/navigation-frame attitude
-//!   with respect to the vehicle frame, with `R(q_nv) = C_nv` and
-//!   `x_n = C_nv x_v`.
+//! - `s`: raw IMU sensor frame.
+//! - `c`: car frame, forward-right-down.
+//! - `n`: local NED navigation frame used by this runtime.
+//! - `C_ns` maps sensor to navigation coordinates: `x_n = C_ns x_s`.
+//! - `q_ns` and `q_cs` are scalar-first Hamilton quaternions; products compose
+//!   in the same order as their direction cosine matrices.
+//! - The nominal attitude `q_ns0..q_ns3` is sensor-to-navigation.
+//! - The mount `q_cs0..q_cs3` is sensor-to-car: `x_c = C_cs x_s`.
+//!   Car attitude is derived as `q_nc = q_ns * conjugate(q_cs)`.
+//! - True-minus-nominal attitude errors are left-multiplied and resolved in
+//!   the destination frame: `q_true = delta_q(psi) * q_nominal`.
+//! - Sensor correction offsets `b_w` and `b_f` are **added** to measured
+//!   angular rate and specific force.
+//! - Error-state order is `[delta_p_n, delta_v_n, psi_n, delta_b_f,
+//!   delta_b_w, psi_c]` (18 states).
 //!
 //! Maintained algorithm references live in the Sphinx docs under `docs/algorithms/`.
 
@@ -36,7 +37,7 @@ mod math;
 mod nav;
 mod noise;
 
-/// Mount-alignment filter used to estimate the IMU-to-vehicle rotation.
+/// Mount-alignment filter used to estimate the sensor-to-car rotation.
 pub mod align;
 /// Symbolic EKF model wrapper around generated Rust include files.
 #[doc(hidden)]
@@ -47,7 +48,7 @@ pub mod generated_ekf {
 pub mod ekf;
 
 pub use diagnostics::{
-    FUSION_HEALTH_REASON_BIAS_UNSTABLE, FUSION_HEALTH_REASON_COVARIANCE_HIGH,
+    FUSION_HEALTH_REASON_CORRECTION_UNSTABLE, FUSION_HEALTH_REASON_COVARIANCE_HIGH,
     FUSION_HEALTH_REASON_GNSS_REJECTING, FUSION_HEALTH_REASON_GNSS_STALE,
     FUSION_HEALTH_REASON_INSUFFICIENT_MOTION, FUSION_HEALTH_REASON_INSUFFICIENT_TIME,
     FUSION_HEALTH_REASON_MOUNT_NOT_READY, FUSION_HEALTH_REASON_MOUNT_UNSTABLE,

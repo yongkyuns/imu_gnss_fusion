@@ -1,106 +1,120 @@
 use sensor_fusion::ekf::state_ops::{
-    ERROR_STATE_DIM, ErrorState, IDX_DBA_X, IDX_DBG_X, IDX_DPOS_N, IDX_DPSI_BV_X, IDX_DTHETA_Z,
-    IDX_DVEL_N, NominalState, error_reset_jacobian,
+    ERROR_STATE_DIM, ErrorState, NominalState, error_reset_jacobian,
 };
+use sensor_fusion::ekf::{IDX_B_F, IDX_B_W, IDX_POS_N, IDX_PSI_C, IDX_PSI_N, IDX_VEL_N};
 
 fn quat_norm(q: [f32; 4]) -> f32 {
-    (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt()
+    q.iter().map(|v| v * v).sum::<f32>().sqrt()
 }
 
 #[test]
 fn inject_zero_error_is_noop() {
-    let mut x = NominalState::identity();
-    x.vel_n = [1.0, 2.0, 3.0];
-    x.pos_n = [4.0, 5.0, 6.0];
-    x.gyro_bias_b = [0.1, 0.2, 0.3];
-    x.accel_bias_b = [0.4, 0.5, 0.6];
+    let mut x = NominalState {
+        vn: 1.0,
+        ve: 2.0,
+        vd: 3.0,
+        pn: 4.0,
+        pe: 5.0,
+        pd: 6.0,
+        b_wx: 0.1,
+        b_wy: 0.2,
+        b_wz: 0.3,
+        b_fx: 0.4,
+        b_fy: 0.5,
+        b_fz: 0.6,
+        ..NominalState::default()
+    };
     let before = x;
-
     x.inject_error(ErrorState::default());
-
     assert_eq!(x, before);
 }
 
 #[test]
-fn inject_error_updates_nominal_translational_and_bias_states() {
-    let mut x = NominalState::identity();
+fn inject_error_adds_true_minus_nominal_translational_and_correction_states() {
+    let mut x = NominalState::default();
     x.inject_error(ErrorState {
-        dtheta_v: [0.0, 0.0, 0.0],
-        dvel_n: [1.0, -2.0, 3.0],
-        dpos_n: [4.0, -5.0, 6.0],
-        dgyro_bias_b: [0.01, -0.02, 0.03],
-        daccel_bias_b: [0.04, -0.05, 0.06],
-        dpsi_bv: [0.0, 0.0, 0.0],
+        dv_n: [1.0, -2.0, 3.0],
+        dp_n: [4.0, -5.0, 6.0],
+        db_w: [0.01, -0.02, 0.03],
+        db_f: [0.04, -0.05, 0.06],
+        ..ErrorState::default()
     });
-
-    assert_eq!(x.vel_n, [1.0, -2.0, 3.0]);
-    assert_eq!(x.pos_n, [4.0, -5.0, 6.0]);
-    assert_eq!(x.gyro_bias_b, [0.01, -0.02, 0.03]);
-    assert_eq!(x.accel_bias_b, [0.04, -0.05, 0.06]);
+    assert_eq!([x.vn, x.ve, x.vd], [1.0, -2.0, 3.0]);
+    assert_eq!([x.pn, x.pe, x.pd], [4.0, -5.0, 6.0]);
+    assert_eq!([x.b_wx, x.b_wy, x.b_wz], [0.01, -0.02, 0.03]);
+    assert_eq!([x.b_fx, x.b_fy, x.b_fz], [0.04, -0.05, 0.06]);
 }
 
 #[test]
-fn inject_small_attitude_error_rotates_quaternion_and_keeps_unit_norm() {
-    let mut x = NominalState::identity();
+fn inject_small_navigation_attitude_error_preserves_unit_norm() {
+    let mut x = NominalState::default();
     x.inject_error(ErrorState {
-        dtheta_v: [0.0, 0.0, 0.1],
+        psi_n: [0.0, 0.0, 0.1],
         ..ErrorState::default()
     });
-
-    assert!(x.q_nv[3] > 0.0);
-    assert!((quat_norm(x.q_nv) - 1.0).abs() < 1.0e-6);
+    assert!(x.q_ns3 > 0.0);
+    assert!((quat_norm(x.sensor_attitude_quaternion()) - 1.0).abs() < 1.0e-6);
 }
 
 #[test]
 fn opposite_small_angle_injections_nearly_cancel() {
-    let mut x = NominalState::identity();
+    let mut x = NominalState::default();
     x.inject_error(ErrorState {
-        dtheta_v: [0.01, -0.02, 0.03],
+        psi_n: [0.01, -0.02, 0.03],
         ..ErrorState::default()
     });
     x.inject_error(ErrorState {
-        dtheta_v: [-0.01, 0.02, -0.03],
+        psi_n: [-0.01, 0.02, -0.03],
         ..ErrorState::default()
     });
-
-    assert!((x.q_nv[0] - 1.0).abs() < 1.0e-4);
-    assert!(x.q_nv[1].abs() < 1.0e-4);
-    assert!(x.q_nv[2].abs() < 1.0e-4);
-    assert!(x.q_nv[3].abs() < 1.0e-4);
+    for (a, b) in x
+        .sensor_attitude_quaternion()
+        .into_iter()
+        .zip([1.0, 0.0, 0.0, 0.0])
+    {
+        assert!((a - b).abs() < 1.0e-4);
+    }
 }
 
 #[test]
-fn error_state_array_round_trip_preserves_layout() {
+fn error_state_array_round_trip_matches_oan_order() {
     let dx = ErrorState {
-        dtheta_v: [1.0, 2.0, 3.0],
-        dvel_n: [4.0, 5.0, 6.0],
-        dpos_n: [7.0, 8.0, 9.0],
-        dgyro_bias_b: [10.0, 11.0, 12.0],
-        daccel_bias_b: [13.0, 14.0, 15.0],
-        dpsi_bv: [16.0, 17.0, 18.0],
+        dp_n: [1.0, 2.0, 3.0],
+        dv_n: [4.0, 5.0, 6.0],
+        psi_n: [7.0, 8.0, 9.0],
+        db_f: [10.0, 11.0, 12.0],
+        db_w: [13.0, 14.0, 15.0],
+        psi_c: [16.0, 17.0, 18.0],
     };
     let flat = dx.to_array();
     assert_eq!(flat.len(), ERROR_STATE_DIM);
-    assert_eq!(flat[IDX_DTHETA_Z], 3.0);
-    assert_eq!(flat[IDX_DVEL_N], 4.0);
-    assert_eq!(flat[IDX_DPOS_N], 7.0);
-    assert_eq!(flat[IDX_DBG_X], 10.0);
-    assert_eq!(flat[IDX_DBA_X], 13.0);
-    assert_eq!(flat[IDX_DPSI_BV_X], 16.0);
+    for (i, value) in flat.into_iter().enumerate() {
+        assert_eq!(value, (i + 1) as f32);
+    }
+    for (offset, value) in [
+        (IDX_POS_N, 1.0),
+        (IDX_VEL_N, 4.0),
+        (IDX_PSI_N, 7.0),
+        (IDX_B_F, 10.0),
+        (IDX_B_W, 13.0),
+        (IDX_PSI_C, 16.0),
+    ] {
+        assert_eq!(flat[offset], value);
+    }
     assert_eq!(ErrorState::from_array(flat), dx);
 }
 
 #[test]
-fn inject_small_mount_error_rotates_mount_quaternion() {
-    let mut x = NominalState::identity();
+fn left_mount_error_changes_mount_and_derived_car_attitude_only() {
+    let mut x = NominalState::default();
     x.inject_error(ErrorState {
-        dpsi_bv: [0.0, 0.0, 0.1],
+        psi_c: [0.0, 0.0, 0.1],
         ..ErrorState::default()
     });
-
-    assert!(x.q_bv[3] > 0.0);
-    assert!((quat_norm(x.q_bv) - 1.0).abs() < 1.0e-6);
-    assert_eq!(x.q_nv, [1.0, 0.0, 0.0, 0.0]);
+    assert!(x.q_cs3 > 0.0);
+    assert!((quat_norm(x.mount_quaternion()) - 1.0).abs() < 1.0e-6);
+    assert_eq!(x.sensor_attitude_quaternion(), [1.0, 0.0, 0.0, 0.0]);
+    assert!(x.car_attitude_quaternion()[3] < 0.0);
 }
 
 #[test]
@@ -108,27 +122,25 @@ fn reset_jacobian_is_identity_at_zero_error() {
     let g = error_reset_jacobian(ErrorState::default());
     for (r, row) in g.iter().enumerate() {
         for (c, value) in row.iter().enumerate() {
-            let expected = if r == c { 1.0 } else { 0.0 };
-            assert!((*value - expected).abs() < 1.0e-6);
+            assert!((*value - if r == c { 1.0 } else { 0.0 }).abs() < 1.0e-6);
         }
     }
 }
 
 #[test]
-fn reset_jacobian_attitude_and_mount_have_opposite_injection_signs() {
-    let dtheta = [0.2, -0.4, 0.6];
+fn reset_jacobian_uses_positive_skew_for_both_left_errors() {
+    let psi = [0.2, -0.4, 0.6];
     let g = error_reset_jacobian(ErrorState {
-        dtheta_v: dtheta,
-        dpsi_bv: dtheta,
+        psi_n: psi,
+        psi_c: psi,
         ..ErrorState::default()
     });
-
-    let expected = [[1.0, 0.3, 0.2], [-0.3, 1.0, 0.1], [-0.2, -0.1, 1.0]];
-
-    for r in 0..3 {
-        for c in 0..3 {
-            assert!((g[r][c] - expected[r][c]).abs() < 1.0e-6);
-            assert!((g[IDX_DPSI_BV_X + r][IDX_DPSI_BV_X + c] - expected[c][r]).abs() < 1.0e-6);
+    let expected = [[1.0, -0.3, -0.2], [0.3, 1.0, -0.1], [0.2, 0.1, 1.0]];
+    for offset in [IDX_PSI_N, IDX_PSI_C] {
+        for r in 0..3 {
+            for c in 0..3 {
+                assert!((g[offset + r][offset + c] - expected[r][c]).abs() < 1.0e-6);
+            }
         }
     }
 }

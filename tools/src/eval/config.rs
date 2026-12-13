@@ -3,15 +3,15 @@ use road_events::HarshBehaviorPreset;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FusionTuningConfigSnapshot {
-    pub r_body_vel: f32,
-    pub r_body_vel_z: f32,
-    pub r_vehicle_roll_prior: f32,
+    pub r_car_vel: f32,
+    pub r_car_vel_z: f32,
+    pub r_car_roll_prior: f32,
     pub nhc_update_period_s: f32,
     pub attitude_roll_init_sigma_deg: f32,
     pub attitude_pitch_init_sigma_deg: f32,
     pub yaw_init_sigma_deg: f32,
-    pub gyro_bias_init_sigma_dps: f32,
-    pub accel_bias_init_sigma_mps2: f32,
+    pub gyro_correction_init_sigma_dps: f32,
+    pub accel_correction_init_sigma_mps2: f32,
     pub mount_roll_pitch_init_sigma_deg: f32,
     pub mount_roll_init_sigma_deg: f32,
     pub mount_pitch_init_sigma_deg: f32,
@@ -27,15 +27,15 @@ pub struct FusionTuningConfigSnapshot {
 }
 
 pub const FUSION_TUNING_DEFAULTS: FusionTuningConfigSnapshot = FusionTuningConfigSnapshot {
-    r_body_vel: 0.5,
-    r_body_vel_z: 0.5,
-    r_vehicle_roll_prior: 0.1,
+    r_car_vel: 0.5,
+    r_car_vel_z: 0.5,
+    r_car_roll_prior: 0.1,
     nhc_update_period_s: 0.1,
     attitude_roll_init_sigma_deg: 2.0,
     attitude_pitch_init_sigma_deg: 2.0,
     yaw_init_sigma_deg: 6.0,
-    gyro_bias_init_sigma_dps: 0.125,
-    accel_bias_init_sigma_mps2: 0.15,
+    gyro_correction_init_sigma_dps: 0.125,
+    accel_correction_init_sigma_mps2: 0.15,
     mount_roll_pitch_init_sigma_deg: 1.2,
     mount_roll_init_sigma_deg: 1.7,
     mount_pitch_init_sigma_deg: 1.2,
@@ -52,15 +52,15 @@ pub const FUSION_TUNING_DEFAULTS: FusionTuningConfigSnapshot = FusionTuningConfi
 
 pub fn snapshot_fusion_tuning_config(cfg: &FusionTuningConfig) -> FusionTuningConfigSnapshot {
     FusionTuningConfigSnapshot {
-        r_body_vel: cfg.r_body_vel,
-        r_body_vel_z: cfg.r_body_vel_z,
-        r_vehicle_roll_prior: cfg.r_vehicle_roll_prior,
+        r_car_vel: cfg.r_car_vel,
+        r_car_vel_z: cfg.r_car_vel_z,
+        r_car_roll_prior: cfg.r_car_roll_prior,
         nhc_update_period_s: cfg.nhc_update_period_s,
         attitude_roll_init_sigma_deg: cfg.attitude_roll_init_sigma_deg,
         attitude_pitch_init_sigma_deg: cfg.attitude_pitch_init_sigma_deg,
         yaw_init_sigma_deg: cfg.yaw_init_sigma_deg,
-        gyro_bias_init_sigma_dps: cfg.gyro_bias_init_sigma_dps,
-        accel_bias_init_sigma_mps2: cfg.accel_bias_init_sigma_mps2,
+        gyro_correction_init_sigma_dps: cfg.gyro_correction_init_sigma_dps,
+        accel_correction_init_sigma_mps2: cfg.accel_correction_init_sigma_mps2,
         mount_roll_pitch_init_sigma_deg: cfg.mount_roll_pitch_init_sigma_deg,
         mount_roll_init_sigma_deg: cfg.mount_roll_init_sigma_deg,
         mount_pitch_init_sigma_deg: cfg.mount_pitch_init_sigma_deg,

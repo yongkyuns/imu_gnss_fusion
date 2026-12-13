@@ -2,7 +2,7 @@
 
 `SensorFusion` has two different kinds of persistence. Keeping them separate avoids most confusion:
 
-- **In-memory EKF continuity** means the same `SensorFusion` object keeps its current navigation state, covariance, mount estimate, IMU biases, diagnostics, and timing state across a normal stream pause or MCU sleep.
+- **In-memory EKF continuity** means the same `SensorFusion` object keeps its current navigation state, covariance, mount estimate, IMU correction offsets, diagnostics, and timing state across a normal stream pause or MCU sleep.
 - **Saved priors** are calibration values the caller may store outside the library and provide to a later fresh context. The library reports when those priors are worth saving, but it does not write persistent storage itself.
 
 Today the iOS app persists mount memory when fusion is stable. It does not serialize a complete EKF snapshot. Embedded firmware can keep the full context in retained memory across sleep; if the process or MCU loses that memory, start a fresh context and seed it with any saved priors that were marked stable.
@@ -26,7 +26,7 @@ Every input update returns one public lifecycle state:
 | `Stable` | navigation is available and invariant states are stable enough to persist | yes |
 | `Degraded` | navigation exists, but diagnostics report unhealthy input/state conditions | usually yes unless `navigation_usable` is false |
 | `DegradedDeadReckoning` | navigation is continuing after a medium sleep gap without new GNSS yet | yes |
-| `AwaitingGnssReseed` | mount and bias priors are retained, but navigation must be reseeded from GNSS | no |
+| `AwaitingGnssReseed` | mount and correction-offset priors are retained, but navigation must be reseeded from GNSS | no |
 
 Use `Update.state` and `Update.navigation_usable` after each sample.
 `SensorFusion::health()` returns the public state plus convergence metrics and
@@ -63,13 +63,13 @@ Start a fresh context when the data source changes or the physical situation inv
 - losing retained EKF memory;
 - allowing the device or vehicle to move while samples are stopped.
 
-The sleep model assumes the device is stationary during the missing sample interval. That assumption is only used after `end_trip()`. A large IMU stream gap without `end_trip()` is treated as unexpected in-trip data loss: stale sample coupling is cleared, public navigation becomes unavailable, and the next GNSS sample reseeds navigation while retaining mount and IMU bias calibration.
+The sleep model assumes the device is stationary during the missing sample interval. That assumption is only used after `end_trip()`. A large IMU stream gap without `end_trip()` is treated as unexpected in-trip data loss: stale sample coupling is cleared, public navigation becomes unavailable, and the next GNSS sample reseeds navigation while retaining mount and IMU correction calibration.
 
 ## Stable Prior Criteria
 
 `Stable` is intentionally stricter than `Running`. Running means the navigation output can be used now; stable means the slow states are mature enough to become saved priors for a future fresh context.
 
-The diagnostic module evaluates stability from accumulated post-initialization motion plus a recent tail window of mount and bias estimates:
+The diagnostic module evaluates stability from accumulated post-initialization motion plus a recent tail window of mount and correction-offset estimates:
 
 | Criterion | Current gate | Reason |
 | --- | --- | --- |
@@ -79,10 +79,10 @@ The diagnostic module evaluates stability from accumulated post-initialization m
 | recent tail samples | $\ge 30$ | avoid declaring stability from sparse updates |
 | mount tail drift | $\le 0.50^\circ$ | reject slowly moving mount estimates |
 | mount tail standard deviation | $\le 0.35^\circ$ | reject noisy mount estimates |
-| gyro-bias tail drift | $\le 0.00035\,\mathrm{rad/s}$ | reject unresolved gyro-bias transients |
-| gyro-bias tail standard deviation | $\le 0.00020\,\mathrm{rad/s}$ | reject noisy gyro-bias estimates |
-| accel-bias tail drift | $\le 0.05\,\mathrm{m/s^2}$ | reject unresolved accel-bias transients |
-| accel-bias tail standard deviation | $\le 0.035\,\mathrm{m/s^2}$ | reject noisy accel-bias estimates |
+| gyro-correction tail drift | $\le 0.00035\,\mathrm{rad/s}$ | reject unresolved gyro-correction transients |
+| gyro-correction tail standard deviation | $\le 0.00020\,\mathrm{rad/s}$ | reject noisy gyro-correction estimates |
+| specific-force-correction tail drift | $\le 0.05\,\mathrm{m/s^2}$ | reject unresolved specific-force-correction transients |
+| specific-force-correction tail standard deviation | $\le 0.035\,\mathrm{m/s^2}$ | reject noisy specific-force-correction estimates |
 | mount covariance | max sigma $\le 2^\circ$ | require internal covariance to agree with the tail test |
 | attitude covariance | max sigma $\le 6^\circ$ | avoid saving priors during weak attitude observability |
 | GNSS health | recent issue count $\le 12$ and not stale | prevent bad/rejected GNSS from validating priors |
@@ -117,12 +117,12 @@ The degraded dead-reckoning gate is covariance-based:
 | roll/pitch attitude | $\le 5^\circ$ sigma |
 | yaw attitude | $\le 15^\circ$ sigma |
 
-When a GNSS sample is accepted in reseed mode, the runtime reseeds navigation from GNSS while preserving the last mount estimate and raw-body IMU bias priors. That is not a full reset to unknown mount. The preserved calibration covariance is never made more confident than either the previous covariance or these conservative floors:
+When a GNSS sample is accepted in reseed mode, the runtime reseeds navigation from GNSS while preserving the last mount estimate and sensor-frame IMU correction priors. That is not a full reset to unknown mount. The preserved calibration covariance is never made more confident than either the previous covariance or these conservative floors:
 
 | Preserved block | Minimum one-sigma floor after reseed |
 | --- | --- |
-| gyro bias | $0.03^\circ/\mathrm{s}$ |
-| accel bias | $0.05\,\mathrm{m/s^2}$ |
+| gyro correction | $0.03^\circ/\mathrm{s}$ |
+| specific-force correction | $0.05\,\mathrm{m/s^2}$ |
 | mount residual angle | $0.50^\circ$ |
 
 This keeps calibration continuity useful without pretending that a GNSS reseed has re-observed the invariant states.
@@ -144,8 +144,8 @@ Short sleep adds up to these one-sigma terms at 15 minutes:
 | velocity | $0.25\,\mathrm{m/s}$ |
 | roll/pitch attitude | $0.25^\circ$ |
 | yaw attitude | $1^\circ$ |
-| gyro bias | $0.002^\circ/\mathrm{s}$ |
-| accel bias | $0.01\,\mathrm{m/s^2}$ |
+| gyro correction | $0.002^\circ/\mathrm{s}$ |
+| specific-force correction | $0.01\,\mathrm{m/s^2}$ |
 | mount | unchanged |
 
 Medium sleep starts from the same short-sleep floor and grows to these one-sigma terms at one hour:
@@ -157,8 +157,8 @@ Medium sleep starts from the same short-sleep floor and grows to these one-sigma
 | velocity | $0.25\,\mathrm{m/s}$ to $0.75\,\mathrm{m/s}$ |
 | roll/pitch attitude | $0.25^\circ$ to $1^\circ$ |
 | yaw attitude | $1^\circ$ to $5^\circ$ |
-| gyro bias | $0.002^\circ/\mathrm{s}$ to $0.010^\circ/\mathrm{s}$ |
-| accel bias | $0.01\,\mathrm{m/s^2}$ to $0.03\,\mathrm{m/s^2}$ |
+| gyro correction | $0.002^\circ/\mathrm{s}$ to $0.010^\circ/\mathrm{s}$ |
+| specific-force correction | $0.01\,\mathrm{m/s^2}$ to $0.03\,\mathrm{m/s^2}$ |
 | mount | unchanged |
 
 Mount is not aged by sleep because the physical device mount should not change while the device is asleep. If the mount can change, the caller should not preserve the context.

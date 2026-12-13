@@ -139,6 +139,38 @@ reference change, or relaxed bound was introduced here. A diagnostic run
 that applied turn tilt before yaw worsened the same tail error to 5.006
 degrees; the retained update order remains yaw followed by turn tilt.
 
+## OAN convention migration verification
+
+The native sensor/car and left-error migration preserves the physical coarse
+estimator. All nine recorded-data readiness, quaternion-error, and tilt-error
+metrics match the cleanup values above at the reported three decimal places.
+The committed reference CSVs, readiness deadlines, and accuracy limits remain
+unchanged. The nine synthetic mounting cases also retain their existing bounds.
+
+The convention regressions check the complete 18-column error transition and
+15-column noise-input matrices by finite differences, along with the direct
+car-velocity observation Jacobian. Nonidentity sensor and mounting rotations
+exercise $q_{nc}=q_{ns}*q_{cs}^{-1}$ and the derived car-attitude covariance,
+including sensor-attitude/mount cross terms. Both quaternion injections use
+left destination-frame errors; reset tests check the corresponding positive
+skew Jacobians and their action on full covariance cross terms. A restricted
+GNSS-velocity gain regression also checks that a zero mounting gain cannot
+shrink mounting variance, while navigation variance and cross terms receive
+the Joseph update from the actual gain.
+
+FFI tests distinguish native sensor attitude from the derived car attitude
+used by navigation displays. Saved-mount XCTest regressions use asymmetric
+quaternions to check one-time legacy QBV-to-QCS conjugation, preservation of
+save time and enabled state, native-format precedence, repeated loading, and
+clearing both key sets. Swift/Xcode execution belongs to the existing iOS CI
+job; the Linux development host does not provide those tools.
+
+The motion-consumer regressions also distinguish specific force from kinematic
+acceleration. A balanced bank retains the expected zero passenger side-load
+without suppressing the nonzero kinematic lateral acceleration. The mobile
+stationary-bank test uses a nonidentity sensor mount and correction offsets;
+gravity alone must not classify constant-speed travel as rough-road motion.
+
 ## Dataset and Pages validation
 
 Validate hosted generic datasets:

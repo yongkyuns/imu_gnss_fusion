@@ -22,19 +22,19 @@ fn align_gravity_seed_and_yaw_update_are_stable() {
 
     let window = AlignWindowSummary {
         dt: 0.1,
-        mean_gyro_b: [0.0, 0.0, 0.0],
-        mean_accel_b: [1.2, 0.0, -9.80665],
+        mean_gyro_s: [0.0, 0.0, 0.0],
+        mean_specific_force_s: [1.2, 0.0, -9.80665],
         gnss_vel_prev_n: [5.0, 0.0, 0.0],
         gnss_vel_curr_n: [5.12, 0.0, 0.0],
         gnss_vel_prev_std_mps: [0.05; 3],
         gnss_vel_curr_std_mps: [0.05; 3],
         imu_sample_count: 10,
     };
-    let yaw_var_before = align.covariance_vehicle()[2][2];
+    let yaw_var_before = align.covariance_car()[2][2];
     let (_score, trace) = align.update_window_with_trace(&window);
 
     assert!(trace.after_horiz_accel.is_some());
-    assert!(align.covariance_vehicle()[2][2] < yaw_var_before);
+    assert!(align.covariance_car()[2][2] < yaw_var_before);
 }
 
 #[test]
@@ -48,10 +48,10 @@ fn gravity_after_initialization_cannot_refine_tilt() {
         .initialize_from_gravity([0.8, -0.6, -9.75554])
         .unwrap();
     let q_before = align.mount_quaternion();
-    let p_before = align.covariance_vehicle();
+    let p_before = align.covariance_car();
     let stationary = AlignWindowSummary {
         dt: 0.5,
-        mean_accel_b: [0.0, 0.0, -GRAVITY_MPS2],
+        mean_specific_force_s: [0.0, 0.0, -GRAVITY_MPS2],
         imu_sample_count: 25,
         ..AlignWindowSummary::default()
     };
@@ -63,7 +63,7 @@ fn gravity_after_initialization_cannot_refine_tilt() {
     }
 
     assert_eq!(align.mount_quaternion(), q_before);
-    assert_eq!(align.covariance_vehicle(), p_before);
+    assert_eq!(align.covariance_car(), p_before);
     assert!(!align.coarse_alignment_ready());
 }
 
@@ -76,11 +76,11 @@ fn straight_acceleration_observes_yaw_without_observing_tilt() {
     align
         .initialize_from_gravity([0.8, -0.6, -9.75554])
         .unwrap();
-    let down_before = vehicle_down_in_body(align.mount_quaternion());
-    let p_before = align.covariance_vehicle();
+    let down_before = car_down_in_sensor(align.mount_quaternion());
+    let p_before = align.covariance_car();
     let straight = AlignWindowSummary {
         dt: 0.5,
-        mean_accel_b: [1.0, 0.0, -GRAVITY_MPS2],
+        mean_specific_force_s: [1.0, 0.0, -GRAVITY_MPS2],
         gnss_vel_prev_n: [10.0, 0.0, 0.0],
         gnss_vel_curr_n: [10.5, 0.0, 0.0],
         gnss_vel_prev_std_mps: [0.05; 3],
@@ -95,7 +95,7 @@ fn straight_acceleration_observes_yaw_without_observing_tilt() {
         assert!(trace.after_turn_gyro.is_none());
     }
 
-    for (actual, expected) in vehicle_down_in_body(align.mount_quaternion())
+    for (actual, expected) in car_down_in_sensor(align.mount_quaternion())
         .into_iter()
         .zip(down_before)
     {
@@ -106,20 +106,20 @@ fn straight_acceleration_observes_yaw_without_observing_tilt() {
             "yaw must preserve the mount down axis",
         );
     }
-    assert_eq!(align.covariance_vehicle()[0][0], p_before[0][0]);
-    assert_eq!(align.covariance_vehicle()[1][1], p_before[1][1]);
-    assert!(align.covariance_vehicle()[2][2] < p_before[2][2]);
+    assert_eq!(align.covariance_car()[0][0], p_before[0][0]);
+    assert_eq!(align.covariance_car()[1][1], p_before[1][1]);
+    assert!(align.covariance_car()[2][2] < p_before[2][2]);
     assert!(!align.coarse_alignment_ready());
 }
 
 #[test]
 fn turn_gyro_nhc_corrects_tilt_for_sideways_sensor_mount() {
     let mut align = Align::default();
-    // Truth is a 90-degree rotation around body X. Its vehicle down axis is
-    // body -Y, so both observable tilt directions cannot be represented by
-    // blindly masking the body-Z correction.
+    // Truth is a -90-degree sensor-to-car rotation around X. Car down is
+    // sensor -Y, so both observable tilt directions cannot be represented by
+    // blindly masking the sensor-Z correction.
     align.initialize_from_gravity([0.8, 9.75554, 0.6]).unwrap();
-    let initial_down = vehicle_down_in_body(align.mount_quaternion());
+    let initial_down = car_down_in_sensor(align.mount_quaternion());
     assert!(initial_down[0].abs() > 0.07);
     assert!(initial_down[2].abs() > 0.05);
     let rate = 12.0_f32.to_radians();
@@ -128,8 +128,8 @@ fn turn_gyro_nhc_corrects_tilt_for_sideways_sensor_mount() {
     let (sin_half_turn, cos_half_turn) = (0.5 * rate * dt).sin_cos();
     let turning = AlignWindowSummary {
         dt,
-        mean_gyro_b: [0.0, -rate, 0.0],
-        mean_accel_b: [0.0, GRAVITY_MPS2, speed * rate],
+        mean_gyro_s: [0.0, -rate, 0.0],
+        mean_specific_force_s: [0.0, GRAVITY_MPS2, speed * rate],
         gnss_vel_prev_n: [speed * cos_half_turn, -speed * sin_half_turn, 0.0],
         gnss_vel_curr_n: [speed * cos_half_turn, speed * sin_half_turn, 0.0],
         gnss_vel_prev_std_mps: [0.05; 3],
@@ -142,7 +142,7 @@ fn turn_gyro_nhc_corrects_tilt_for_sideways_sensor_mount() {
         assert!(trace.after_turn_gyro.is_some());
     }
 
-    let down = vehicle_down_in_body(align.mount_quaternion());
+    let down = car_down_in_sensor(align.mount_quaternion());
     let norm = (down[0] * down[0] + down[1] * down[1] + down[2] * down[2]).sqrt();
     let tilt_error_deg = (-down[1] / norm).clamp(-1.0, 1.0).acos().to_degrees();
     assert!(
@@ -153,10 +153,10 @@ fn turn_gyro_nhc_corrects_tilt_for_sideways_sensor_mount() {
     assert!(align.sigma_deg()[1] < 5.0);
 }
 
-fn vehicle_down_in_body([w, x, y, z]: [f32; 4]) -> [f32; 3] {
+fn car_down_in_sensor([w, x, y, z]: [f32; 4]) -> [f32; 3] {
     [
-        2.0 * (x * z + w * y),
-        2.0 * (y * z - w * x),
+        2.0 * (x * z - w * y),
+        2.0 * (y * z + w * x),
         1.0 - 2.0 * (x * x + y * y),
     ]
 }

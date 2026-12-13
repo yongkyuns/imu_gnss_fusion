@@ -1,3 +1,4 @@
+use sensor_fusion::ekf::{IDX_POS_N, IDX_PSI_C, IDX_VEL_N};
 use sensor_fusion::{FusionState, ProcessNoise};
 use sensor_fusion::{
     GNSS_EVENT_POSITION_REJECTED, GnssSample, ImuSample, SensorFusion, VehicleSpeedDirection,
@@ -81,14 +82,14 @@ fn resetting_coarse_alignment_does_not_revoke_running_ekf_ownership() {
     assert!(system.mount_ready());
     assert!(system.align().is_none());
     assert!(system.align_debug().is_none());
-    assert_eq!(system.mount_q_bv(), Some(current_mount));
+    assert_eq!(system.mount_q_cs(), Some(current_mount));
     assert_eq!(system.ekf().unwrap().p, covariance_before);
     let update = system.process_gnss(gnss_sample(t_s + 0.5));
     assert!(update.mount_ready);
     assert!(update.navigation_usable);
     assert!(!update.mount_ready_changed);
     assert!(!update.navigation_started);
-    assert_eq!(update.mount_q_bv, Some(current_mount));
+    assert_eq!(update.mount_q_cs, Some(current_mount));
 }
 
 #[test]
@@ -100,10 +101,10 @@ fn switching_running_auto_mount_to_manual_clears_coarse_diagnostics() {
     let manual_mount = [0.0, 1.0, 0.0, 0.0];
     assert!(system.align().is_none());
     assert!(system.align_debug().is_none());
-    assert_eq!(system.mount_q_bv(), Some(manual_mount));
+    assert_eq!(system.mount_q_cs(), Some(manual_mount));
     let nominal = &system.ekf().unwrap().nominal;
     assert_eq!(
-        [nominal.q_bv0, nominal.q_bv1, nominal.q_bv2, nominal.q_bv3],
+        [nominal.q_cs0, nominal.q_cs1, nominal.q_cs2, nominal.q_cs3],
         manual_mount
     );
     let update = system.process_gnss(gnss_sample(t_s + 0.5));
@@ -111,7 +112,7 @@ fn switching_running_auto_mount_to_manual_clears_coarse_diagnostics() {
     assert!(update.navigation_usable);
     assert!(!update.mount_ready_changed);
     assert!(!update.navigation_started);
-    assert_eq!(update.mount_q_bv, Some(manual_mount));
+    assert_eq!(update.mount_q_cs, Some(manual_mount));
 }
 
 #[test]
@@ -199,13 +200,13 @@ fn manual_mount_waits_for_yaw_seed_before_ekf_initialization() {
     let initialized = system.process_gnss(moving);
     assert!(initialized.navigation_started);
     let ekf = system.ekf().unwrap();
-    assert!(ekf.nominal.q3.abs() > 0.99);
+    assert!(ekf.nominal.car_attitude_quaternion()[3].abs() > 0.99);
 }
 
 #[test]
 fn manual_mount_seed_is_normalized() {
     let system = SensorFusion::with_mount([2.0, 0.0, 0.0, 0.0]);
-    assert_eq!(system.mount_q_bv(), Some([1.0, 0.0, 0.0, 0.0]));
+    assert_eq!(system.mount_q_cs(), Some([1.0, 0.0, 0.0, 0.0]));
 }
 
 #[test]
@@ -220,12 +221,12 @@ fn ekf_nhc_uses_estimated_motion_during_gnss_outage() {
     let _ = system.process_imu(ImuSample {
         t_s: 2.20,
         gyro_radps: [0.0, 0.0, 0.0],
-        accel_mps2: [0.0, 0.0, 9.80665],
+        accel_mps2: [0.0, 0.0, -9.80665],
     });
     let _ = system.process_imu(ImuSample {
         t_s: 2.21,
         gyro_radps: [0.0, 0.0, 0.0],
-        accel_mps2: [0.0, 0.0, 9.80665],
+        accel_mps2: [0.0, 0.0, -9.80665],
     });
 
     assert!(system.ekf().unwrap().update_diag.total_updates > before);
@@ -240,7 +241,7 @@ fn gnss_gate_events_are_returned_when_pending_gnss_is_fused() {
     let _ = system.process_imu(ImuSample {
         t_s: 1.01,
         gyro_radps: [0.0, 0.0, 0.0],
-        accel_mps2: [0.0, 0.0, 9.80665],
+        accel_mps2: [0.0, 0.0, -9.80665],
     });
     let queued = system.process_gnss(GnssSample {
         t_s: 1.02,
@@ -252,7 +253,7 @@ fn gnss_gate_events_are_returned_when_pending_gnss_is_fused() {
     let fused = system.process_imu(ImuSample {
         t_s: 1.03,
         gyro_radps: [0.0, 0.0, 0.0],
-        accel_mps2: [0.0, 0.0, 9.80665],
+        accel_mps2: [0.0, 0.0, -9.80665],
     });
 
     assert_eq!(
@@ -268,26 +269,30 @@ fn short_sleep_keeps_navigation_running() {
     let _ = system.process_imu(ImuSample {
         t_s: 1.01,
         gyro_radps: [0.0, 0.0, 0.0],
-        accel_mps2: [0.0, 0.0, 9.80665],
+        accel_mps2: [0.0, 0.0, -9.80665],
     });
     let _ = system.process_imu(ImuSample {
         t_s: 1.02,
         gyro_radps: [0.0, 0.0, 0.0],
-        accel_mps2: [0.0, 0.0, 9.80665],
+        accel_mps2: [0.0, 0.0, -9.80665],
     });
     let _ = system.end_trip();
 
     let slept = system.process_imu(ImuSample {
         t_s: 600.0,
         gyro_radps: [0.0, 0.0, 0.0],
-        accel_mps2: [0.0, 0.0, 9.80665],
+        accel_mps2: [0.0, 0.0, -9.80665],
     });
 
     assert!(slept.navigation_usable);
     assert_eq!(system.health().state, FusionState::Running);
     let ekf = system.ekf().unwrap();
-    let pos_h_sigma_m = ekf.p[6][6].max(ekf.p[7][7]).sqrt();
-    let vel_h_sigma_mps = ekf.p[3][3].max(ekf.p[4][4]).sqrt();
+    let pos_h_sigma_m = ekf.p[IDX_POS_N][IDX_POS_N]
+        .max(ekf.p[IDX_POS_N + 1][IDX_POS_N + 1])
+        .sqrt();
+    let vel_h_sigma_mps = ekf.p[IDX_VEL_N][IDX_VEL_N]
+        .max(ekf.p[IDX_VEL_N + 1][IDX_VEL_N + 1])
+        .sqrt();
     assert!(
         pos_h_sigma_m < 5.0,
         "stationary short sleep should not add unbounded position uncertainty"
@@ -305,18 +310,18 @@ fn unexpected_data_gap_reseeds_navigation_without_stale_yaw() {
     let _ = system.process_imu(ImuSample {
         t_s: 1.01,
         gyro_radps: [0.0, 0.0, 0.0],
-        accel_mps2: [0.0, 0.0, 9.80665],
+        accel_mps2: [0.0, 0.0, -9.80665],
     });
     let _ = system.process_imu(ImuSample {
         t_s: 1.02,
         gyro_radps: [0.0, 0.0, 0.0],
-        accel_mps2: [0.0, 0.0, 9.80665],
+        accel_mps2: [0.0, 0.0, -9.80665],
     });
 
     let _ = system.process_imu(ImuSample {
         t_s: 180.0,
         gyro_radps: [0.0, 0.0, 0.0],
-        accel_mps2: [0.0, 0.0, 9.80665],
+        accel_mps2: [0.0, 0.0, -9.80665],
     });
     let reseeded = system.process_gnss(GnssSample {
         t_s: 180.1,
@@ -333,11 +338,11 @@ fn unexpected_data_gap_reseeds_navigation_without_stale_yaw() {
         "post-gap GNSS position should reacquire instead of being rejected"
     );
     assert!(
-        ekf.nominal.q3.abs() < 0.5,
+        ekf.nominal.car_attitude_quaternion()[3].abs() < 0.5,
         "stale low-speed GNSS heading must not flip yaw during reacquisition"
     );
     assert!(
-        ekf.p[2][2].sqrt().to_degrees() >= 40.0,
+        ekf.car_attitude_covariance()[2][2].sqrt().to_degrees() >= 40.0,
         "yaw should remain uncertain when the gap contradicted stationary sleep"
     );
 }
@@ -349,19 +354,19 @@ fn declared_trip_sleep_rejects_large_gnss_position_jump() {
     let _ = system.process_imu(ImuSample {
         t_s: 1.01,
         gyro_radps: [0.0, 0.0, 0.0],
-        accel_mps2: [0.0, 0.0, 9.80665],
+        accel_mps2: [0.0, 0.0, -9.80665],
     });
     let _ = system.process_imu(ImuSample {
         t_s: 1.02,
         gyro_radps: [0.0, 0.0, 0.0],
-        accel_mps2: [0.0, 0.0, 9.80665],
+        accel_mps2: [0.0, 0.0, -9.80665],
     });
     let _ = system.end_trip();
 
     let slept = system.process_imu(ImuSample {
         t_s: 180.0,
         gyro_radps: [0.0, 0.0, 0.0],
-        accel_mps2: [0.0, 0.0, 9.80665],
+        accel_mps2: [0.0, 0.0, -9.80665],
     });
     assert!(slept.navigation_usable);
 
@@ -375,7 +380,7 @@ fn declared_trip_sleep_rejects_large_gnss_position_jump() {
     let fused = system.process_imu(ImuSample {
         t_s: 180.04,
         gyro_radps: [0.0, 0.0, 0.0],
-        accel_mps2: [0.0, 0.0, 9.80665],
+        accel_mps2: [0.0, 0.0, -9.80665],
     });
 
     assert_eq!(
@@ -395,27 +400,29 @@ fn medium_sleep_enters_degraded_dead_reckoning_until_gnss_recovers() {
     let _ = system.process_imu(ImuSample {
         t_s: 1.01,
         gyro_radps: [0.0, 0.0, 0.0],
-        accel_mps2: [0.0, 0.0, 9.80665],
+        accel_mps2: [0.0, 0.0, -9.80665],
     });
     let _ = system.process_imu(ImuSample {
         t_s: 1.02,
         gyro_radps: [0.0, 0.0, 0.0],
-        accel_mps2: [0.0, 0.0, 9.80665],
+        accel_mps2: [0.0, 0.0, -9.80665],
     });
     let _ = system.end_trip();
 
     let _ = system.process_imu(ImuSample {
         t_s: 1200.0,
         gyro_radps: [0.0, 0.0, 0.0],
-        accel_mps2: [0.0, 0.0, 9.80665],
+        accel_mps2: [0.0, 0.0, -9.80665],
     });
     let health = system.health();
     assert_eq!(health.state, FusionState::DegradedDeadReckoning);
     assert!(health.degraded);
     assert!(health.navigation_usable);
     let ekf = system.ekf().unwrap();
-    let pos_h_sigma_m = ekf.p[6][6].max(ekf.p[7][7]).sqrt();
-    let yaw_sigma_deg = ekf.p[2][2].sqrt().to_degrees();
+    let pos_h_sigma_m = ekf.p[IDX_POS_N][IDX_POS_N]
+        .max(ekf.p[IDX_POS_N + 1][IDX_POS_N + 1])
+        .sqrt();
+    let yaw_sigma_deg = ekf.car_attitude_covariance()[2][2].sqrt().to_degrees();
     assert!(
         pos_h_sigma_m < 10.0,
         "stationary medium sleep should stay within bounded position aging"
@@ -429,7 +436,7 @@ fn medium_sleep_enters_degraded_dead_reckoning_until_gnss_recovers() {
     let _ = system.process_imu(ImuSample {
         t_s: 1200.02,
         gyro_radps: [0.0, 0.0, 0.0],
-        accel_mps2: [0.0, 0.0, 9.80665],
+        accel_mps2: [0.0, 0.0, -9.80665],
     });
     assert_eq!(system.health().state, FusionState::Running);
 }
@@ -441,12 +448,12 @@ fn medium_sleep_with_unusable_covariance_waits_for_gnss_reseed() {
     let _ = system.process_imu(ImuSample {
         t_s: 1.01,
         gyro_radps: [0.0, 0.0, 0.0],
-        accel_mps2: [0.0, 0.0, 9.80665],
+        accel_mps2: [0.0, 0.0, -9.80665],
     });
     let _ = system.process_imu(ImuSample {
         t_s: 1.02,
         gyro_radps: [0.0, 0.0, 0.0],
-        accel_mps2: [0.0, 0.0, 9.80665],
+        accel_mps2: [0.0, 0.0, -9.80665],
     });
     let _ = system.end_trip();
 
@@ -454,7 +461,7 @@ fn medium_sleep_with_unusable_covariance_waits_for_gnss_reseed() {
     let slept = system.process_imu(ImuSample {
         t_s: 1200.0,
         gyro_radps: [0.0, 0.0, 0.0],
-        accel_mps2: [0.0, 0.0, 9.80665],
+        accel_mps2: [0.0, 0.0, -9.80665],
     });
 
     assert!(!slept.navigation_usable);
@@ -474,14 +481,14 @@ fn long_sleep_makes_navigation_unusable_until_gnss_reseed() {
     let _ = system.process_imu(ImuSample {
         t_s: 1.01,
         gyro_radps: [0.0, 0.0, 0.0],
-        accel_mps2: [0.0, 0.0, 9.80665],
+        accel_mps2: [0.0, 0.0, -9.80665],
     });
     let _ = system.end_trip();
 
     let slept = system.process_imu(ImuSample {
         t_s: 4000.0,
         gyro_radps: [0.0, 0.0, 0.0],
-        accel_mps2: [0.0, 0.0, 9.80665],
+        accel_mps2: [0.0, 0.0, -9.80665],
     });
     let health = system.health();
     assert_eq!(health.state, FusionState::AwaitingGnssReseed);
@@ -527,22 +534,22 @@ fn zero_velocity_update_does_not_inject_mount_error() {
         for (i, row) in raw.p.iter_mut().enumerate() {
             row[i] = 0.1;
         }
-        raw.p[3][15] = 0.02;
-        raw.p[15][3] = 0.02;
-        raw.p[4][16] = -0.015;
-        raw.p[16][4] = -0.015;
-        raw.p[5][17] = 0.01;
-        raw.p[17][5] = 0.01;
+        raw.p[IDX_VEL_N][IDX_PSI_C] = 0.02;
+        raw.p[IDX_PSI_C][IDX_VEL_N] = 0.02;
+        raw.p[IDX_VEL_N + 1][IDX_PSI_C + 1] = -0.015;
+        raw.p[IDX_PSI_C + 1][IDX_VEL_N + 1] = -0.015;
+        raw.p[IDX_VEL_N + 2][IDX_PSI_C + 2] = 0.01;
+        raw.p[IDX_PSI_C + 2][IDX_VEL_N + 2] = 0.01;
     }
 
-    let q_bv_before = {
+    let q_cs_before = {
         let n = &ekf.raw().nominal;
-        [n.q_bv0, n.q_bv1, n.q_bv2, n.q_bv3]
+        [n.q_cs0, n.q_cs1, n.q_cs2, n.q_cs3]
     };
     let mount_cov_before = [
-        ekf.raw().p[15][15],
-        ekf.raw().p[16][16],
-        ekf.raw().p[17][17],
+        ekf.raw().p[IDX_PSI_C][IDX_PSI_C],
+        ekf.raw().p[IDX_PSI_C + 1][IDX_PSI_C + 1],
+        ekf.raw().p[IDX_PSI_C + 2][IDX_PSI_C + 2],
     ];
 
     ekf.fuse_zero_vel(0.01);
@@ -552,16 +559,20 @@ fn zero_velocity_update_does_not_inject_mount_error() {
     assert_ne!(n.vn, 0.7);
     assert_ne!(n.ve, -0.3);
     assert_ne!(n.vd, 0.2);
-    assert_eq!([n.q_bv0, n.q_bv1, n.q_bv2, n.q_bv3], q_bv_before);
+    assert_eq!([n.q_cs0, n.q_cs1, n.q_cs2, n.q_cs3], q_cs_before);
     assert_eq!(
-        [raw.p[15][15], raw.p[16][16], raw.p[17][17]],
+        [
+            raw.p[IDX_PSI_C][IDX_PSI_C],
+            raw.p[IDX_PSI_C + 1][IDX_PSI_C + 1],
+            raw.p[IDX_PSI_C + 2][IDX_PSI_C + 2]
+        ],
         mount_cov_before
     );
     assert_eq!(raw.update_diag.sum_abs_dx_mount_norm[DIAG_ZERO_VEL], 0.0);
     assert_eq!(raw.update_diag.sum_abs_dx_mount_norm[DIAG_ZERO_VEL_D], 0.0);
-    assert_eq!(raw.update_diag.last_dx_mount_roll, 0.0);
-    assert_eq!(raw.update_diag.last_dx_mount_pitch, 0.0);
-    assert_eq!(raw.update_diag.last_dx_mount_yaw, 0.0);
+    assert_eq!(raw.update_diag.last_dx_psi_cx, 0.0);
+    assert_eq!(raw.update_diag.last_dx_psi_cy, 0.0);
+    assert_eq!(raw.update_diag.last_dx_psi_cz, 0.0);
 }
 
 #[test]
@@ -596,6 +607,6 @@ fn internal_alignment_tilt_initializes_mount_estimate() {
         });
     }
     let _ = system.process_gnss(stationary_gnss_sample(1.2));
-    assert!(system.mount_q_bv().is_some());
+    assert!(system.mount_q_cs().is_some());
     assert!(system.align().is_some());
 }

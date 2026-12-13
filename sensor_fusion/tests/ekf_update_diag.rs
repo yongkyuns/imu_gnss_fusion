@@ -32,7 +32,7 @@ fn gnss_nhc_batch_diag_reports_total_mount_correction() {
     );
 
     assert!(
-        ekf.raw().update_diag.last_dx_mount_roll.abs() > 0.01,
+        ekf.raw().update_diag.last_dx_psi_cx.abs() > 0.01,
         "batch-level diagnostic should preserve the nonzero GNSS velocity mount correction"
     );
     assert_eq!(result.event_mask, 0);

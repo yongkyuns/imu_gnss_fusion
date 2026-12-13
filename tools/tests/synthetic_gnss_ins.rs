@@ -7,7 +7,7 @@ use anyhow::{Result, bail};
 use fusion_tools::datasets::generic_replay::{
     GenericGnssSample, GenericImuSample, fusion_gnss_sample, fusion_imu_sample,
 };
-use fusion_tools::eval::gnss_ins::{as_q64, quat_angle_deg, quat_rotate};
+use fusion_tools::eval::gnss_ins::{as_q64, quat_angle_deg, quat_conj, quat_rotate};
 use fusion_tools::eval::replay::{ReplayEvent, for_each_event};
 use fusion_tools::eval::trace::{
     require_trace, require_trace_points, require_trace_schema, sample_nearest_value,
@@ -18,7 +18,7 @@ use fusion_tools::synthetic::gnss_ins_path::{
 };
 use fusion_tools::visualizer::math::{ecef_to_ned, lla_to_ecef};
 use fusion_tools::visualizer::model::VisualizerMountMode;
-use fusion_tools::visualizer::pipeline::generic::reference_mount_rpy_to_q_bv;
+use fusion_tools::visualizer::pipeline::generic::mount_rpy_to_q_cs;
 use fusion_tools::visualizer::pipeline::synthetic::{
     SyntheticNoiseMode, SyntheticVisualizerConfig, build_synthetic_plot_data,
 };
@@ -55,19 +55,19 @@ fn rust_path_generator_matches_synthetic_replay_reference_samples() -> Result<()
 
     assert_vec_close(
         "imu[0].accel",
-        generated.imu[0].accel_vehicle_mps2,
+        generated.imu[0].accel_car_mps2,
         [0.0, 0.0, -9.794841972265040],
         1.0e-13,
     );
     assert_vec_close(
         "imu[0].gyro",
-        generated.imu[0].gyro_vehicle_radps,
+        generated.imu[0].gyro_car_radps,
         [6.184064242703716e-05, 0.0, -3.864232215503917e-05],
         1.0e-16,
     );
     assert_vec_close(
         "imu[250].accel",
-        generated.imu[250].accel_vehicle_mps2,
+        generated.imu[250].accel_car_mps2,
         [
             0.49999993839883439,
             0.061468357438283161,
@@ -77,7 +77,7 @@ fn rust_path_generator_matches_synthetic_replay_reference_samples() -> Result<()
     );
     assert_vec_close(
         "imu[250].gyro",
-        generated.imu[250].gyro_vehicle_radps,
+        generated.imu[250].gyro_car_radps,
         [
             6.1373023280329687e-05,
             -7.70099628080859e-06,
@@ -106,8 +106,8 @@ fn rust_path_generator_matches_synthetic_replay_reference_samples() -> Result<()
         1.0e-12,
     );
     assert_quat_close(
-        "truth[250].q_bn",
-        truth.q_bn,
+        "truth[250].q_nc",
+        truth.q_nc,
         [0.99810806592381152, 0.0, 0.0, 0.061484052711481649],
         1.0e-15,
     );
@@ -143,9 +143,9 @@ fn motion_dsl_expands_to_gnss_ins_motion_commands() -> Result<()> {
 
     assert_eq!(profile.initial.lat_deg, 32.0);
     assert_eq!(profile.commands.len(), 11);
-    assert_eq!(profile.commands[1].body_cmd, [1.0, 0.0, 0.0]);
+    assert_eq!(profile.commands[1].car_cmd, [1.0, 0.0, 0.0]);
     assert_eq!(profile.commands[3].yaw_pitch_roll_cmd_deg, [10.0, 0.0, 0.0]);
-    assert_eq!(profile.commands[4].body_cmd, [-1.0, 0.0, 0.0]);
+    assert_eq!(profile.commands[4].car_cmd, [-1.0, 0.0, 0.0]);
     assert_eq!(
         profile.commands[5].yaw_pitch_roll_cmd_deg,
         [-10.0, 0.0, 0.0]
@@ -172,7 +172,7 @@ fn motion_dsl_supports_explicit_command_type_semantics() -> Result<()> {
         profile.commands[1].yaw_pitch_roll_cmd_deg,
         [0.0, -3.0, -3.0]
     );
-    assert_eq!(profile.commands[1].body_cmd, [8.0, 0.0, 0.0]);
+    assert_eq!(profile.commands[1].car_cmd, [8.0, 0.0, 0.0]);
     assert!(!profile.commands[1].gps_visible);
     Ok(())
 }
@@ -205,13 +205,13 @@ fn measurement_noise_supports_bias_drift_white_noise_vibration_and_gps_noise() -
     for (actual, expected) in bias_only.imu.iter().zip(&reference.imu) {
         assert_vec_close(
             "gyro static bias",
-            sub3(actual.gyro_vehicle_radps, expected.gyro_vehicle_radps),
+            sub3(actual.gyro_car_radps, expected.gyro_car_radps),
             [0.01, -0.02, 0.03],
             1.0e-14,
         );
         assert_vec_close(
             "accel static bias",
-            sub3(actual.accel_vehicle_mps2, expected.accel_vehicle_mps2),
+            sub3(actual.accel_car_mps2, expected.accel_car_mps2),
             [0.1, -0.2, 0.3],
             1.0e-14,
         );
@@ -253,14 +253,14 @@ fn measurement_noise_supports_bias_drift_white_noise_vibration_and_gps_noise() -
     let noisy_c = add_measurement_noise(&reference, 100.0, stochastic_noise, 43);
     assert_vec_close(
         "seeded gyro repeatability",
-        noisy_a.imu[123].gyro_vehicle_radps,
-        noisy_b.imu[123].gyro_vehicle_radps,
+        noisy_a.imu[123].gyro_car_radps,
+        noisy_b.imu[123].gyro_car_radps,
         0.0,
     );
     assert_vec_close(
         "seeded accel repeatability",
-        noisy_a.imu[123].accel_vehicle_mps2,
-        noisy_b.imu[123].accel_vehicle_mps2,
+        noisy_a.imu[123].accel_car_mps2,
+        noisy_b.imu[123].accel_car_mps2,
         0.0,
     );
     assert_close(
@@ -271,14 +271,14 @@ fn measurement_noise_supports_bias_drift_white_noise_vibration_and_gps_noise() -
     );
     assert!(
         norm3(sub3(
-            noisy_a.imu[123].accel_vehicle_mps2,
-            reference.imu[123].accel_vehicle_mps2
+            noisy_a.imu[123].accel_car_mps2,
+            reference.imu[123].accel_car_mps2
         )) > 1.0e-4
     );
     assert!(
         norm3(sub3(
-            noisy_a.imu[123].accel_vehicle_mps2,
-            noisy_c.imu[123].accel_vehicle_mps2
+            noisy_a.imu[123].accel_car_mps2,
+            noisy_c.imu[123].accel_car_mps2
         )) > 1.0e-4
     );
     assert!((noisy_a.gnss[4].lat_deg - reference.gnss[4].lat_deg).abs() > 1.0e-8);
@@ -857,12 +857,12 @@ fn assert_ekf_converges_on_profile(profile_name: &str) -> Result<()> {
         "position error too high for {profile_name}: {summary:#?}"
     );
     assert!(
-        summary.final_gyro_bias_norm_dps < 0.35,
-        "gyro bias estimate diverged for {profile_name}: {summary:#?}"
+        summary.final_gyro_correction_norm_dps < 0.35,
+        "gyro correction estimate diverged for {profile_name}: {summary:#?}"
     );
     assert!(
-        summary.final_accel_bias_norm_mps2 < 0.8,
-        "accel bias estimate diverged for {profile_name}: {summary:#?}"
+        summary.final_accel_correction_norm_mps2 < 0.8,
+        "accel correction estimate diverged for {profile_name}: {summary:#?}"
     );
 
     Ok(())
@@ -897,8 +897,8 @@ struct EKFSyntheticSummary {
     final_att_quat_err_deg: f64,
     final_vel_err_mps: f64,
     final_pos_err_m: f64,
-    final_gyro_bias_norm_dps: f64,
-    final_accel_bias_norm_mps2: f64,
+    final_gyro_correction_norm_dps: f64,
+    final_accel_correction_norm_mps2: f64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -908,8 +908,8 @@ struct StateErr {
     att_quat_err_deg: f64,
     vel_err_mps: f64,
     pos_err_m: f64,
-    gyro_bias_norm_dps: f64,
-    accel_bias_norm_mps2: f64,
+    gyro_correction_norm_dps: f64,
+    accel_correction_norm_mps2: f64,
 }
 
 fn run_ekf_on_generated_path(
@@ -954,13 +954,13 @@ fn run_ekf_on_samples_configured(
     vel_std_mps: [f64; 3],
     configure: impl FnOnce(&mut SensorFusion),
 ) -> Result<EKFSyntheticSummary> {
-    let q_truth = reference_mount_rpy_to_q_bv(mount_rpy_deg);
+    let q_truth = mount_rpy_to_q_cs(mount_rpy_deg);
     let imu = imu_samples
         .iter()
         .map(|s| GenericImuSample {
             t_s: s.t_s,
-            gyro_radps: quat_rotate(q_truth, s.gyro_vehicle_radps),
-            accel_mps2: quat_rotate(q_truth, s.accel_vehicle_mps2),
+            gyro_radps: quat_rotate(quat_conj(q_truth), s.gyro_car_radps),
+            accel_mps2: quat_rotate(quat_conj(q_truth), s.accel_car_mps2),
         })
         .collect::<Vec<_>>();
     let gnss = gnss_samples
@@ -1001,22 +1001,17 @@ fn run_ekf_on_samples_configured(
                     reference.truth[0].lat_deg,
                     reference.truth[0].lon_deg,
                 );
-                let q_bv = as_q64([
-                    ekf.nominal.q_bv0,
-                    ekf.nominal.q_bv1,
-                    ekf.nominal.q_bv2,
-                    ekf.nominal.q_bv3,
+                let q_cs = as_q64([
+                    ekf.nominal.q_cs0,
+                    ekf.nominal.q_cs1,
+                    ekf.nominal.q_cs2,
+                    ekf.nominal.q_cs3,
                 ]);
-                let q_est_att = as_q64([
-                    ekf.nominal.q0,
-                    ekf.nominal.q1,
-                    ekf.nominal.q2,
-                    ekf.nominal.q3,
-                ]);
+                let q_est_att = as_q64(ekf.nominal.car_attitude_quaternion());
                 errors.push(StateErr {
                     t_s: sample.t_s,
-                    mount_quat_err_deg: quat_angle_deg(q_bv, q_truth),
-                    att_quat_err_deg: quat_angle_deg(q_est_att, truth.q_bn),
+                    mount_quat_err_deg: quat_angle_deg(q_cs, q_truth),
+                    att_quat_err_deg: quat_angle_deg(q_est_att, truth.q_nc),
                     vel_err_mps: norm3([
                         ekf.nominal.vn as f64 - truth.vel_ned_mps[0],
                         ekf.nominal.ve as f64 - truth.vel_ned_mps[1],
@@ -1027,16 +1022,16 @@ fn run_ekf_on_samples_configured(
                         ekf.nominal.pe as f64 - truth_pos_ned[1],
                         ekf.nominal.pd as f64 - truth_pos_ned[2],
                     ]),
-                    gyro_bias_norm_dps: norm3([
-                        ekf.nominal.bgx as f64,
-                        ekf.nominal.bgy as f64,
-                        ekf.nominal.bgz as f64,
+                    gyro_correction_norm_dps: norm3([
+                        ekf.nominal.b_wx as f64,
+                        ekf.nominal.b_wy as f64,
+                        ekf.nominal.b_wz as f64,
                     ])
                     .to_degrees(),
-                    accel_bias_norm_mps2: norm3([
-                        ekf.nominal.bax as f64,
-                        ekf.nominal.bay as f64,
-                        ekf.nominal.baz as f64,
+                    accel_correction_norm_mps2: norm3([
+                        ekf.nominal.b_fx as f64,
+                        ekf.nominal.b_fy as f64,
+                        ekf.nominal.b_fz as f64,
                     ]),
                 });
             }
@@ -1064,8 +1059,8 @@ fn run_ekf_on_samples_configured(
         final_att_quat_err_deg: final_err.att_quat_err_deg,
         final_vel_err_mps: final_err.vel_err_mps,
         final_pos_err_m: final_err.pos_err_m,
-        final_gyro_bias_norm_dps: final_err.gyro_bias_norm_dps,
-        final_accel_bias_norm_mps2: final_err.accel_bias_norm_mps2,
+        final_gyro_correction_norm_dps: final_err.gyro_correction_norm_dps,
+        final_accel_correction_norm_mps2: final_err.accel_correction_norm_mps2,
     })
 }
 
