@@ -84,7 +84,8 @@ $$
 \end{bmatrix}^T .
 $$
 
-Biases are additive corrections in the raw body frame. Mount errors are local
+Biases model additive sensor error in the raw body frame and are subtracted
+from measurements during propagation. Mount errors are local
 small-angle residuals on the physical mount quaternion. In automatic mount mode,
 align seeds $q_{bv}$ and the EKF continues estimating residual mount states. In
 manual mount mode, the caller supplies the seed and the EKF starts with a tight
@@ -101,7 +102,7 @@ Automatic mount mode therefore uses `align` as a reduced estimator before EKF
 initialization. Align estimates only $q_{bv}$ and a 3 by 3 local mount
 covariance. It uses broader-capture cues:
 
-- low-dynamic accelerometer samples to seed tilt once;
+- an initial one-second mean of raw specific force to seed a tilt hypothesis;
 - GNSS-derived horizontal acceleration to constrain yaw;
 - planar turn-gyro NHC as the only subsequent tilt observation.
 

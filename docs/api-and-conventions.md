@@ -20,12 +20,16 @@ $$
 \begin{aligned}
 x_a &= C_{ab} x_b,\\
 R(q_{ab}) &= C_{ab},\\
-R(q_1 q_2) &= R(q_1)R(q_2).
+R(q_1\otimes q_2) &= R(q_1)R(q_2).
 \end{aligned}
 $$
 
 Quaternions are scalar-first $[q_w, q_x, q_y, q_z]$. The full
 quaternion-to-matrix definition is in [](algorithms/frames.md).
+These conventions follow Open Aided Navigation, where sensor and car frames
+are named `s` and `c`. Its sensor-to-car mount $q_{cs}$ is the inverse of this
+API's vehicle-to-sensor $q_{bv}$. The frame reference gives the corresponding
+error-coordinate and sensor-bias sign transformations.
 
 The public mount quaternion is $q_{bv}$, the physical vehicle-to-body mount:
 
@@ -66,6 +70,45 @@ $$
 | `MountMode::Manual(q_bv)` | caller supplies the initial $q_{bv}$; internal align is disabled, but EKF residual mount states remain live with a prior |
 
 Manual mode does not mean the facade freezes every EKF mount state. `with_mount` and `set_misalignment` provide the physical mount seed and bypass align. At EKF initialization, the runtime seeds mount covariance from the manual prior so residual mount correction can still occur.
+
+## Alignment And Mount Ownership
+
+Automatic mode initializes a gravity-dominance hypothesis from the first
+contiguous one-second time-weighted mean of raw specific force. It does not
+wait for a stationarity or sample-count gate. Thereafter only planar turn-gyro
+NHC refines tilt; IMU/GNSS horizontal acceleration estimates yaw.
+
+| API | Meaning |
+| --- | --- |
+| `SensorFusion::mount_q_bv()`, `Update::mount_q_bv` | available coarse or manual estimate before initialization; active EKF mount afterwards, including while waiting for GNSS reseed |
+| `SensorFusion::mount_ready()` | a manual seed is available, or automatic handoff has initialized navigation |
+| `SensorFusion::align()`, `align_debug()` | coarse-estimator diagnostics when automatic alignment exists; absent in manual mode |
+| `Align::coarse_alignment_ready()` | current coarse covariance and yaw-observation state meet the handoff gates; prediction can make it false again |
+| `Align::covariance_vehicle()`, `sigma_deg()` | coarse rotation-vector uncertainty in vehicle axes; not the later EKF mount covariance or general Euler-angle uncertainty |
+| `Align::covariance_body()` | coarse covariance rotated into the EKF's body-local mount error axes |
+
+The first automatic handoff seeds the EKF mount covariance. Subsequent GNSS
+reseeds preserve the active EKF mount and its full covariance rather than
+replacing them with coarse diagnostics. `set_align_config` starts a new coarse
+estimator and initialization interval, while retaining any already running
+EKF mount and readiness.
+
+### Alignment API Migration
+
+Alignment state is private so callers cannot change covariance independently
+of the quaternion, observation state, or readiness calculation.
+
+| Previous access | Current access |
+| --- | --- |
+| `Align::q_bv`, `Align::P`, `Align::cfg` fields | `mount_quaternion()`, `covariance_vehicle()`, `config()` |
+| `initialize_from_stationary(samples)` | `initialize_from_gravity(mean_specific_force_b)` with a finite, normalizable mean in raw sensor axes |
+| `ekf_mount_q_bv()` cached seed getter | `mount_q_bv()` for the active mount; `align().map(Align::mount_quaternion)` for coarse diagnostics |
+
+`state_ops::ErrorState` names its right attitude error `dtheta_v`. The
+standalone helper propagator and its separate `ImuDelta` type were removed;
+the runtime propagation entry point remains `ekf::Filter::predict`.
+The helper `error_reset_jacobian` now accepts an `ErrorState` so it resets both
+attitude and mount with the same generated blocks used by the runtime.
 
 ## EKF Initialization
 

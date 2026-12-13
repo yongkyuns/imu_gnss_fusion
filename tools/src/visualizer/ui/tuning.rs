@@ -165,24 +165,6 @@ pub(super) fn draw_align_tuning(ui: &mut egui::Ui, cfg: &mut FusionTuningConfig)
         0.0..=600.0,
     );
     let align = &mut cfg.align;
-    ui.collapsing("Gravity initialization", |ui| {
-        let mut stationary_gyro = align.max_stationary_gyro_radps.to_degrees();
-        drag_f32(
-            ui,
-            "Max stationary gyro deg/s",
-            &mut stationary_gyro,
-            0.1,
-            0.0..=90.0,
-        );
-        align.max_stationary_gyro_radps = stationary_gyro.to_radians();
-        drag_f32(
-            ui,
-            "Max static accel norm err",
-            &mut align.max_stationary_accel_norm_err_mps2,
-            0.01,
-            0.0..=10.0,
-        );
-    });
     ui.collapsing("Process and observation noise", |ui| {
         let mut q_roll = align.q_mount_std_rad[0].to_degrees();
         let mut q_pitch = align.q_mount_std_rad[1].to_degrees();
@@ -666,14 +648,8 @@ fn tuning_help(label: &str) -> Option<&'static str> {
         "Min turn rate deg/s" => Some(
             "Minimum GNSS course-rate magnitude for turn-gyro NHC tilt observations.\nHigher: only stronger turns contribute.\nLower: weaker turns also contribute.",
         ),
-        "Max stationary gyro deg/s" => Some(
-            "Maximum gyro norm accepted as stationary for tilt initialization.\nHigher: easier stationary detection but more risk during slight motion.\nLower: stricter stationary detection and potentially delayed tilt initialization.",
-        ),
         "Min horizontal accel m/s^2" => Some(
             "Minimum GNSS and IMU horizontal acceleration magnitudes for a yaw observation.\nHigher: requires stronger acceleration.\nLower: admits weaker yaw cues, weighted by propagated measurement uncertainty.",
-        ),
-        "Max static accel norm err" => Some(
-            "Maximum acceleration-norm error accepted as stationary.\nHigher: easier stationary tilt initialization but more contamination from motion.\nLower: stricter tilt initialization and possible initialization delay.",
         ),
         _ => None,
     }

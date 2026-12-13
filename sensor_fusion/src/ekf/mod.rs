@@ -1289,13 +1289,27 @@ fn inject_error_state(nominal: &mut NominalState, dx: &[f32; ERROR_STATES]) {
 }
 
 fn apply_reset(p: &mut [[f32; ERROR_STATES]; ERROR_STATES], dx: &[f32; ERROR_STATES]) {
-    apply_reset_block(p, 0, [dx[0], dx[1], dx[2]]);
+    apply_reset_block(
+        p,
+        0,
+        generated::attitude_reset_jacobian([dx[0], dx[1], dx[2]]),
+    );
+    // Mount uses left injection: J_left(dpsi) = J_right(-dpsi).
+    // Apply both blocks so attitude/mount and all other cross terms recenter.
+    apply_reset_block(
+        p,
+        15,
+        generated::attitude_reset_jacobian([-dx[15], -dx[16], -dx[17]]),
+    );
     covariance::symmetrize(p);
 }
 
 #[allow(clippy::needless_range_loop)]
-fn apply_reset_block(p: &mut [[f32; ERROR_STATES]; ERROR_STATES], offset: usize, dtheta: [f32; 3]) {
-    let g_reset_theta = generated::attitude_reset_jacobian(dtheta);
+fn apply_reset_block(
+    p: &mut [[f32; ERROR_STATES]; ERROR_STATES],
+    offset: usize,
+    g_reset: [[f32; 3]; 3],
+) {
     let mut p_aa = [[0.0; 3]; 3];
     let mut p_ab = [[0.0; ERROR_STATES - 3]; 3];
     let mut next_aa = [[0.0; 3]; 3];
@@ -1315,7 +1329,7 @@ fn apply_reset_block(p: &mut [[f32; ERROR_STATES]; ERROR_STATES], offset: usize,
     for i in 0..3 {
         for j in 0..3 {
             for k in 0..3 {
-                next_aa[i][j] += g_reset_theta[i][k] * p_aa[k][j];
+                next_aa[i][j] += g_reset[i][k] * p_aa[k][j];
             }
         }
     }
@@ -1324,7 +1338,7 @@ fn apply_reset_block(p: &mut [[f32; ERROR_STATES]; ERROR_STATES], offset: usize,
         for j in 0..3 {
             let mut accum = 0.0;
             for k in 0..3 {
-                accum += next_aa[i][k] * g_reset_theta[j][k];
+                accum += next_aa[i][k] * g_reset[j][k];
             }
             p[offset + i][offset + j] = accum;
         }
@@ -1334,7 +1348,7 @@ fn apply_reset_block(p: &mut [[f32; ERROR_STATES]; ERROR_STATES], offset: usize,
             }
             let mut accum = 0.0;
             for k in 0..3 {
-                accum += g_reset_theta[i][k] * p_ab[k][if j < offset { j } else { j - 3 }];
+                accum += g_reset[i][k] * p_ab[k][if j < offset { j } else { j - 3 }];
             }
             p[offset + i][j] = accum;
             p[j][offset + i] = accum;
@@ -1366,6 +1380,112 @@ fn nominal_vehicle_velocity(nominal: &NominalState) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn covariance_reset_matches_quaternion_finite_difference_with_mount_cross_terms() {
+        let mut nominal = NominalState {
+            q0: 0.8,
+            q1: 0.2,
+            q2: -0.3,
+            q3: 0.4,
+            q_bv0: 0.7,
+            q_bv1: -0.1,
+            q_bv2: 0.5,
+            q_bv3: 0.2,
+            ..NominalState::default()
+        };
+        normalize_nominal_quat(&mut nominal);
+        normalize_nominal_mount_quat(&mut nominal);
+        let mut dx = [0.0; ERROR_STATES];
+        dx[..3].copy_from_slice(&[0.01, -0.02, 0.015]);
+        dx[15..].copy_from_slice(&[-0.015, 0.01, 0.02]);
+        let mut corrected = nominal;
+        inject_error_state(&mut corrected, &dx);
+
+        // Numerically differentiate the actual injection and quaternion error
+        // extraction, independently of the generated reset formula.
+        let error_after_reset = |true_state: &NominalState| {
+            let attitude = quat_multiply_f32(
+                [corrected.q0, -corrected.q1, -corrected.q2, -corrected.q3],
+                [true_state.q0, true_state.q1, true_state.q2, true_state.q3],
+            );
+            let mount = quat_multiply_f32(
+                [
+                    true_state.q_bv0,
+                    true_state.q_bv1,
+                    true_state.q_bv2,
+                    true_state.q_bv3,
+                ],
+                [
+                    corrected.q_bv0,
+                    -corrected.q_bv1,
+                    -corrected.q_bv2,
+                    -corrected.q_bv3,
+                ],
+            );
+            [
+                2.0 * attitude[1],
+                2.0 * attitude[2],
+                2.0 * attitude[3],
+                2.0 * mount[1],
+                2.0 * mount[2],
+                2.0 * mount[3],
+            ]
+        };
+        let mut numerical = [[0.0_f64; ERROR_STATES]; ERROR_STATES];
+        for (i, row) in numerical.iter_mut().enumerate() {
+            row[i] = 1.0;
+        }
+        let rotation_indices = [0, 1, 2, 15, 16, 17];
+        const EPS: f32 = 1.0e-3;
+        for col in rotation_indices {
+            let mut plus_dx = dx;
+            let mut minus_dx = dx;
+            plus_dx[col] += EPS;
+            minus_dx[col] -= EPS;
+            let mut plus = nominal;
+            let mut minus = nominal;
+            inject_error_state(&mut plus, &plus_dx);
+            inject_error_state(&mut minus, &minus_dx);
+            let plus = error_after_reset(&plus);
+            let minus = error_after_reset(&minus);
+            for (component, row) in rotation_indices.into_iter().enumerate() {
+                numerical[row][col] = ((plus[component] - minus[component]) / (2.0 * EPS)) as f64;
+            }
+        }
+
+        // Positive definite, anisotropic covariance with cross terms between
+        // both rotations and every translational/bias state.
+        let mut p = [[0.0; ERROR_STATES]; ERROR_STATES];
+        for (i, row) in p.iter_mut().enumerate() {
+            for (j, value) in row.iter_mut().enumerate() {
+                *value = 0.0009 * (i + 1) as f32 * (j + 1) as f32;
+                if i == j {
+                    *value += 0.2 + 0.01 * i as f32;
+                }
+            }
+        }
+        let prior = p;
+        apply_reset(&mut p, &dx);
+        for i in 0..ERROR_STATES {
+            for j in 0..ERROR_STATES {
+                let mut expected = 0.0_f64;
+                for (k, row) in prior.iter().enumerate() {
+                    for (l, value) in row.iter().enumerate() {
+                        expected += numerical[i][k] * f64::from(*value) * numerical[j][l];
+                    }
+                }
+                // The production reset is first order in dx; the numerical
+                // reference includes normalized-quaternion second-order terms.
+                assert!(
+                    (f64::from(p[i][j]) - expected).abs() < 4.0e-4,
+                    "reset covariance ({i}, {j}): {} versus {expected}",
+                    p[i][j]
+                );
+                assert!((p[i][j] - p[j][i]).abs() < 1.0e-7);
+            }
+        }
+    }
 
     fn old_finite_difference_vehicle_roll_prior_observation(
         nominal: &NominalState,

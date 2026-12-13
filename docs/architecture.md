@@ -99,15 +99,30 @@ covariance, and coarse-readiness decision.
 
 Automatic alignment has three observation responsibilities:
 
-1. Accepted low-dynamic accelerometer samples seed vehicle down once.
+1. The first contiguous one-second mean of raw specific force seeds a
+   vehicle-down hypothesis once, with a broad tilt prior.
 2. Planar turn-gyro NHC is the only later tilt observation.
 3. IMU/GNSS horizontal acceleration supplies a scalar yaw observation.
 
 There is no continuous gravity-vector filter in coarse alignment.
 Yaw confidence follows propagated sensor and tilt uncertainty.
+The three-state covariance retains tilt/yaw correlations, while constrained
+measurement gains keep acceleration updates in yaw and gyro updates in tilt.
 The turn constraint concerns angular rate; runtime EKF NHC concerns velocity.
 Align uses vehicle-local mount errors, and the facade rotates its covariance
 into the EKF's body-local mount coordinates at handoff.
+
+Initialization uses elapsed time and trapezoidal integration rather than a
+sample-count or stationarity gate. Invalid or discontinuous input restarts
+the one-second interval. Runtime zero-velocity detection has its own policy
+and does not qualify the alignment seed.
+
+`Align` owns its private state and derives readiness from current covariance
+and observation history. Its read-only accessors expose the coarse estimate
+and diagnostics. `SensorFusion::mount_q_bv()` and `Update::mount_q_bv` report
+the active mount: the available initialization estimate before EKF startup,
+then the EKF's evolving mount. This keeps coarse diagnostics distinct from
+runtime navigation state.
 
 Host adapters preserve raw input samples. Replay and visualizer tuning
 expose estimator configuration; they do not introduce a second IMU
@@ -131,6 +146,12 @@ contract.
 
 Raw IMU samples are not pre-rotated by callers. The runtime rotates body-frame
 increments through the physical mount internally.
+
+Rotation indices, Hamilton quaternion composition, and true-minus-nominal
+additive errors follow Open Aided Navigation. The established API frame names
+`b` and `v` correspond to its `s` and `c`; the API mount $q_{bv}$ is the inverse
+of its sensor-to-car $q_{cs}$. See [](algorithms/frames.md) for the full
+state, bias-sign, and error-coordinate mapping.
 
 ## Replay Data Flow
 

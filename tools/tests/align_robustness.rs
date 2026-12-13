@@ -45,8 +45,8 @@ const MOUNT_SWEEP_RPY_DEG: [[f64; 3]; 9] = [
 ];
 
 // Deadlines are recording timestamps, based on the baseline run and available
-// initialization/turn maneuvers (see docs/testing.md). The long-drive 002 log
-// starts in motion and does not supply an accepted gravity seed until 2151 s.
+// turn maneuvers (see docs/testing.md). Long-drive 002 starts in motion; its
+// first accepted turn is at 906 s and useful mixed-sign turns arrive much later.
 const REFERENCE_DATASETS: [(&str, f64); 9] = [
     ("urban-short-turn-loop-nominal-001", 60.0),
     ("urban-short-turn-loop-nominal-002", 45.0),
@@ -135,7 +135,7 @@ fn coarse_alignment_converges_against_recorded_reference_csvs() -> Result<()> {
                     reference.pitch_deg,
                     reference.yaw_deg,
                 ]);
-                let q_estimate = as_q64(align.q_bv);
+                let q_estimate = as_q64(align.mount_quaternion());
                 let error = quat_angle_deg(q_estimate, q_reference);
                 let tilt_error = quat_axis_angle_deg(q_estimate, q_reference, [0.0, 0.0, 1.0]);
                 assert!(
@@ -151,16 +151,18 @@ fn coarse_alignment_converges_against_recorded_reference_csvs() -> Result<()> {
         let max_error_deg = errors.iter().copied().fold(0.0_f64, f64::max);
         let rms_error_deg =
             (errors.iter().map(|e| e * e).sum::<f64>() / errors.len() as f64).sqrt();
+        let seed_elapsed_s = initialized_t_s.map(|t| t - start_t_s);
         println!(
             "{dataset}: initialized={initialized_t_s:?} s, first_turn={first_turn_t_s:?} s, ready={coarse_ready_t_s:?} s, tail_n={}, mount_rms={rms_error_deg:.3} deg, mount_max={max_error_deg:.3} deg, tilt_max={max_tilt_error_deg:.3} deg",
             errors.len()
         );
-        if !coarse_ready_t_s.is_some_and(|t| t <= ready_deadline_t_s)
+        if !seed_elapsed_s.is_some_and(|elapsed| (0.0..=2.0).contains(&elapsed))
+            || !coarse_ready_t_s.is_some_and(|t| t <= ready_deadline_t_s)
             || errors.len() < 50
             || max_error_deg > 5.0
             || max_tilt_error_deg > 3.0
         {
-            failures.push(format!("{dataset}: ready={coarse_ready_t_s:?} (deadline={ready_deadline_t_s:.1}s), tail_n={}, mount_max={max_error_deg:.3}deg (limit=5deg), tilt_max={max_tilt_error_deg:.3}deg (limit=3deg)", errors.len()));
+            failures.push(format!("{dataset}: seed_elapsed={seed_elapsed_s:?} (limit=2s), ready={coarse_ready_t_s:?} (deadline={ready_deadline_t_s:.1}s), tail_n={}, mount_max={max_error_deg:.3}deg (limit=5deg), tilt_max={max_tilt_error_deg:.3}deg (limit=3deg)", errors.len()));
         }
     }
     assert!(
@@ -276,7 +278,7 @@ fn run_align_on_generated_path(
     let sigma = align.sigma_deg();
     Ok(AlignRobustnessOutcome {
         coarse_ready_t_s,
-        final_qerr_deg: quat_angle_deg(as_q64(align.q_bv), q_truth),
+        final_qerr_deg: quat_angle_deg(as_q64(align.mount_quaternion()), q_truth),
         final_sigma_max_deg: sigma.iter().copied().fold(0.0_f32, f32::max) as f64,
     })
 }

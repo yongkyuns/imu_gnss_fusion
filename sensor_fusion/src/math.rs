@@ -184,10 +184,6 @@ pub(crate) fn transpose3_f32(m: [[f32; 3]; 3]) -> [[f32; 3]; 3] {
     ]
 }
 
-pub(crate) fn skew3_f32(v: [f32; 3]) -> [[f32; 3]; 3] {
-    [[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]]
-}
-
 pub(crate) fn vec_norm3_f32(v: [f32; 3]) -> f32 {
     libm::sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
 }

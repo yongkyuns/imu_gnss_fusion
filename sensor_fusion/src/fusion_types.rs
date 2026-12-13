@@ -1,7 +1,7 @@
 //! Public facade types and internal configuration for [`crate::SensorFusion`].
 
 use crate::ProcessNoise;
-use crate::align::{AlignConfig, AlignUpdateTrace, AlignWindowSummary};
+use crate::align::{AlignUpdateTrace, AlignWindowSummary};
 use crate::diagnostics::FusionState;
 
 /// GNSS position rows were rejected by the per-axis sigma gate.
@@ -90,7 +90,9 @@ pub struct Update {
     pub navigation_usable: bool,
     /// Whether navigation became usable during this input sample.
     pub navigation_started: bool,
-    /// Current physical vehicle-to-body mount quaternion, when available.
+    /// Mount from the active owner: coarse alignment before handoff, then the
+    /// evolving EKF estimate. Manual mode exposes its seed before navigation.
+    /// Availability does not imply that coarse alignment is ready.
     ///
     /// `R(q_bv) = C_bv`, `x_b = C_bv x_v`. Runtime propagation uses
     /// `C_vb = C_bv^T` to rotate IMU samples into the vehicle frame.
@@ -139,32 +141,6 @@ impl Default for Config {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct TiltInitConfig {
-    pub(crate) ema_alpha: f32,
-    pub(crate) max_speed_mps: f32,
-    pub(crate) max_speed_rate_mps2: f32,
-    pub(crate) max_course_rate_radps: f32,
-    pub(crate) stationary_samples: u32,
-    pub(crate) max_gyro_radps: f32,
-    pub(crate) max_accel_norm_err_mps2: f32,
-}
-
-impl Default for TiltInitConfig {
-    fn default() -> Self {
-        let align = AlignConfig::default();
-        Self {
-            ema_alpha: 0.05,
-            max_speed_mps: 0.35,
-            max_speed_rate_mps2: 0.15,
-            max_course_rate_radps: 1.0_f32.to_radians(),
-            stationary_samples: 100,
-            max_gyro_radps: align.max_stationary_gyro_radps,
-            max_accel_norm_err_mps2: align.max_stationary_accel_norm_err_mps2,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
 pub(crate) struct NoiseConfig {
     pub(crate) ekf: ProcessNoise,
 }
@@ -187,8 +163,6 @@ impl Default for NoiseConfig {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RuntimeConfig {
-    pub(crate) align: AlignConfig,
-    pub(crate) tilt_init: TiltInitConfig,
     pub(crate) noise: NoiseConfig,
     pub(crate) attitude_roll_init_sigma_rad: f32,
     pub(crate) attitude_pitch_init_sigma_rad: f32,
@@ -213,8 +187,6 @@ pub(crate) struct RuntimeConfig {
 impl Default for RuntimeConfig {
     fn default() -> Self {
         Self {
-            align: AlignConfig::default(),
-            tilt_init: TiltInitConfig::default(),
             noise: NoiseConfig::default(),
             attitude_roll_init_sigma_rad: 2.0_f32.to_radians(),
             attitude_pitch_init_sigma_rad: 2.0_f32.to_radians(),

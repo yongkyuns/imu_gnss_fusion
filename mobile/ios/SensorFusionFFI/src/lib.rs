@@ -46,6 +46,9 @@ pub struct SensorFusionFfiUpdate {
     pub navigation_usable: bool,
     pub navigation_started: bool,
     pub mount_q_bv_valid: bool,
+    /// Active vehicle-to-body mount `[w, x, y, z]`: the coarse estimate before
+    /// navigation, then the current EKF estimate. A manual seed is available
+    /// before navigation starts. `mount_ready` is the separate readiness gate.
     pub mount_q_bv: [f32; 4],
     pub gnss_event_mask: u32,
 }
@@ -227,8 +230,11 @@ impl Default for SensorFusionFfiEkfSnapshot {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SensorFusionFfiAlignProgress {
+    /// True when coarse alignment is available or a manual mount bypasses it.
     pub valid: bool,
     pub coarse_ready: bool,
+    /// Coarse vehicle-local rotation uncertainty. Sigma fields are zero for a
+    /// manual bypass, which has no coarse covariance estimate.
     pub roll_sigma_deg: f32,
     pub pitch_sigma_deg: f32,
     pub yaw_sigma_deg: f32,
@@ -902,47 +908,33 @@ pub unsafe extern "C" fn sensor_fusion_snapshot_align_progress(
     if out.is_null() {
         return false;
     }
-    let Some(fusion) = fusion_ref(handle) else {
-        unsafe {
-            ptr::write(out, SensorFusionFfiAlignProgress::default());
-        }
-        return false;
-    };
-    if fusion.inner.mount_ready() {
-        unsafe {
-            ptr::write(
-                out,
+    let progress = match fusion_ref(handle) {
+        Some(fusion) => match fusion.inner.align() {
+            Some(align) => {
+                let sigma_deg = align.sigma_deg();
                 SensorFusionFfiAlignProgress {
                     valid: true,
-                    coarse_ready: true,
-                    progress: 1.0,
-                    ..SensorFusionFfiAlignProgress::default()
-                },
-            );
-        }
-        return true;
-    }
-    let Some(align) = fusion.inner.align() else {
-        unsafe {
-            ptr::write(out, SensorFusionFfiAlignProgress::default());
-        }
-        return false;
-    };
-    let sigma_deg = align.sigma_deg();
-    unsafe {
-        ptr::write(
-            out,
-            SensorFusionFfiAlignProgress {
+                    coarse_ready: align.coarse_alignment_ready(),
+                    roll_sigma_deg: sigma_deg[0],
+                    pitch_sigma_deg: sigma_deg[1],
+                    yaw_sigma_deg: sigma_deg[2],
+                    progress: align.coarse_progress(),
+                }
+            }
+            None if fusion.inner.mount_ready() => SensorFusionFfiAlignProgress {
                 valid: true,
-                coarse_ready: align.coarse_alignment_ready(),
-                roll_sigma_deg: sigma_deg[0],
-                pitch_sigma_deg: sigma_deg[1],
-                yaw_sigma_deg: sigma_deg[2],
-                progress: align.coarse_progress(),
+                coarse_ready: true,
+                progress: 1.0,
+                ..SensorFusionFfiAlignProgress::default()
             },
-        );
+            None => SensorFusionFfiAlignProgress::default(),
+        },
+        None => SensorFusionFfiAlignProgress::default(),
+    };
+    unsafe {
+        ptr::write(out, progress);
     }
-    true
+    progress.valid
 }
 
 fn fusion_mut(handle: *mut SensorFusionFfi) -> Option<&'static mut SensorFusionFfi> {
@@ -1130,6 +1122,140 @@ mod tests {
         unsafe {
             sensor_fusion_destroy(handle);
         }
+    }
+
+    #[test]
+    fn coarse_progress_retains_alignment_sigmas_after_handoff() {
+        let handle = sensor_fusion_create_ekf_auto();
+        assert!(!handle.is_null());
+        for sample in 0..101 {
+            unsafe {
+                sensor_fusion_process_imu(
+                    handle,
+                    sample as f32 * 0.01,
+                    0.0,
+                    0.0,
+                    -9.80665,
+                    0.0,
+                    0.0,
+                    0.0,
+                );
+            }
+        }
+        let mut navigation_started = false;
+        // Alternate force direction so yaw separates from persistent tilt error.
+        let mut course = 0.0_f32;
+        for window in 0..200 {
+            let elapsed_s = window as f32 * 0.5;
+            let turn_rate = if window % 20 < 10 { 0.2 } else { -0.2 };
+            if window > 0 {
+                course += turn_rate * 0.5;
+                for sample in 1..=50 {
+                    unsafe {
+                        sensor_fusion_process_imu(
+                            handle,
+                            0.5 + elapsed_s + sample as f32 * 0.01,
+                            0.0,
+                            5.0 * turn_rate,
+                            -9.80665,
+                            0.0,
+                            0.0,
+                            turn_rate,
+                        );
+                    }
+                }
+            }
+            let update = unsafe {
+                sensor_fusion_process_gnss(
+                    handle,
+                    1.0 + elapsed_s,
+                    37.3318,
+                    -122.0312,
+                    15.0,
+                    5.0 * course.cos(),
+                    5.0 * course.sin(),
+                    0.0,
+                    1.0,
+                    1.0,
+                    1.5,
+                    0.05,
+                    0.05,
+                    0.05,
+                    course,
+                    true,
+                )
+            };
+            if update.navigation_started {
+                navigation_started = true;
+                break;
+            }
+        }
+        assert!(
+            navigation_started,
+            "test maneuver must complete coarse handoff"
+        );
+        let expected_sigmas = fusion_ref(handle)
+            .unwrap()
+            .inner
+            .align()
+            .unwrap()
+            .sigma_deg();
+        let mut progress = SensorFusionFfiAlignProgress::default();
+        assert!(unsafe { sensor_fusion_snapshot_align_progress(handle, &mut progress) });
+        assert!(progress.valid);
+        assert!(progress.coarse_ready);
+        assert_eq!(progress.progress, 1.0);
+        assert!(expected_sigmas.iter().all(|sigma| *sigma > 0.0));
+        assert_eq!(
+            [
+                progress.roll_sigma_deg,
+                progress.pitch_sigma_deg,
+                progress.yaw_sigma_deg
+            ],
+            expected_sigmas
+        );
+        unsafe { sensor_fusion_destroy(handle) };
+    }
+
+    #[test]
+    fn status_and_update_report_the_current_ekf_mount() {
+        let handle = sensor_fusion_create_ekf_manual(1.0, 0.0, 0.0, 0.0);
+        assert!(!handle.is_null());
+        let initialized = unsafe {
+            sensor_fusion_process_gnss(
+                handle, 1.0, 37.3318, -122.0312, 15.0, 6.0, 0.0, 0.0, 1.0, 1.0, 1.5, 0.2, 0.2, 0.2,
+                0.0, true,
+            )
+        };
+        assert!(initialized.navigation_started);
+
+        // Exercise the ownership boundary independently of a particular update model.
+        let expected_mount = [0.5, 0.5, 0.5, 0.5];
+        fusion_mut(handle)
+            .unwrap()
+            .inner
+            .analysis_set_ekf_mount_quat(expected_mount);
+        let status = unsafe { sensor_fusion_snapshot_status(handle) };
+        assert!(status.mount_q_bv_valid);
+        assert_eq!(status.mount_q_bv, expected_mount);
+        assert_eq!(status.mount_q_bv, {
+            let snapshot = ekf_snapshot(handle);
+            [
+                snapshot.q_bv0,
+                snapshot.q_bv1,
+                snapshot.q_bv2,
+                snapshot.q_bv3,
+            ]
+        });
+        let update =
+            unsafe { sensor_fusion_process_imu(handle, 1.01, 0.0, 0.0, -9.80665, 0.0, 0.0, 0.0) };
+        assert_eq!(update.mount_q_bv, expected_mount);
+        assert!(!update.mount_ready_changed);
+        assert!(!update.navigation_started);
+        let status = unsafe { sensor_fusion_snapshot_status(handle) };
+        assert_eq!(status.mount_q_bv, expected_mount);
+        assert!(!status.navigation_started);
+        unsafe { sensor_fusion_destroy(handle) };
     }
 
     #[test]

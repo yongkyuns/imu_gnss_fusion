@@ -15,12 +15,15 @@ The facade owns readiness and dispatch. Align only seeds automatic mount mode; t
 ## Align
 
 Align estimates the physical vehicle-to-body mount quaternion $q_{bv}$.
-Accelerometer samples initialize tilt once. After this seed, only the
+The first one-second time-weighted mean of raw specific force initializes a
+tilt hypothesis once. After this seed, only the
 planar turn-gyro nonholonomic constraint refines tilt. GNSS-derived horizontal
 acceleration supplies a separate scalar yaw observation. The angular-rate
 constraint used by align is distinct from the runtime EKF's velocity NHC.
 
 Both align observations use vehicle-local, right-multiplied mount errors.
+Their gains constrain acceleration updates to yaw and gyro updates to tilt;
+the full three-state covariance retains correlations between those errors.
 At EKF handoff, the mount covariance is rotated into the EKF's body-local,
 left-multiplied error coordinates.
 
@@ -36,7 +39,11 @@ $$
 \end{aligned}
 $$
 
-Stationary tilt initialization seeds roll/pitch/yaw covariance at about $[10, 10, 60]^\circ$; yaw remains broad because gravity does not observe yaw. A fresh `Align::new` starts with about $[20, 20, 60]^\circ$.
+Gravity initialization seeds vehicle-tangent one-sigma uncertainties at
+$[10,10,60]^\circ$; yaw remains broad because gravity does not observe yaw.
+A fresh `Align::new` starts with $[20,20,60]^\circ$. These are rotation-vector
+uncertainties, not general Euler-angle standard deviations. Readiness is
+derived from the current state and can be lost when covariance grows.
 
 ## EKF Runtime
 
@@ -64,10 +71,12 @@ align to obtain the initial mount seed; the EKF then estimates residual mount
 states.
 
 The separation is also a local-linearity boundary. Align is a reduced estimator
-with a wider practical capture range for stationary tilt, horizontal-acceleration
+with a wider practical capture range for initial tilt, horizontal-acceleration
 yaw, and planar turn cues. The EKF is a local error-state filter; after
 initialization it expects small attitude and mount corrections around the
-current nominal state.
+current nominal state. Coarse diagnostics remain available through
+`SensorFusion::align()`; the facade's mount output follows the active EKF
+mount after initialization.
 
 Mahony-, Madgwick-, and other AHRS-style filters estimate attitude from gyro
 integration plus accelerometer leveling, and sometimes magnetometer heading.

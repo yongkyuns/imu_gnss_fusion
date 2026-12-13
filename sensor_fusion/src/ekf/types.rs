@@ -23,11 +23,13 @@ pub struct NominalState {
     pub pn: f32,
     pub pe: f32,
     pub pd: f32,
-    /// Gyro additive correction in the raw IMU body frame, radians per second.
+    /// Additive sensor gyro bias in the raw body frame, radians per second.
+    /// Subtracted from measured angular rate during propagation.
     pub bgx: f32,
     pub bgy: f32,
     pub bgz: f32,
-    /// Accelerometer additive correction in the raw IMU body frame, meters per second squared.
+    /// Additive sensor accelerometer bias in the raw body frame, meters per second squared.
+    /// Subtracted from measured specific force during propagation.
     pub bax: f32,
     pub bay: f32,
     pub baz: f32,

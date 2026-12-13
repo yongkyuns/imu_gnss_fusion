@@ -25,6 +25,140 @@ fn stationary_gnss_sample(t_s: f32) -> GnssSample {
     }
 }
 
+fn auto_aligned_system() -> (SensorFusion, f32) {
+    let mut system = SensorFusion::new();
+    for sample in 0..=100 {
+        system.process_imu(ImuSample {
+            t_s: sample as f32 * 0.01,
+            gyro_radps: [0.0; 3],
+            accel_mps2: [0.0, 0.0, -9.80665],
+        });
+    }
+    // Alternating constant-speed turns separate yaw from persistent tilt error.
+    let mut course = 0.0_f32;
+    for window in 0..200 {
+        let elapsed_s = window as f32 * 0.5;
+        let turn_rate = if window % 20 < 10 { 0.2 } else { -0.2 };
+        if window > 0 {
+            course += turn_rate * 0.5;
+            for sample in 1..=50 {
+                system.process_imu(ImuSample {
+                    t_s: 0.5 + elapsed_s + sample as f32 * 0.01,
+                    gyro_radps: [0.0, 0.0, turn_rate],
+                    accel_mps2: [0.0, 5.0 * turn_rate, -9.80665],
+                });
+            }
+        }
+        let t_s = 1.0 + elapsed_s;
+        let update = system.process_gnss(GnssSample {
+            vel_ned_mps: [5.0 * course.cos(), 5.0 * course.sin(), 0.0],
+            vel_std_mps: [0.05; 3],
+            heading_rad: Some(course),
+            ..gnss_sample(t_s)
+        });
+        if update.navigation_started {
+            assert!(update.mount_ready_changed);
+            assert!(system.align().is_some());
+            assert!(system.align_debug().is_some());
+            return (system, t_s);
+        }
+    }
+    panic!(
+        "test maneuver must complete automatic alignment handoff; sigma_deg={:?}",
+        system.align().map(|align| align.sigma_deg())
+    );
+}
+
+#[test]
+fn resetting_coarse_alignment_does_not_revoke_running_ekf_ownership() {
+    let (mut system, t_s) = auto_aligned_system();
+    let current_mount = [0.5; 4];
+    system.analysis_set_ekf_mount_quat(current_mount);
+    let covariance_before = system.ekf().unwrap().p;
+
+    system.set_align_config(sensor_fusion::align::AlignConfig::default());
+
+    assert!(system.mount_ready());
+    assert!(system.align().is_none());
+    assert!(system.align_debug().is_none());
+    assert_eq!(system.mount_q_bv(), Some(current_mount));
+    assert_eq!(system.ekf().unwrap().p, covariance_before);
+    let update = system.process_gnss(gnss_sample(t_s + 0.5));
+    assert!(update.mount_ready);
+    assert!(update.navigation_usable);
+    assert!(!update.mount_ready_changed);
+    assert!(!update.navigation_started);
+    assert_eq!(update.mount_q_bv, Some(current_mount));
+}
+
+#[test]
+fn switching_running_auto_mount_to_manual_clears_coarse_diagnostics() {
+    let (mut system, t_s) = auto_aligned_system();
+
+    system.set_misalignment([0.0, 2.0, 0.0, 0.0]);
+
+    let manual_mount = [0.0, 1.0, 0.0, 0.0];
+    assert!(system.align().is_none());
+    assert!(system.align_debug().is_none());
+    assert_eq!(system.mount_q_bv(), Some(manual_mount));
+    let nominal = &system.ekf().unwrap().nominal;
+    assert_eq!(
+        [nominal.q_bv0, nominal.q_bv1, nominal.q_bv2, nominal.q_bv3],
+        manual_mount
+    );
+    let update = system.process_gnss(gnss_sample(t_s + 0.5));
+    assert!(update.mount_ready);
+    assert!(update.navigation_usable);
+    assert!(!update.mount_ready_changed);
+    assert!(!update.navigation_started);
+    assert_eq!(update.mount_q_bv, Some(manual_mount));
+}
+
+#[test]
+fn coarse_diagnostics_restart_gnss_window_after_imu_gap() {
+    let (mut system, t_s) = auto_aligned_system();
+    let before_gap = system.align_debug().unwrap().window;
+    let first_gnss = GnssSample {
+        vel_ned_mps: [7.0, 1.0, 0.0],
+        ..gnss_sample(t_s + 2.0)
+    };
+    let imu = ImuSample {
+        t_s: first_gnss.t_s,
+        gyro_radps: [0.0, 0.0, 0.2],
+        accel_mps2: [0.0, 1.0, -9.80665],
+    };
+    system.process_imu(imu);
+    system.process_gnss(first_gnss);
+
+    // The first GNSS endpoint after missing IMU data starts a fresh window;
+    // it must not produce a new diagnostic spanning the missing interval.
+    let after_first = system.align_debug().unwrap().window;
+    assert_eq!(after_first.dt, before_gap.dt);
+    assert_eq!(after_first.imu_sample_count, before_gap.imu_sample_count);
+    assert_eq!(after_first.gnss_vel_curr_n, before_gap.gnss_vel_curr_n);
+
+    // Coarse means still accept 100 ms sampling, independently of the EKF's
+    // 50 ms maximum propagation step.
+    for sample in 1..=7 {
+        system.process_imu(ImuSample {
+            t_s: first_gnss.t_s + sample as f32 * 0.1,
+            ..imu
+        });
+    }
+    let second_gnss = GnssSample {
+        t_s: first_gnss.t_s + 0.7,
+        vel_ned_mps: [7.0, 1.7, 0.0],
+        ..first_gnss
+    };
+    system.process_gnss(second_gnss);
+
+    let after_second = system.align_debug().unwrap().window;
+    assert_eq!(after_second.dt, second_gnss.t_s - first_gnss.t_s);
+    assert_eq!(after_second.imu_sample_count, 7);
+    assert_eq!(after_second.gnss_vel_prev_n, first_gnss.vel_ned_mps);
+    assert_eq!(after_second.gnss_vel_curr_n, second_gnss.vel_ned_mps);
+}
+
 #[test]
 fn manual_mount_initializes_ekf_from_gnss_with_live_mount_prior() {
     let mut system = SensorFusion::with_mount([1.0, 0.0, 0.0, 0.0]);

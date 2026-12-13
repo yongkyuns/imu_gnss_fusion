@@ -24,7 +24,7 @@ Nominal state order generated here:
 
 Error state order generated here:
 
-    dtheta_nv[3], dv_n[3], dp_n[3], dbg_b[3], dba_b[3], dpsi_bv[3]
+    dtheta_v[3], dv_n[3], dp_n[3], dbg_b[3], dba_b[3], dpsi_bv[3]
 
 Noise input order generated here:
 
@@ -209,7 +209,8 @@ def propagate_nominal(q, v, p, bg, ba, q_bv, d_ang, d_vel, dt, g_n):
 def inject_true_state(q, v, p, bg, ba, q_bv, dtheta, dv, dp, dbg, dba, dpsi_bv):
     """Apply EKF error-state perturbations to a nominal state.
 
-    Attitude and mount use left small-angle perturbations:
+    Attitude uses a right vehicle-frame perturbation; mount uses a left
+    body-frame perturbation:
     `q_true = q_nom * dq(dtheta)` for vehicle attitude and
     `q_bv_true = dq(dpsi_bv) * q_bv_nom` for mount. This matches the reset and
     covariance layout used by `sensor_fusion/src/ekf/mod.rs`.

@@ -47,8 +47,9 @@ $$
 \end{aligned}
 $$
 
-Gyro and accelerometer biases are additive corrections in the raw IMU body frame
-$b$. The mount quaternion $q_{bv}$ is the physical vehicle-to-body mount, with
+Gyro and accelerometer biases model additive sensor error in the raw IMU body
+frame $b$ and are subtracted during compensation. The mount quaternion
+$q_{bv}$ is the physical vehicle-to-body mount, with
 $x_b = C_{bv}x_v$.
 
 For why mount is part of the runtime state, how it differs from vehicle
@@ -181,7 +182,10 @@ P^+ = P - K(HP) - (PH^T)K^T + SKK^T .
 $$
 
 After covariance update, the runtime injects the error state once and applies
-the attitude reset described in [](frames.md).
+the attitude and mount covariance reset described in [](frames.md). Attitude
+uses $I-\tfrac12[\delta\theta_v\times]$; the left mount injection uses
+$I+\tfrac12[\delta\psi_{bv}\times]$. Both transformations also apply to
+cross-covariances with the other states.
 
 ## Sequential Batch Updates
 

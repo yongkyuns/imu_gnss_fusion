@@ -87,8 +87,8 @@ $$
 
 This ordering is the contract between `formulation.py`, generated include
 files, `generated.rs`, and `ekf/types.rs`. `state_ops.rs` contains standalone
-state-operation helpers and tests; it is not the authoritative runtime
-mechanization and does not own the generated prediction model.
+error-injection and reset helpers and tests. It has no separate propagation
+implementation; prediction tests exercise the generated production model.
 
 ## What The Generator Emits
 
@@ -100,7 +100,7 @@ It does not encode runtime policy.
 | `emit_nominal_prediction_rust()` | `nominal_prediction_generated.rs` | `predict_nominal_with_gravity()` | `Ekf::predict()` |
 | `derive_error_dynamics()` | `error_transition_generated.rs`, `error_noise_input_generated.rs` | `error_transition_with_gravity()` | covariance prediction |
 | `emit_matrix_supports()` | `error_transition_support_generated.rs` | constants included by `generated.rs` | sparse covariance prediction |
-| `build_symbolic_model()` reset block | `attitude_reset_jacobian_generated.rs` | `attitude_reset_jacobian()` | attitude covariance reset |
+| `build_symbolic_model()` reset block | `attitude_reset_jacobian_generated.rs` | `attitude_reset_jacobian()` | right attitude reset; left mount reset evaluated at the negative mount correction |
 | `derive_measurement_model()` | `gps_*_generated.rs` | `gps_*_observation()` | standalone GNSS scalar rows |
 | `derive_measurement_model()` | `body_vel_*_generated.rs` | `body_vel_*_observation()` | vehicle speed, NHC Y/Z, GNSS/NHC batch |
 | `derive_measurement_model()` | `vehicle_roll_prior_generated.rs` | `vehicle_roll_prior_observation()` | flat-road vehicle-roll prior row |
@@ -161,6 +161,8 @@ from the intended model change. For example:
   caller explicitly uses it.
 - The nominal/error convention must match [](../algorithms/frames.md): EKF
   vehicle attitude uses right injection, residual mount uses left injection.
+- Covariance reset applies to both quaternion blocks and their cross terms.
+  The left reset reuses the generated right-reset block at negative error.
 - `F` and `G` are discrete matrices for one IMU increment; runtime process
   noise scaling must match the powers of `dt` already present in generated `G`.
 - Generated row-support tables must include all nonzero entries used by sparse

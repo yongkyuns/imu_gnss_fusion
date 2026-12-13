@@ -1335,12 +1335,7 @@ fn populate_align_traces(
             let Some(align) = fusion.align() else {
                 return;
             };
-            let (r, p, y) = q_bv_to_reference_mount_rpy([
-                align.q_bv[0] as f64,
-                align.q_bv[1] as f64,
-                align.q_bv[2] as f64,
-                align.q_bv[3] as f64,
-            ]);
+            let (r, p, y) = q_bv_to_reference_mount_rpy(as_q64(align.mount_quaternion()));
             align_roll.push([t, r]);
             align_pitch.push([t, p]);
             align_yaw.push([t, y]);
@@ -1386,9 +1381,10 @@ fn populate_align_traces(
             );
             turn_roll.push([t, turn[0]]);
             turn_pitch.push([t, turn[1]]);
-            cov_roll.push([t, (align.P[0][0].max(0.0).sqrt() as f64).to_degrees()]);
-            cov_pitch.push([t, (align.P[1][1].max(0.0).sqrt() as f64).to_degrees()]);
-            cov_yaw.push([t, (align.P[2][2].max(0.0).sqrt() as f64).to_degrees()]);
+            let sigma_deg = align.sigma_deg();
+            cov_roll.push([t, sigma_deg[0] as f64]);
+            cov_pitch.push([t, sigma_deg[1] as f64]);
+            cov_yaw.push([t, sigma_deg[2] as f64]);
         }
     });
 

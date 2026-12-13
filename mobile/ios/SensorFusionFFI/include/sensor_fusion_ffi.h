@@ -36,6 +36,9 @@ typedef struct SensorFusionFfiUpdate {
     bool navigation_usable;
     bool navigation_started;
     bool mount_q_bv_valid;
+    /* Active vehicle-to-body mount [w, x, y, z]: coarse estimate before navigation,
+       current EKF estimate after handoff, or the supplied manual seed before startup.
+       mount_ready reports readiness separately from quaternion availability. */
     float mount_q_bv[4];
     uint32_t gnss_event_mask;
 } SensorFusionFfiUpdate;
@@ -93,8 +96,11 @@ typedef struct SensorFusionFfiEkfSnapshot {
 } SensorFusionFfiEkfSnapshot;
 
 typedef struct SensorFusionFfiAlignProgress {
+    /* Available coarse alignment statistics, or a completed manual bypass. */
     bool valid;
     bool coarse_ready;
+    /* Vehicle-local coarse rotation sigmas remain available after EKF handoff.
+       They are zero for a manual bypass, which has no coarse covariance estimate. */
     float roll_sigma_deg;
     float pitch_sigma_deg;
     float yaw_sigma_deg;

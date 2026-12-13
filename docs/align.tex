@@ -34,7 +34,7 @@ Role
 \endhead
 \bottomrule\noalign{}
 \endlastfoot
-Initial low-dynamic accelerometer samples & Seed vehicle-down direction
+Initial one-second specific-force mean & Seed a vehicle-down hypothesis
 once. \\
 Mean gyroscope during planar turns & Refine tilt through the turn-gyro
 nonholonomic constraint. \\
@@ -48,9 +48,14 @@ or reduce tilt covariance. The turn-gyro constraint is an angular-rate
 model; the runtime EKF separately applies lateral and vertical
 \textbf{velocity} NHC.
 
-This document describes \path{sensor_fusion/src/align/mod.rs}. Related
-frame and estimator-boundary definitions are maintained in
-\path{docs/algorithms/frames.md} and \path{docs/algorithms/mount-states.md}.
+For frame conventions, see \path{docs/algorithms/frames.md}. For the separation
+between this reduced estimator and the runtime EKF, see
+\path{docs/algorithms/mount-states.md}. The destination-source indices and
+scalar-first Hamilton product follow
+\href{https://github.com/fedorbaklanov/open-aided-navigation/blob/0d33f229a0abbefeee084cc4306bdc3a47d5862f/demo/insGnssLoose/Documentation_InsGnssFilterLoose.pdf}{Open
+Aided Navigation}. Its sensor-to-car quaternion is the inverse of this
+API's vehicle-to-body mount; the error-coordinate correspondence is
+explicit in the frame reference.
 
 \section{State And Error Coordinates}\label{state-and-error-coordinates}
 
@@ -61,25 +66,32 @@ coordinates:
 x_b=C_{bv}x_v,\qquad C_{bv}=R(q_{bv}),\qquad C_{vb}=C_{bv}^{T}.
 \]
 
-Align uses a vehicle-local, right-multiplied error:
+Align uses vehicle-local, right-multiplied tilt and yaw errors:
 
 \[
-q_{bv,\mathrm{true}}=q_{bv}\,\delta q(\delta\rho_v),
+q_{bv,\mathrm{true}}=q_{bv}\otimes
+\delta q([\delta\rho_x,\delta\rho_y,0]^T)\otimes q_z(\delta\rho_z),
 \qquad
 \delta\rho_v=
 \begin{bmatrix}\delta\rho_x&\delta\rho_y&\delta\rho_z\end{bmatrix}^{T}.
 \]
 
-Covariance consists of a two-dimensional tilt block and separate yaw
-variance:
+The split retraction has tangent vector \(\delta\rho_v\) at zero error.
+The three-dimensional covariance retains tilt/yaw cross terms:
 
 \[
-P_v=\begin{bmatrix}P_{\mathrm{tilt}}&0\\0&P_{\psi\psi}\end{bmatrix}.
+P_v=\begin{bmatrix}P_{\mathrm{tilt}}&c\\c^T&P_{\psi\psi}\end{bmatrix}.
 \]
 
 These axes are local vehicle rotation axes, not raw sensor Euler angles.
 Both observations use the same error convention, including for sideways
 or inverted sensor mounts.
+
+Measurement gains restrict which nominal coordinates can change: the
+gyro gain has a zero yaw row, and the acceleration-heading gain has zero
+tilt rows. Retaining \(c\) prevents repeated heading observations from
+treating persistent tilt uncertainty as fresh independent measurement
+noise.
 
 A fresh Align instance has one-sigma uncertainties \([20,20,60]^\circ\).
 Gravity initialization sets them to \([10,10,60]^\circ\). Yaw remains
@@ -87,11 +99,21 @@ broad because gravity does not observe it.
 
 \section{Initialization From Gravity}\label{initialization-from-gravity}
 
-The facade accumulates low-dynamic samples before calling
-\texttt{initialize\_\allowbreak{}from\_\allowbreak{}stationary}. Its detector uses smoothed gyro
-norm and accelerometer norm error, with low-speed or steady-motion GNSS
-hints. By default it requires 100 accepted samples. Failed gates reset
-the accumulated initialization samples.
+The facade calls
+\texttt{initialize\_\allowbreak{}from\_\allowbreak{}gravity(mean\_\allowbreak{}specific\_\allowbreak{}force\_\allowbreak{}b)} after
+integrating raw specific force over one second:
+
+\[
+\bar f_b=\frac{1}{T}\int_{t_0}^{t_0+T}f_b(t)\,dt,\qquad T=1\,\mathrm{s}.
+\]
+
+The time-weighted mean uses trapezoidal integration and clips the final
+interval to the exact window endpoint. It has no sample-count threshold,
+stationarity classification, gyro or GNSS gate, or exponential
+smoothing. Nonfinite samples, non-increasing timestamps, or gaps longer
+than the window restart accumulation; an unnormalizable mean does not
+initialize the mount. Runtime zero-velocity detection is a separate
+policy.
 
 Given mean specific force \(\bar f_b\), vehicle down in body coordinates
 is:
@@ -115,11 +137,12 @@ the projection degenerates. These orthogonal axes define \(C_{bv}\). The
 horizontal reference fixes an arbitrary yaw until motion supplies a yaw
 observation.
 
-This is a one-time gravity seed for each initialization cycle. The
-aligner keeps no low-pass gravity vector and applies no subsequent
-gravity updates. Vehicle grade, road bank, and acceleration during
-initialization can bias the seed, which is assigned a broad tilt
-covariance.
+This is a one-time gravity-dominance hypothesis for each initialization
+cycle. The aligner keeps no low-pass gravity vector and applies no
+subsequent gravity updates. Vehicle grade, road bank, and sustained
+acceleration during the first second can bias the seed. Its \(10^\circ\)
+tilt prior remains broader than the readiness gate, so the seed alone
+cannot complete alignment.
 
 \section{Windows And Prediction}\label{windows-and-prediction}
 
@@ -138,9 +161,20 @@ the covariance diagonal:
 P_{v,ii}^{-}=P_{v,ii}^{+}+q_i^2\Delta t.
 \]
 
+\texttt{q\_\allowbreak{}mount\_\allowbreak{}std\_\allowbreak{}rad{[}i{]}} is the mount random-walk
+standard-deviation density \(q_i\), in
+\(\mathrm{rad}/\sqrt{\mathrm{s}}\); its retained API name does not imply
+a per-sample standard deviation. The defaults are
+\([0.0005,0.0005,0.00005]^\circ/\sqrt{\mathrm{s}}\).
+
 Optional post-coarse refinement settings scale process noise and
 observation model standard deviations after readiness. They do not
 introduce another observation or filter the input vectors.
+
+Each valid window predicts covariance, applies an eligible
+horizontal-angle yaw observation, then applies an eligible turn-gyro
+tilt observation. Both updates retain the existing covariance
+correlations.
 
 \section{Turn-Gyro Tilt Update}\label{turn-gyro-tilt-update}
 
@@ -161,7 +195,7 @@ H_{\mathrm{tilt}}=
 \]
 
 This follows from the right-error linearization
-\(C_{vb}^{+}\bar\omega_b\simeq\omega_v+[\omega_v]_\times\delta\rho_v\),
+\(C_{vb}^{+}\bar\omega_b\simeq\omega_v+[\omega_v\times]\delta\rho_v\),
 restricted to the two tilt coordinates. With
 \(R_\omega=\sigma_\omega^2I_2\):
 
@@ -170,7 +204,7 @@ restricted to the two tilt coordinates. With
 S&=H_{\mathrm{tilt}}P_{\mathrm{tilt}}H_{\mathrm{tilt}}^T+R_\omega,\\
 K&=P_{\mathrm{tilt}}H_{\mathrm{tilt}}^TS^{-1},\\
 \delta\rho_{\mathrm{tilt}}&=Kr_\omega,\\
-q_{bv}^{+}&=q_{bv}\,\delta q
+q_{bv}^{+}&=q_{bv}\otimes\delta q
 \left(\begin{bmatrix}
 \delta\rho_{\mathrm{tilt},x}\\
 \delta\rho_{\mathrm{tilt},y}\\
@@ -179,12 +213,20 @@ q_{bv}^{+}&=q_{bv}\,\delta q
 \end{aligned}
 \]
 
-The dedicated two-row update uses Joseph-form tilt covariance:
+The planar-limit observation matrix is
+\(H_\omega=[H_{\mathrm{tilt}}\;0]\). The dedicated two-row update
+constrains the yaw gain to zero and uses Joseph-form tilt covariance:
 
 \[
 P_{\mathrm{tilt}}^{+}=
 (I-KH_{\mathrm{tilt}})P_{\mathrm{tilt}}(I-KH_{\mathrm{tilt}})^T
 +KR_\omega K^T.
+\]
+
+The cross terms propagate as:
+
+\[
+c^+=(I-KH_{\mathrm{tilt}})c.
 \]
 
 Yaw variance is unchanged. There is no accelerometer measurement row.
@@ -199,10 +241,10 @@ consecutive velocity directions:
 \dot\chi=\frac{\operatorname{wrap}(\chi_k-\chi_{k-1})}{\Delta t}.
 \]
 
-The model standard deviation \texttt{r\_\allowbreak{}turn\_\allowbreak{}gyro\_\allowbreak{}std\_\allowbreak{}radps} defaults
-to \(2^\circ/\mathrm{s}\). The gate establishes turn excitation; it does
-not prove that a particular road or suspension motion satisfies the
-planar model.
+The model standard deviation \texttt{r\_\allowbreak{}turn\_\allowbreak{}gyro\_\allowbreak{}std\_\allowbreak{}radps} applies
+per GNSS window and defaults to \(2^\circ/\mathrm{s}\). The gate
+establishes turn excitation; it does not prove that a particular road or
+suspension motion satisfies the planar model.
 
 \section{Horizontal-Acceleration Yaw
 Update}\label{horizontal-acceleration-yaw-update}
@@ -232,29 +274,52 @@ r_\psi=\operatorname{atan2}
 a_{i,x}a_{g,x}+a_{i,y}a_{g,y}\right).
 \]
 
-The scalar update is:
+For \(f_v=C_{vb}\bar f_b\) and \(s=f_{v,x}^2+f_{v,y}^2\), the predicted
+horizontal-angle Jacobian is:
+
+\[
+H_\psi=\begin{bmatrix}
+f_{v,z}f_{v,x}/s&f_{v,z}f_{v,y}/s&-1
+\end{bmatrix}.
+\]
+
+The residual uses the same measured-minus-predicted sign as the runtime
+EKF. Its unconstrained Kalman gain would update all three coordinates.
+The reduced aligner retains only the yaw component:
 
 \[
 \begin{aligned}
-K_\psi&=\frac{P_{\psi\psi}}{P_{\psi\psi}+R_{\mathrm{eff}}},\\
-q_{bv}^{+}&=q_{bv}\,q_z(-K_\psi r_\psi),\\
-P_{\psi\psi}^{+}&=(1-K_\psi)P_{\psi\psi}.
+S&=H_\psi P_vH_\psi^T+R_\psi,\\
+K_\psi&=\begin{bmatrix}0&0&(P_vH_\psi^T)_z/S\end{bmatrix}^{T},\\
+\delta\psi&=(K_\psi)_z r_\psi,\\
+q_{bv}^{+}&=q_{bv}\otimes q_z(\delta\psi).
 \end{aligned}
 \]
 
-Right multiplication by vehicle yaw preserves \(C_{bv}e_z\), so this
-observation cannot change the estimated vehicle-down direction.
-
-The tilt uncertainty ellipse is re-expressed in the corrected vehicle
-axes. With \(\delta\psi=-K_\psi r_\psi\):
+Before changing the tangent coordinates, covariance uses the same
+constrained gain in Joseph form:
 
 \[
-A=R_2(-\delta\psi),\qquad
-P_{\mathrm{tilt}}^{+}=A P_{\mathrm{tilt}} A^T.
+P_v^{\mathrm{updated}}=(I-K_\psi H_\psi)P_v(I-K_\psi H_\psi)^T
++K_\psi R_\psi K_\psi^T.
 \]
 
-This rotation preserves the tilt covariance eigenvalues; it does not add
-tilt information. An isotropic tilt covariance is unchanged.
+The tilt block is unchanged by this measurement update; its correlations
+with yaw are retained. Right multiplication by vehicle yaw preserves
+\(C_{bv}e_z\), so this observation cannot change the estimated
+vehicle-down direction.
+
+The tilt uncertainty ellipse is re-expressed in the corrected vehicle
+axes. The split tilt/yaw retraction gives:
+
+\[
+A=\operatorname{diag}(R_2(-\delta\psi),1),\qquad
+P_v^+=A P_v^{\mathrm{updated}} A^T.
+\]
+
+This also rotates the tilt/yaw cross vector \(c\). It preserves the tilt
+covariance eigenvalues and adds no tilt information. An isotropic tilt
+block is unchanged.
 
 The observation requires speed above \texttt{min\_\allowbreak{}speed\_\allowbreak{}mps} and both
 horizontal acceleration norms above \texttt{min\_\allowbreak{}horiz\_\allowbreak{}accel\_\allowbreak{}mps2},
@@ -282,8 +347,7 @@ With \(N\) IMU samples and per-sample accelerometer standard deviation
 \(\sigma_f\) from \texttt{r\_\allowbreak{}accel\_\allowbreak{}std\_\allowbreak{}mps2}:
 
 \[
-\Sigma_i=\frac{\sigma_f^2}{N}I_2+
-J_{\mathrm{tilt}}P_{\mathrm{tilt}}J_{\mathrm{tilt}}^T.
+\Sigma_i=\frac{\sigma_f^2}{N}I_2.
 \]
 
 For a horizontal vector \(a\), define its angle gradient:
@@ -292,12 +356,19 @@ For a horizontal vector \(a\), define its angle gradient:
 j(a)=\frac{[-a_y,\;a_x]}{a_x^2+a_y^2}.
 \]
 
-The effective yaw observation variance is:
+The independent yaw observation variance is:
 
 \[
-R_{\mathrm{eff}}=\sigma_{\mathrm{model}}^2+
+R_\psi=\sigma_{\mathrm{model}}^2+
 j(a_i)\Sigma_i j(a_i)^T+j(a_g)\Sigma_g j(a_g)^T.
 \]
+
+The tilt Jacobian enters \(H_\psi\) through \(j(a_i)J_{\mathrm{tilt}}\).
+Tilt uncertainty therefore contributes through \(H_\psi P_v H_\psi^T\),
+including correlations, and is not added again to \(R_\psi\). This is a
+constrained-gain, or consider-state, update: acceleration can inform yaw
+without correcting tilt, while repeated observations retain the same
+uncertain tilt as a shared nuisance state.
 
 \texttt{r\_\allowbreak{}horiz\_\allowbreak{}yaw\_\allowbreak{}std\_\allowbreak{}rad} supplies \(\sigma_{\mathrm{model}}\),
 defaulting to \(1^\circ\). The accelerometer standard deviation defaults
@@ -318,7 +389,9 @@ Readiness requires a yaw observation and one-sigma gates:
 Gravity initialization alone cannot meet these gates. After the seed,
 only turn-gyro observations can shrink the tilt uncertainty ellipse. A
 stationary or straight trajectory can remain unready even when yaw has
-become accurate.
+become accurate. Readiness is computed from the current covariance and
+yaw-observation state; prediction can make a previously ready estimate
+unready.
 
 The facade can require a continuous readiness duration using
 \texttt{align\_\allowbreak{}handoff\_\allowbreak{}delay\_\allowbreak{}s}; its default is zero. EKF
@@ -335,13 +408,30 @@ P_{b,\mathrm{mount}}=C_{bv}P_vC_{bv}^{T}.
 This is the default automatic-mode covariance handoff. When disabled,
 the EKF uses its configured mount initialization sigmas.
 
+\texttt{Align} owns its quaternion, covariance, configuration, and
+observation state. Callers read them through
+\texttt{mount\_\allowbreak{}quaternion()}, \texttt{covariance\_\allowbreak{}vehicle()},
+\texttt{covariance\_\allowbreak{}body()}, and \texttt{config()}. Replacing facade
+alignment configuration starts a new coarse cycle while preserving any
+already initialized EKF mount, covariance, and readiness.
+
+Before EKF initialization, \texttt{SensorFusion::mount\_\allowbreak{}q\_\allowbreak{}bv()} reports
+the available coarse estimate or manual mount. After initialization it
+reports the active EKF mount, including while navigation waits for GNSS
+reseeding. Coarse-stage diagnostics remain separately accessible through
+\texttt{SensorFusion::align()} in automatic mode; they do not describe
+the EKF's later mount corrections. The facade's \texttt{mount\_\allowbreak{}ready()}
+records availability of a manual seed or a completed automatic handoff.
+Later changes to coarse readiness do not revoke an existing handoff.
+GNSS reseeding preserves the EKF mount covariance.
+
 \section{Assumptions And Remaining
 Boundaries}\label{assumptions-and-remaining-boundaries}
 
 \begin{itemize}
 \tightlist
 \item
-  Gravity initialization assumes that accepted mean specific force
+  Gravity initialization assumes that the initial mean specific force
   provides a useful vehicle-down seed. Grade, bank, and sustained
   acceleration can bias it.
 \item
@@ -357,16 +447,22 @@ Boundaries}\label{assumptions-and-remaining-boundaries}
   a separate reference.
 \end{itemize}
 
-Further interface cleanup can separate the coarse seed from the evolving
-EKF mount in facade accessors, and encapsulate alignment state so cached
-readiness cannot become inconsistent with externally modified
-covariance. These changes concern ownership rather than additional
-observation models.
+The gyro-bias limitation is most visible during repeated turns of one
+sign and similar rate. A persistent transverse gyro offset can be
+explained by a mount tilt error. In the small-angle planar model, its
+apparent magnitude is approximately:
 
-The facade's gravity-seed detector is also a separate startup-latency
-opportunity: its sample-count requirement and EMA coefficients depend on
-input rate. Qualification should distinguish time waiting for this seed
-from convergence after the seed, before changing those detection
-criteria.
+\[
+\|\delta\rho_{\mathrm{tilt}}\|\simeq
+\frac{\|b_{g,\perp}\|}{|\omega_{v,z}|}.
+\]
+
+For example, a \(0.5^\circ/\mathrm{s}\) transverse offset during
+\(2.7^\circ/\mathrm{s}\) turns corresponds to about \(0.185\) radians,
+or \(10.6^\circ\), of apparent tilt. Repeating those turns cannot
+distinguish the two effects in this reduced model, even while covariance
+decreases. Mixed turn directions can reduce the aggregate error, but
+coarse align does not estimate gyro bias. The runtime EKF has bias
+states after handoff.
 
 \end{document}
