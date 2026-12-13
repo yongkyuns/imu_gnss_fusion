@@ -43,7 +43,16 @@ fn generic_replay_input_and_csv_replay_jobs_produce_matching_plot_data() -> Resu
     let replay = generated_generic_replay()?;
     let config = replay_config();
 
-    let direct = run_generic_replay_job(&replay, config);
+    let direct = run_generic_replay_job(&replay, config)?;
+    let navigation = direct
+        .trace_by_name("Navigation velN [m/s]")
+        .context("replay must run a navigation filter, not just compare empty traces")?;
+    assert!(navigation.points.len() > 100);
+    assert!(navigation.points.last().unwrap()[0] > 20.0);
+    assert_eq!(
+        navigation.points.last().unwrap()[0],
+        replay.imu.last().unwrap().t_s
+    );
     let csv = run_generic_csv_replay_job(GenericReplayCsvJob {
         imu_csv: &imu_csv(&replay.imu),
         gnss_csv: &gnss_csv(&replay.gnss),
@@ -62,7 +71,16 @@ fn generic_replay_input_and_csv_replay_jobs_produce_matching_plot_data() -> Resu
 fn synthetic_generic_input_and_csv_replay_share_auxiliary_trace_outputs() -> Result<()> {
     let replay = generated_generic_replay()?;
     let config = replay_config();
-    let direct = run_generic_replay_job(&replay, config);
+    let direct = run_generic_replay_job(&replay, config)?;
+    let navigation = direct
+        .trace_by_name("Navigation velN [m/s]")
+        .context("replay must run a navigation filter, not just compare empty traces")?;
+    assert!(navigation.points.len() > 100);
+    assert!(navigation.points.last().unwrap()[0] > 20.0);
+    assert_eq!(
+        navigation.points.last().unwrap()[0],
+        replay.imu.last().unwrap().t_s
+    );
     let csv = run_generic_csv_replay_job(GenericReplayCsvJob {
         imu_csv: &imu_csv(&replay.imu),
         gnss_csv: &gnss_csv(&replay.gnss),
@@ -89,7 +107,7 @@ fn synthetic_generic_input_and_csv_replay_share_auxiliary_trace_outputs() -> Res
             early_fault_window_s: None,
         },
         VisualizerMountMode::Auto,
-        FusionTuningConfig::default(),
+        test_navigation_profile(),
         GnssOutageConfig::default(),
     )?;
 
@@ -129,6 +147,7 @@ fn generated_generic_replay() -> Result<GenericReplayInput> {
         .gnss
         .iter()
         .map(|sample| GenericGnssSample {
+            velocity_covariance_offdiag: [0.0; 3],
             t_s: sample.t_s,
             lat_deg: sample.lat_deg,
             lon_deg: sample.lon_deg,
@@ -190,10 +209,16 @@ fn generated_generic_replay() -> Result<GenericReplayInput> {
     })
 }
 
+fn test_navigation_profile() -> FusionTuningConfig {
+    let mut profile = FusionTuningConfig::default();
+    profile.initialization.heading_prior_rad = Some(0.0);
+    profile
+}
+
 fn replay_config() -> GenericReplayJobConfig {
     GenericReplayJobConfig::complete(
         VisualizerMountMode::Auto,
-        FusionTuningConfig::default(),
+        test_navigation_profile(),
         GnssOutageConfig::default(),
     )
 }
@@ -274,69 +299,101 @@ fn assert_plot_data_close(
         ("imu_cal_accel", &left.imu_cal_accel, &right.imu_cal_accel),
         ("orientation", &left.orientation, &right.orientation),
         ("other", &left.other, &right.other),
-        ("ekf_cmp_pos", &left.ekf_cmp_pos, &right.ekf_cmp_pos),
-        ("ekf_cmp_vel", &left.ekf_cmp_vel, &right.ekf_cmp_vel),
-        ("ekf_cmp_att", &left.ekf_cmp_att, &right.ekf_cmp_att),
-        ("ekf_meas_gyro", &left.ekf_meas_gyro, &right.ekf_meas_gyro),
         (
-            "ekf_meas_accel",
-            &left.ekf_meas_accel,
-            &right.ekf_meas_accel,
+            "navigation_cmp_pos",
+            &left.navigation_cmp_pos,
+            &right.navigation_cmp_pos,
         ),
         (
-            "ekf_correction_gyro",
-            &left.ekf_correction_gyro,
-            &right.ekf_correction_gyro,
+            "navigation_cmp_vel",
+            &left.navigation_cmp_vel,
+            &right.navigation_cmp_vel,
         ),
         (
-            "ekf_correction_accel",
-            &left.ekf_correction_accel,
-            &right.ekf_correction_accel,
+            "navigation_cmp_att",
+            &left.navigation_cmp_att,
+            &right.navigation_cmp_att,
         ),
         (
-            "ekf_cov_correction",
-            &left.ekf_cov_correction,
-            &right.ekf_cov_correction,
+            "navigation_meas_gyro",
+            &left.navigation_meas_gyro,
+            &right.navigation_meas_gyro,
         ),
         (
-            "ekf_cov_navigation",
-            &left.ekf_cov_navigation,
-            &right.ekf_cov_navigation,
+            "navigation_meas_accel",
+            &left.navigation_meas_accel,
+            &right.navigation_meas_accel,
         ),
         (
-            "ekf_mount_sigma",
-            &left.ekf_mount_sigma,
-            &right.ekf_mount_sigma,
-        ),
-        ("ekf_mount_dx", &left.ekf_mount_dx, &right.ekf_mount_dx),
-        (
-            "ekf_nhc_mount_dx",
-            &left.ekf_nhc_mount_dx,
-            &right.ekf_nhc_mount_dx,
+            "navigation_bias_gyro",
+            &left.navigation_bias_gyro,
+            &right.navigation_bias_gyro,
         ),
         (
-            "ekf_nhc_innovation",
-            &left.ekf_nhc_innovation,
-            &right.ekf_nhc_innovation,
-        ),
-        ("ekf_nhc_nis", &left.ekf_nhc_nis, &right.ekf_nhc_nis),
-        (
-            "ekf_nhc_h_mount_norm",
-            &left.ekf_nhc_h_mount_norm,
-            &right.ekf_nhc_h_mount_norm,
+            "navigation_bias_accel",
+            &left.navigation_bias_accel,
+            &right.navigation_bias_accel,
         ),
         (
-            "ekf_misalignment",
-            &left.ekf_misalignment,
-            &right.ekf_misalignment,
+            "navigation_cov_bias",
+            &left.navigation_cov_bias,
+            &right.navigation_cov_bias,
         ),
         (
-            "ekf_bump_pitch_speed",
-            &left.ekf_bump_pitch_speed,
-            &right.ekf_bump_pitch_speed,
+            "navigation_cov_nonbias",
+            &left.navigation_cov_nonbias,
+            &right.navigation_cov_nonbias,
         ),
-        ("ekf_bump_diag", &left.ekf_bump_diag, &right.ekf_bump_diag),
-        ("ekf_map", &left.ekf_map, &right.ekf_map),
+        (
+            "navigation_mount_sigma",
+            &left.navigation_mount_sigma,
+            &right.navigation_mount_sigma,
+        ),
+        (
+            "navigation_mount_dx",
+            &left.navigation_mount_dx,
+            &right.navigation_mount_dx,
+        ),
+        (
+            "navigation_nhc_mount_dx",
+            &left.navigation_nhc_mount_dx,
+            &right.navigation_nhc_mount_dx,
+        ),
+        (
+            "navigation_nhc_innovation",
+            &left.navigation_nhc_innovation,
+            &right.navigation_nhc_innovation,
+        ),
+        (
+            "navigation_nhc_nis",
+            &left.navigation_nhc_nis,
+            &right.navigation_nhc_nis,
+        ),
+        (
+            "navigation_nhc_h_mount_norm",
+            &left.navigation_nhc_h_mount_norm,
+            &right.navigation_nhc_h_mount_norm,
+        ),
+        (
+            "navigation_misalignment",
+            &left.navigation_misalignment,
+            &right.navigation_misalignment,
+        ),
+        (
+            "navigation_bump_pitch_speed",
+            &left.navigation_bump_pitch_speed,
+            &right.navigation_bump_pitch_speed,
+        ),
+        (
+            "navigation_bump_diag",
+            &left.navigation_bump_diag,
+            &right.navigation_bump_diag,
+        ),
+        (
+            "navigation_map",
+            &left.navigation_map,
+            &right.navigation_map,
+        ),
         ("align_cmp_att", &left.align_cmp_att, &right.align_cmp_att),
         ("align_res_vel", &left.align_res_vel, &right.align_res_vel),
         (
@@ -369,9 +426,9 @@ fn assert_plot_data_close(
     assert_heading_samples_close(
         left_label,
         right_label,
-        "ekf_map_heading",
-        &left.ekf_map_heading,
-        &right.ekf_map_heading,
+        "navigation_map_heading",
+        &left.navigation_map_heading,
+        &right.navigation_map_heading,
     )?;
     Ok(())
 }
@@ -382,90 +439,37 @@ fn assert_shared_auxiliary_groups_close(
     right_label: &str,
     right: &PlotData,
 ) -> Result<()> {
-    let groups = [
+    for (group, left_traces, right_traces, names) in [
         (
-            "align_cmp_att",
-            &left.align_cmp_att,
-            &right.align_cmp_att,
+            "navigation_mount_dx",
+            &left.navigation_mount_dx,
+            &right.navigation_mount_dx,
             &[
-                "Align roll [deg]",
-                "Align pitch [deg]",
-                "Align yaw [deg]",
-                "Reference mount roll [deg]",
-                "Reference mount pitch [deg]",
-                "Reference mount yaw [deg]",
+                "Navigation mount psi_c X correction [deg/update]",
+                "Navigation mount psi_c Y correction [deg/update]",
+                "Navigation mount psi_c Z correction [deg/update]",
             ][..],
         ),
         (
-            "align_axis_err",
-            &left.align_axis_err,
-            &right.align_axis_err,
+            "navigation_nhc_nis",
+            &left.navigation_nhc_nis,
+            &right.navigation_nhc_nis,
             &[
-                "Align roll error [deg]",
-                "Align pitch error [deg]",
-                "Align yaw error [deg]",
-            ],
+                "Navigation Rear-axle velocity NIS",
+                "Navigation Gyro turn NIS",
+            ][..],
         ),
         (
-            "align_res_vel",
-            &left.align_res_vel,
-            &right.align_res_vel,
+            "navigation_mount_sigma",
+            &left.navigation_mount_sigma,
+            &right.navigation_mount_sigma,
             &[
-                "Window mean speed [m/s]",
-                "Mean gyro norm [rad/s]",
-                "Mean accel norm [m/s^2]",
-                "Horizontal yaw innovation [deg]",
-                "GNSS horizontal accel norm [m/s^2]",
-                "IMU horizontal accel norm [m/s^2]",
-            ],
+                "Navigation mount psi_c X sigma [deg]",
+                "Navigation mount psi_c Y sigma [deg]",
+                "Navigation mount psi_c Z sigma [deg]",
+            ][..],
         ),
-        (
-            "align_flags",
-            &left.align_flags,
-            &right.align_flags,
-            &[
-                "horizontal yaw observation accepted",
-                "turn gyro NHC observation accepted",
-                "coarse alignment ready",
-            ],
-        ),
-        (
-            "align_roll_contrib",
-            &left.align_roll_contrib,
-            &right.align_roll_contrib,
-            &[
-                "horizontal accel car psi_c X correction [deg]",
-                "turn gyro NHC car psi_c X correction [deg]",
-            ],
-        ),
-        (
-            "align_pitch_contrib",
-            &left.align_pitch_contrib,
-            &right.align_pitch_contrib,
-            &[
-                "horizontal accel car psi_c Y correction [deg]",
-                "turn gyro NHC car psi_c Y correction [deg]",
-            ],
-        ),
-        (
-            "align_yaw_contrib",
-            &left.align_yaw_contrib,
-            &right.align_yaw_contrib,
-            &["horizontal accel car psi_c Z correction [deg]"],
-        ),
-        (
-            "align_cov",
-            &left.align_cov,
-            &right.align_cov,
-            &[
-                "Align psi_c X sigma [deg]",
-                "Align psi_c Y sigma [deg]",
-                "Align psi_c Z sigma [deg]",
-            ],
-        ),
-    ];
-
-    for (group, left_traces, right_traces, names) in groups {
+    ] {
         assert_named_traces_close(
             left_label,
             right_label,
@@ -475,57 +479,6 @@ fn assert_shared_auxiliary_groups_close(
             names,
         )?;
     }
-    assert_named_traces_close(
-        left_label,
-        right_label,
-        "ekf_mount_dx",
-        &left.ekf_mount_dx,
-        &right.ekf_mount_dx,
-        &[
-            "EKF mount psi_c X correction [deg/update]",
-            "EKF mount psi_c Y correction [deg/update]",
-            "EKF mount psi_c Z correction [deg/update]",
-        ],
-    )?;
-    assert_named_traces_close(
-        left_label,
-        right_label,
-        "ekf_nhc_mount_dx",
-        &left.ekf_nhc_mount_dx,
-        &right.ekf_nhc_mount_dx,
-        &[
-            "EKF NHC Y mount psi_c X correction [deg/update]",
-            "EKF NHC Y mount psi_c Y correction [deg/update]",
-            "EKF NHC Y mount psi_c Z correction [deg/update]",
-            "EKF NHC Z mount psi_c X correction [deg/update]",
-            "EKF NHC Z mount psi_c Y correction [deg/update]",
-            "EKF NHC Z mount psi_c Z correction [deg/update]",
-        ],
-    )?;
-    assert_named_traces_close(
-        left_label,
-        right_label,
-        "ekf_nhc_innovation",
-        &left.ekf_nhc_innovation,
-        &right.ekf_nhc_innovation,
-        &["EKF NHC Y innovation [m/s]", "EKF NHC Z innovation [m/s]"],
-    )?;
-    assert_named_traces_close(
-        left_label,
-        right_label,
-        "ekf_nhc_nis",
-        &left.ekf_nhc_nis,
-        &right.ekf_nhc_nis,
-        &["EKF NHC Y NIS", "EKF NHC Z NIS"],
-    )?;
-    assert_named_traces_close(
-        left_label,
-        right_label,
-        "ekf_nhc_h_mount_norm",
-        &left.ekf_nhc_h_mount_norm,
-        &right.ekf_nhc_h_mount_norm,
-        &["EKF NHC Y mount H norm", "EKF NHC Z mount H norm"],
-    )?;
     Ok(())
 }
 

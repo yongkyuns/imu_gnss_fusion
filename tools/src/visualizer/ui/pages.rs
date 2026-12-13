@@ -18,7 +18,7 @@ use super::plots::{
 use super::state::{DataOrigin, display_filter_trace_name, is_reference_trace_name};
 use super::trace_query::{
     attitude_error_traces, concat_trace_refs, concat_trace_refs_matching, trace_refs,
-    vehicle_car_velocity_traces,
+    vehicle_body_velocity_traces,
 };
 use super::{App, LOG_Y_FLOOR, SYNTHETIC_TRAJECTORY_MAX_POINTS};
 
@@ -48,9 +48,9 @@ impl App {
                     .ghost_data
                     .as_ref()
                     .filter(|_| self.workspace.show_baseline);
-                let car_velocity = vehicle_car_velocity_traces(&self.data);
+                let car_velocity = vehicle_body_velocity_traces(&self.data);
                 let baseline_car_velocity = baseline
-                    .map(vehicle_car_velocity_traces)
+                    .map(vehicle_body_velocity_traces)
                     .unwrap_or_default();
                 let roll_attitude_error = attitude_error_traces(&self.data, "roll");
                 let pitch_attitude_error = attitude_error_traces(&self.data, "pitch");
@@ -143,7 +143,7 @@ impl App {
                                     plot_spec(
                                         "North Velocity",
                                         concat_trace_refs_matching(
-                                            [self.data.ekf_cmp_vel.as_slice()],
+                                            [self.data.navigation_cmp_vel.as_slice()],
                                             &["velN", "vN "],
                                         ),
                                         true,
@@ -151,7 +151,7 @@ impl App {
                                     plot_spec(
                                         "East Velocity",
                                         concat_trace_refs_matching(
-                                            [self.data.ekf_cmp_vel.as_slice()],
+                                            [self.data.navigation_cmp_vel.as_slice()],
                                             &["velE", "vE "],
                                         ),
                                         true,
@@ -159,7 +159,7 @@ impl App {
                                     plot_spec(
                                         "Down Velocity",
                                         concat_trace_refs_matching(
-                                            [self.data.ekf_cmp_vel.as_slice()],
+                                            [self.data.navigation_cmp_vel.as_slice()],
                                             &["velD", "vD "],
                                         ),
                                         true,
@@ -190,7 +190,7 @@ impl App {
                                         "Car Attitude · Roll, Pitch, Yaw",
                                         concat_trace_refs_matching(
                                             [
-                                                self.data.ekf_cmp_att.as_slice(),
+                                                self.data.navigation_cmp_att.as_slice(),
                                                 self.data.orientation.as_slice(),
                                             ],
                                             &["roll [deg]", "pitch [deg]", "yaw [deg]"],
@@ -207,7 +207,7 @@ impl App {
                                         "Roll",
                                         concat_trace_refs_matching(
                                             [
-                                                self.data.ekf_cmp_att.as_slice(),
+                                                self.data.navigation_cmp_att.as_slice(),
                                                 self.data.orientation.as_slice(),
                                             ],
                                             &["roll"],
@@ -218,7 +218,7 @@ impl App {
                                         "Pitch",
                                         concat_trace_refs_matching(
                                             [
-                                                self.data.ekf_cmp_att.as_slice(),
+                                                self.data.navigation_cmp_att.as_slice(),
                                                 self.data.orientation.as_slice(),
                                             ],
                                             &["pitch"],
@@ -229,7 +229,7 @@ impl App {
                                         "Yaw",
                                         concat_trace_refs_matching(
                                             [
-                                                self.data.ekf_cmp_att.as_slice(),
+                                                self.data.navigation_cmp_att.as_slice(),
                                                 self.data.orientation.as_slice(),
                                             ],
                                             &["yaw"],
@@ -245,7 +245,7 @@ impl App {
                                     plot_spec(
                                         "North Position",
                                         concat_trace_refs_matching(
-                                            [self.data.ekf_cmp_pos.as_slice()],
+                                            [self.data.navigation_cmp_pos.as_slice()],
                                             &["posN"],
                                         ),
                                         true,
@@ -253,7 +253,7 @@ impl App {
                                     plot_spec(
                                         "East Position",
                                         concat_trace_refs_matching(
-                                            [self.data.ekf_cmp_pos.as_slice()],
+                                            [self.data.navigation_cmp_pos.as_slice()],
                                             &["posE"],
                                         ),
                                         true,
@@ -261,7 +261,7 @@ impl App {
                                     plot_spec(
                                         "Down Position",
                                         concat_trace_refs_matching(
-                                            [self.data.ekf_cmp_pos.as_slice()],
+                                            [self.data.navigation_cmp_pos.as_slice()],
                                             &["posD"],
                                         ),
                                         true,
@@ -285,7 +285,7 @@ impl App {
                     hovered_t_s = draw_analysis_sections_page(
                         ui,
                         "Mount",
-                        "Mount angle estimates and alignment diagnostics.",
+                        "Mounting rotation and its marginal uncertainty in the navigation filter.",
                         vec![
                             plot_section(
                                 "Sensor-to-car Orientation",
@@ -295,7 +295,7 @@ impl App {
                                         "Mount Orientation · Roll, Pitch, Yaw",
                                         concat_trace_refs_matching(
                                             [
-                                                self.data.ekf_misalignment.as_slice(),
+                                                self.data.navigation_misalignment.as_slice(),
                                                 self.data.align_cmp_att.as_slice(),
                                             ],
                                             &["roll [deg]", "pitch [deg]", "yaw [deg]"],
@@ -317,47 +317,31 @@ impl App {
                                     plot_spec(
                                         "Mount Roll",
                                         concat_trace_refs_matching(
-                                            [
-                                                self.data.ekf_misalignment.as_slice(),
-                                                self.data.align_cmp_att.as_slice(),
-                                            ],
-                                            &["mount roll", "Align roll", "Reference mount roll"],
+                                            [self.data.navigation_misalignment.as_slice()],
+                                            &["mount roll", "Reference mount roll"],
                                         ),
                                         true,
                                     ),
                                     plot_spec(
                                         "Mount Pitch",
                                         concat_trace_refs_matching(
-                                            [
-                                                self.data.ekf_misalignment.as_slice(),
-                                                self.data.align_cmp_att.as_slice(),
-                                            ],
-                                            &[
-                                                "mount pitch",
-                                                "Align pitch",
-                                                "Reference mount pitch",
-                                            ],
+                                            [self.data.navigation_misalignment.as_slice()],
+                                            &["mount pitch", "Reference mount pitch"],
                                         ),
                                         true,
                                     ),
                                     plot_spec(
                                         "Mount Yaw",
                                         concat_trace_refs_matching(
-                                            [
-                                                self.data.ekf_misalignment.as_slice(),
-                                                self.data.align_cmp_att.as_slice(),
-                                            ],
-                                            &["mount yaw", "Align yaw", "Reference mount yaw"],
+                                            [self.data.navigation_misalignment.as_slice()],
+                                            &["mount yaw", "Reference mount yaw"],
                                         ),
                                         true,
                                     ),
                                     plot_spec(
                                         "Mount Quaternion Error [deg]",
                                         concat_trace_refs_matching(
-                                            [
-                                                self.data.ekf_misalignment.as_slice(),
-                                                self.data.align_cmp_att.as_slice(),
-                                            ],
+                                            [self.data.navigation_misalignment.as_slice()],
                                             &["quaternion error"],
                                         ),
                                         true,
@@ -366,25 +350,12 @@ impl App {
                                 ],
                             ),
                             plot_section(
-                                "Align Diagnostics",
+                                "Mounting Uncertainty",
                                 true,
                                 vec![
                                     plot_spec(
-                                        "Align Axis Error vs Reference Mount",
-                                        trace_refs(&self.data.align_axis_err),
-                                        true,
-                                    ),
-                                    plot_spec(
-                                        "Mount Reference vs Motion Heading",
-                                        trace_refs(&self.data.align_motion),
-                                        true,
-                                    ),
-                                    plot_spec(
-                                        "Mount Uncertainty [deg]",
-                                        concat_trace_refs([
-                                            self.data.ekf_mount_sigma.as_slice(),
-                                            self.data.align_cov.as_slice(),
-                                        ]),
+                                        "Mounting Standard Deviation [deg]",
+                                        trace_refs(&self.data.navigation_mount_sigma),
                                         true,
                                     )
                                     .with_log_y(LOG_Y_FLOOR, Some("deg")),
@@ -410,7 +381,7 @@ impl App {
                     hovered_t_s = draw_analysis_sections_page(
                         ui,
                         "Calibration",
-                        "Added sensor corrections and covariance diagonals.",
+                        "Additive IMU corrections and navigation uncertainty.",
                         vec![
                             plot_section(
                                 "Calibration States",
@@ -420,15 +391,15 @@ impl App {
                                         "Gyro Correction",
                                         concat_trace_refs([self
                                             .data
-                                            .ekf_correction_gyro
+                                            .navigation_bias_gyro
                                             .as_slice()]),
                                         true,
                                     ),
                                     plot_spec(
-                                        "Accel Correction",
+                                        "Accelerometer Correction",
                                         concat_trace_refs([self
                                             .data
-                                            .ekf_correction_accel
+                                            .navigation_bias_accel
                                             .as_slice()]),
                                         true,
                                     ),
@@ -439,19 +410,19 @@ impl App {
                                 false,
                                 vec![
                                     plot_spec(
-                                        "Correction Sigma",
+                                        "Bias Sigma",
                                         concat_trace_refs([self
                                             .data
-                                            .ekf_cov_correction
+                                            .navigation_cov_bias
                                             .as_slice()]),
                                         true,
                                     )
                                     .with_log_y(LOG_Y_FLOOR, None),
                                     plot_spec(
-                                        "Navigation Sigma",
+                                        "Non-bias Sigma",
                                         concat_trace_refs([self
                                             .data
-                                            .ekf_cov_navigation
+                                            .navigation_cov_nonbias
                                             .as_slice()]),
                                         true,
                                     )
@@ -521,45 +492,23 @@ impl App {
                     hovered_t_s = draw_analysis_sections_page(
                         ui,
                         "Diagnostics",
-                        "Alignment windows and corrections in car-local axes.",
+                        "Physical-block innovation tests and the joint navigation correction.",
                         vec![
                             plot_section(
-                                "Align Internals",
+                                "Physical Observation Blocks",
                                 true,
-                                vec![
-                                    plot_spec(
-                                        "Align Window Diagnostics",
-                                        trace_refs(&self.data.align_res_vel),
-                                        true,
-                                    ),
-                                    plot_spec(
-                                        "Align Window Flags",
-                                        trace_refs(&self.data.align_flags),
-                                        true,
-                                    ),
-                                    plot_spec(
-                                        "Align Car psi_c X Corrections",
-                                        trace_refs(&self.data.align_roll_contrib),
-                                        true,
-                                    ),
-                                    plot_spec(
-                                        "Align Car psi_c Y Corrections",
-                                        trace_refs(&self.data.align_pitch_contrib),
-                                        true,
-                                    ),
-                                    plot_spec(
-                                        "Align Car psi_c Z Corrections",
-                                        trace_refs(&self.data.align_yaw_contrib),
-                                        true,
-                                    ),
-                                ],
+                                vec![plot_spec(
+                                    "Constraint Normalized Innovation Squared",
+                                    trace_refs(&self.data.navigation_nhc_nis),
+                                    true,
+                                )],
                             ),
                             plot_section(
                                 "Filter Update Diagnostics",
                                 true,
                                 vec![plot_spec(
-                                    "Navigation Filter Mount Correction",
-                                    trace_refs(&self.data.ekf_mount_dx),
+                                    "Navigation Mount Correction",
+                                    trace_refs(&self.data.navigation_mount_dx),
                                     true,
                                 )],
                             ),
@@ -580,20 +529,20 @@ impl App {
                 self.draw_trip_summary_panel(ctx);
                 let bump_pitch: Vec<&Trace> = self
                     .data
-                    .ekf_bump_pitch_speed
+                    .navigation_bump_pitch_speed
                     .iter()
                     .filter(|t| t.name.contains("pitch"))
                     .collect();
                 let bump_speed: Vec<&Trace> = self
                     .data
-                    .ekf_bump_pitch_speed
+                    .navigation_bump_pitch_speed
                     .iter()
                     .filter(|t| t.name.contains("speed"))
                     .collect();
-                let bump_time: Vec<&Trace> = self.data.ekf_bump_diag.iter().collect();
-                let roughness: Vec<&Trace> = self.data.ekf_road_roughness.iter().collect();
+                let bump_time: Vec<&Trace> = self.data.navigation_bump_diag.iter().collect();
+                let roughness: Vec<&Trace> = self.data.navigation_road_roughness.iter().collect();
                 let hill_reverse: Vec<&Trace> = concat_trace_refs_matching(
-                    [self.data.ekf_road_event_motion.as_slice()],
+                    [self.data.navigation_road_event_motion.as_slice()],
                     &[
                         "Event vehicle pitch",
                         "Event forward velocity",
@@ -601,7 +550,7 @@ impl App {
                     ],
                 );
                 let harsh_longitudinal: Vec<&Trace> = concat_trace_refs_matching(
-                    [self.data.ekf_road_event_motion.as_slice()],
+                    [self.data.navigation_road_event_motion.as_slice()],
                     &[
                         "Event forward velocity",
                         "Event longitudinal accel raw",
@@ -609,7 +558,7 @@ impl App {
                     ],
                 );
                 let harsh_cornering: Vec<&Trace> = concat_trace_refs_matching(
-                    [self.data.ekf_road_event_motion.as_slice()],
+                    [self.data.navigation_road_event_motion.as_slice()],
                     &["Event lateral accel", "Event yaw rate", "Event speed"],
                 );
                 let mut hovered_t_s = None;
@@ -624,8 +573,8 @@ impl App {
                                 "Speed Bumps",
                                 true,
                                 vec![
-                                    plot_spec("Navigation Filter Bump Pitch", bump_pitch, true),
-                                    plot_spec("Navigation Filter Bump Speed", bump_speed, true),
+                                    plot_spec("Navigation Bump Pitch", bump_pitch, true),
+                                    plot_spec("Navigation Bump Speed", bump_speed, true),
                                     plot_spec("Speed Bump Detector", bump_time, true),
                                 ],
                             ),
@@ -806,15 +755,15 @@ impl App {
             return;
         }
 
-        let mut map_traces: Vec<&Trace> = self.data.ekf_map.iter().collect();
+        let mut map_traces: Vec<&Trace> = self.data.navigation_map.iter().collect();
         if !self.show_gnss_map {
             map_traces.retain(|t| !super::state::is_input_gnss_trace_name(&t.name));
         }
         if !self.show_reference {
             map_traces.retain(|t| !is_reference_trace_name(t.name.as_str()));
         }
-        if !self.show_ekf {
-            map_traces.retain(|t| !t.name.contains("EKF"));
+        if !self.show_navigation {
+            map_traces.retain(|t| !t.name.contains("Navigation"));
         }
         if std::mem::take(&mut self.workspace.recenter_requested)
             && let Some((center, zoom)) = super::maps::fitted_route_view(&map_traces, size)
@@ -823,8 +772,8 @@ impl App {
             let _ = self.map_memory.set_zoom(zoom);
             self.map_memory.follow_my_position();
         }
-        let headings: Vec<&HeadingSample> = if self.show_ekf {
-            self.data.ekf_map_heading.iter().collect()
+        let headings: Vec<&HeadingSample> = if self.show_navigation {
+            self.data.navigation_map_heading.iter().collect()
         } else {
             Vec::new()
         };
@@ -857,7 +806,7 @@ impl App {
             Vec::new()
         };
         let map_color = self
-            .show_ekf
+            .show_navigation
             .then(|| map_color_series(&self.data, self.map_color_source))
             .flatten();
         let track = TrackOverlay {
@@ -899,10 +848,10 @@ impl App {
         );
         ui.scope_builder(egui::UiBuilder::new().max_rect(control_rect), |ui| {
             ui.set_min_width(control_size.x);
-            ui.add_enabled_ui(self.show_ekf, |ui| {
+            ui.add_enabled_ui(self.show_navigation, |ui| {
                 egui::ComboBox::from_id_salt("map_color_source_overlay")
                     .width(control_size.x)
-                    .selected_text(if self.show_ekf {
+                    .selected_text(if self.show_navigation {
                         self.map_color_source.label()
                     } else {
                         "Navigation hidden"
@@ -927,7 +876,7 @@ impl App {
             ui.visuals(),
             self.show_reference,
             self.show_gnss_map,
-            self.show_ekf,
+            self.show_navigation,
         );
         if traces.is_empty() {
             ui.allocate_ui(size, |ui| {
@@ -943,7 +892,7 @@ impl App {
                 &self.data,
                 ui.visuals(),
                 self.show_reference,
-                self.show_ekf,
+                self.show_navigation,
                 t_s,
             )
         });

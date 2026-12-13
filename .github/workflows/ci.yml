@@ -61,10 +61,10 @@ jobs:
       - name: Check key tool binaries
         run: cargo check -p fusion_tools --bins --locked
 
-      - name: Coarse alignment convergence regression
+      - name: Navigation local convergence on committed recordings
         run: |
-          cargo test -p sensor_fusion --test align_api --locked
-          cargo test -p fusion_tools --test align_robustness --locked -- --nocapture
+          cargo test -p sensor_fusion --test navigation_theory --locked
+          cargo test -p fusion_tools --release --test navigation_recorded --locked -- --ignored --nocapture
 
       - name: Test workspace
         run: cargo test --workspace --locked
@@ -202,6 +202,7 @@ jobs:
       - name: Test scripts and docs config
         run: |
           python -m unittest discover -s scripts/tests -p 'test_*.py'
+          python -m unittest discover -s mobile/ios/scripts -p 'test_*.py'
           npm test
 
       - name: Render ELK diagrams

@@ -1,0 +1,41 @@
+name: Navigation validation
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  mathematical-model:
+    name: Navigation mathematics and synthetic scenarios
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: tools/navigation_validation/requirements.txt
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: thumbv7em-none-eabihf
+      - uses: Swatinem/rust-cache@v2
+      - name: Install independent mathematical reference
+        run: python -m pip install -r tools/navigation_validation/requirements.txt
+      - name: Reproduce symbolic derivatives and theoretical comparisons
+        run: python tools/navigation_validation/verify.py --check --report target/navigation-validation.json
+      - name: Compare single-precision runtime to the symbolic reference
+        run: cargo test -p sensor_fusion --test navigation_theory --locked
+      - name: Build allocation-free core on a single-precision Cortex-M target
+        run: cargo build -p sensor_fusion --lib --release --no-default-features --target thumbv7em-none-eabihf --locked
+      - name: Exercise numerical and navigation behavior
+        run: cargo test -p sensor_fusion --locked
+      - name: Retain mathematical results
+        uses: actions/upload-artifact@v4
+        with:
+          name: navigation-mathematical-validation
+          path: target/navigation-validation.json

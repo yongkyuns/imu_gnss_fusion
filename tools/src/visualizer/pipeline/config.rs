@@ -1,115 +1,131 @@
+//! Serializable physical profiles for replay; one conversion creates the runtime.
+use anyhow::{Result, anyhow};
 use road_events::HarshBehaviorPreset;
-use sensor_fusion::align::AlignConfig;
-use sensor_fusion::{ProcessNoise, SensorFusion};
+use sensor_fusion::navigation::SpectralDensity;
+use sensor_fusion::{Config, MountMode, SensorFusion};
 
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NoiseProfile {
+    /// Covariance intensities, never per-sample variances.
+    pub imu: [[f32; 6]; 6],
+    pub bias_clock: [[f32; 7]; 7],
+    pub rear_axle: [[f32; 2]; 2],
+    pub gyro_turn: [[f32; 2]; 2],
+}
+
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InitializationProfile {
+    /// OAN local error ordering, SI standard deviations.
+    pub prior_std: [f32; 21],
+    pub gravity_duration_s: f32,
+    /// Local car-yaw prior, radians clockwise from true north.
+    pub heading_prior_rad: Option<f32>,
+    pub gravity_residual_std_mps2: f32,
+    pub minimum_turn_angle_rad: f32,
+    pub delay_s: f32,
+    pub antenna_height_m: f32,
+    pub rear_axle_distance_m: f32,
+    pub coarse_tilt_sigma_rad: f32,
+}
+
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ConstraintProfile {
+    pub rear_axle: bool,
+    pub gyro_turn: bool,
+    pub min_turn_rate_radps: f32,
+}
+
+/// Editable replay profile. Unshown initialization/health checks retain the
+/// common runtime profile; no caller-side IMU filtering or decimation is added.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FusionTuningConfig {
-    pub align: AlignConfig,
-    #[serde(default = "default_r_car_vel_y")]
-    pub r_car_vel: f32,
-    #[serde(default = "default_r_car_vel_z")]
-    pub r_car_vel_z: f32,
-    #[serde(default = "default_r_car_roll_prior")]
-    pub r_car_roll_prior: f32,
-    #[serde(default = "default_nhc_update_period_s")]
-    pub nhc_update_period_s: f32,
-    #[serde(default = "default_attitude_roll_init_sigma_deg")]
-    pub attitude_roll_init_sigma_deg: f32,
-    #[serde(default = "default_attitude_pitch_init_sigma_deg")]
-    pub attitude_pitch_init_sigma_deg: f32,
-    pub yaw_init_sigma_deg: f32,
-    /// Uncertainty of the additive sensor angular-rate correction.
-    pub gyro_correction_init_sigma_dps: f32,
-    /// Uncertainty of the additive sensor specific-force correction.
-    pub accel_correction_init_sigma_mps2: f32,
-    /// Initial mount roll/pitch sigma, in degrees.
-    #[serde(default = "default_mount_roll_pitch_init_sigma_deg")]
-    pub mount_roll_pitch_init_sigma_deg: f32,
-    /// Initial mount roll sigma, in degrees.
-    #[serde(default = "default_mount_roll_init_sigma_deg")]
-    pub mount_roll_init_sigma_deg: f32,
-    /// Initial mount pitch sigma, in degrees.
-    #[serde(default = "default_mount_roll_pitch_init_sigma_deg")]
-    pub mount_pitch_init_sigma_deg: f32,
-    /// Initial mount yaw sigma, in degrees.
-    pub mount_init_sigma_deg: f32,
-    #[serde(default = "default_use_align_mount_covariance_on_seed")]
-    pub use_align_mount_covariance_on_seed: bool,
-    pub r_vehicle_speed: f32,
-    pub mount_align_rw_var: f32,
-    pub align_handoff_delay_s: f32,
-    pub r_zero_vel: f32,
-    pub yaw_init_speed_mps: f64,
-    #[serde(default)]
+    pub noise: NoiseProfile,
+    pub initialization: InitializationProfile,
+    pub constraints: ConstraintProfile,
+    pub buffer_latency_s: f64,
+    pub max_interval_s: f32,
+    pub antenna_fixed_car: [f32; 3],
+    pub rear_fixed_car: [f32; 3],
     pub harsh_behavior_preset: HarshBehaviorPreset,
-    #[serde(default)]
-    pub noise: NoiseConfig,
 }
 
 impl Default for FusionTuningConfig {
     fn default() -> Self {
+        let config = Config::default();
+        let initial = config.initialization;
         Self {
-            align: AlignConfig::default(),
-            r_car_vel: default_r_car_vel_y(),
-            r_car_vel_z: default_r_car_vel_z(),
-            r_car_roll_prior: default_r_car_roll_prior(),
-            nhc_update_period_s: 0.1,
-            attitude_roll_init_sigma_deg: default_attitude_roll_init_sigma_deg(),
-            attitude_pitch_init_sigma_deg: default_attitude_pitch_init_sigma_deg(),
-            yaw_init_sigma_deg: 6.0,
-            gyro_correction_init_sigma_dps: 0.125,
-            accel_correction_init_sigma_mps2: 0.15,
-            mount_roll_pitch_init_sigma_deg: default_mount_roll_pitch_init_sigma_deg(),
-            mount_roll_init_sigma_deg: default_mount_roll_init_sigma_deg(),
-            mount_pitch_init_sigma_deg: default_mount_roll_pitch_init_sigma_deg(),
-            mount_init_sigma_deg: 6.0,
-            use_align_mount_covariance_on_seed: default_use_align_mount_covariance_on_seed(),
-            r_vehicle_speed: 0.04,
-            mount_align_rw_var: 0.0,
-            align_handoff_delay_s: 0.0,
-            r_zero_vel: 0.0,
-            yaw_init_speed_mps: 0.0 / 3.6,
+            noise: NoiseProfile {
+                imu: config.filter.noise.imu.intensity(),
+                bias_clock: config.filter.noise.bias_clock.intensity(),
+                rear_axle: config.filter.noise.rear_axle.intensity(),
+                gyro_turn: config.filter.noise.gyro_turn.intensity(),
+            },
+            initialization: InitializationProfile {
+                prior_std: initial.prior_std,
+                gravity_duration_s: initial.gravity_duration_s,
+                heading_prior_rad: initial.heading_prior_rad,
+                gravity_residual_std_mps2: initial.gravity_residual_std_mps2,
+                minimum_turn_angle_rad: initial.minimum_turn_angle_rad,
+                delay_s: initial.delay_s,
+                antenna_height_m: initial.antenna_height_m,
+                rear_axle_distance_m: initial.rear_axle_distance_m,
+                coarse_tilt_sigma_rad: initial.coarse_tilt_sigma_rad,
+            },
+            constraints: ConstraintProfile {
+                rear_axle: config.constraints.rear_axle,
+                gyro_turn: config.constraints.gyro_turn,
+                min_turn_rate_radps: config.constraints.min_turn_rate_radps,
+            },
+            buffer_latency_s: config.timing.buffer_latency_s,
+            max_interval_s: config.filter.max_interval_s,
+            antenna_fixed_car: config.filter.geometry.antenna_fixed_car,
+            rear_fixed_car: config.filter.geometry.rear_fixed_car,
             harsh_behavior_preset: HarshBehaviorPreset::Balanced,
-            noise: NoiseConfig::default(),
         }
     }
 }
 
-fn default_r_car_vel_y() -> f32 {
-    0.5
-}
+impl FusionTuningConfig {
+    /// Convert physical units exactly once; configuration is then immutable.
+    pub fn runtime_config(self, mount_q_cs: Option<[f32; 4]>) -> Result<Config> {
+        let mut config = Config::default();
+        let failure = |error| anyhow!("invalid navigation noise profile: {error:?}");
+        config.filter.noise.imu = SpectralDensity::correlated(self.noise.imu).map_err(failure)?;
+        config.filter.noise.bias_clock =
+            SpectralDensity::correlated(self.noise.bias_clock).map_err(failure)?;
+        config.filter.noise.rear_axle =
+            SpectralDensity::correlated(self.noise.rear_axle).map_err(failure)?;
+        config.filter.noise.gyro_turn =
+            SpectralDensity::correlated(self.noise.gyro_turn).map_err(failure)?;
+        config.filter.max_interval_s = self.max_interval_s;
+        config.filter.geometry.antenna_fixed_car = self.antenna_fixed_car;
+        config.filter.geometry.rear_fixed_car = self.rear_fixed_car;
+        config.initialization.prior_std = self.initialization.prior_std;
+        config.initialization.gravity_duration_s = self.initialization.gravity_duration_s;
+        config.initialization.heading_prior_rad = self.initialization.heading_prior_rad;
+        config.initialization.gravity_residual_std_mps2 =
+            self.initialization.gravity_residual_std_mps2;
+        config.initialization.minimum_turn_angle_rad = self.initialization.minimum_turn_angle_rad;
+        config.initialization.delay_s = self.initialization.delay_s;
+        config.initialization.antenna_height_m = self.initialization.antenna_height_m;
+        config.initialization.rear_axle_distance_m = self.initialization.rear_axle_distance_m;
+        config.initialization.coarse_tilt_sigma_rad = self.initialization.coarse_tilt_sigma_rad;
+        config.initialization.mount_mode = mount_q_cs.map_or(MountMode::Auto, MountMode::Manual);
+        config.timing.buffer_latency_s = self.buffer_latency_s;
+        config.constraints.rear_axle = self.constraints.rear_axle;
+        config.constraints.gyro_turn = self.constraints.gyro_turn;
+        config.constraints.min_turn_rate_radps = self.constraints.min_turn_rate_radps;
+        Ok(config)
+    }
 
-fn default_r_car_vel_z() -> f32 {
-    0.5
-}
-
-fn default_r_car_roll_prior() -> f32 {
-    0.1
-}
-
-fn default_nhc_update_period_s() -> f32 {
-    0.1
-}
-
-fn default_mount_roll_pitch_init_sigma_deg() -> f32 {
-    1.2
-}
-
-fn default_mount_roll_init_sigma_deg() -> f32 {
-    1.7
-}
-
-fn default_attitude_roll_init_sigma_deg() -> f32 {
-    2.0
-}
-
-fn default_attitude_pitch_init_sigma_deg() -> f32 {
-    2.0
-}
-
-fn default_use_align_mount_covariance_on_seed() -> bool {
-    true
+    pub fn create_filter(self, mount_q_cs: Option<[f32; 4]>) -> Result<SensorFusion> {
+        SensorFusion::with_config(self.runtime_config(mount_q_cs)?)
+            .map_err(|error| anyhow!("invalid navigation configuration: {error:?}"))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -120,180 +136,30 @@ pub struct GnssOutageConfig {
     pub seed: u64,
 }
 
-#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct NoiseConfig {
-    #[serde(default = "default_ekf_noise_option")]
-    pub ekf: Option<ProcessNoise>,
-}
-
-impl Default for NoiseConfig {
-    fn default() -> Self {
-        Self {
-            ekf: Some(default_ekf_noise()),
-        }
-    }
-}
-
-pub const fn default_ekf_noise() -> ProcessNoise {
-    ProcessNoise {
-        gyro_var: 2.287_311_3e-7 * 10.0_f32,
-        accel_var: 2.450_421_4e-5 * 15.0_f32,
-        gyro_correction_rw_var: 0.0002e-9,
-        accel_correction_rw_var: 0.002e-9,
-        mount_align_rw_var: 0.0,
-        mount_align_rw_var_axes: [0.0; 3],
-        mount_align_rw_var_axes_enabled: false,
-    }
-}
-
-pub fn apply_fusion_tuning_config(fusion: &mut SensorFusion, cfg: FusionTuningConfig) {
-    fusion.set_align_config(cfg.align);
-    if let Some(noise) = cfg.noise.ekf {
-        fusion.set_ekf_noise(noise);
-    }
-    fusion.set_r_car_vel_yz(cfg.r_car_vel, cfg.r_car_vel_z);
-    fusion.set_r_car_roll_prior(cfg.r_car_roll_prior);
-    fusion.set_nhc_update_period_s(cfg.nhc_update_period_s);
-    fusion.set_attitude_roll_init_sigma_rad(cfg.attitude_roll_init_sigma_deg.to_radians());
-    fusion.set_attitude_pitch_init_sigma_rad(cfg.attitude_pitch_init_sigma_deg.to_radians());
-    fusion.set_yaw_init_sigma_rad(cfg.yaw_init_sigma_deg.to_radians());
-    fusion.set_gyro_correction_init_sigma_radps(cfg.gyro_correction_init_sigma_dps.to_radians());
-    fusion.set_accel_correction_init_sigma_mps2(cfg.accel_correction_init_sigma_mps2);
-    fusion.set_mount_roll_pitch_init_sigma_rad(cfg.mount_roll_pitch_init_sigma_deg.to_radians());
-    fusion.set_mount_roll_init_sigma_rad(cfg.mount_roll_init_sigma_deg.to_radians());
-    fusion.set_mount_pitch_init_sigma_rad(cfg.mount_pitch_init_sigma_deg.to_radians());
-    fusion.set_mount_init_sigma_rad(cfg.mount_init_sigma_deg.to_radians());
-    fusion.set_use_align_mount_covariance_on_seed(cfg.use_align_mount_covariance_on_seed);
-    fusion.set_r_vehicle_speed(cfg.r_vehicle_speed);
-    fusion.set_r_zero_vel(cfg.r_zero_vel);
-    fusion.set_mount_align_rw_var(cfg.mount_align_rw_var);
-    fusion.set_align_handoff_delay_s(cfg.align_handoff_delay_s);
-}
-
-fn default_ekf_noise_option() -> Option<ProcessNoise> {
-    Some(default_ekf_noise())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn replay_configs_round_trip_through_canonical_json() {
-        let mut cfg = FusionTuningConfig {
-            r_car_vel: 0.42,
-            r_car_vel_z: 0.24,
-            r_car_roll_prior: 0.21,
-            use_align_mount_covariance_on_seed: true,
-            harsh_behavior_preset: HarshBehaviorPreset::Conservative,
-            ..Default::default()
-        };
-        cfg.align.min_speed_mps = 1.5;
-        cfg.align.q_mount_std_rad = [1.0e-5, 2.0e-5, 3.0e-5];
-        cfg.align.refine_after_coarse_ready = true;
-        cfg.align.refine_process_noise_scale = 0.2;
-        cfg.align.refine_observation_std_scale = 3.0;
-        cfg.noise.ekf.as_mut().unwrap().mount_align_rw_var = 2.0e-8;
-
-        let json = serde_json::to_string(&cfg).unwrap();
-        let decoded: FusionTuningConfig = serde_json::from_str(&json).unwrap();
-
-        assert_eq!(decoded.r_car_vel, cfg.r_car_vel);
-        assert_eq!(decoded.r_car_vel_z, cfg.r_car_vel_z);
-        assert_eq!(decoded.r_car_roll_prior, cfg.r_car_roll_prior);
-        assert_eq!(
-            decoded.attitude_roll_init_sigma_deg,
-            cfg.attitude_roll_init_sigma_deg
-        );
-        assert_eq!(
-            decoded.attitude_pitch_init_sigma_deg,
-            cfg.attitude_pitch_init_sigma_deg
-        );
-        assert_eq!(
-            decoded.mount_roll_pitch_init_sigma_deg,
-            cfg.mount_roll_pitch_init_sigma_deg
-        );
-        assert_eq!(
-            decoded.use_align_mount_covariance_on_seed,
-            cfg.use_align_mount_covariance_on_seed
-        );
-        assert_eq!(decoded.harsh_behavior_preset, cfg.harsh_behavior_preset);
-        assert_eq!(decoded.align.min_speed_mps, cfg.align.min_speed_mps);
-        assert_eq!(decoded.align.q_mount_std_rad, cfg.align.q_mount_std_rad);
-        assert_eq!(
-            decoded.align.refine_after_coarse_ready,
-            cfg.align.refine_after_coarse_ready
-        );
-        assert_eq!(
-            decoded.align.refine_process_noise_scale,
-            cfg.align.refine_process_noise_scale
-        );
-        assert_eq!(
-            decoded.align.refine_observation_std_scale,
-            cfg.align.refine_observation_std_scale
-        );
-        assert_eq!(
-            decoded.noise.ekf.unwrap().mount_align_rw_var,
-            cfg.noise.ekf.unwrap().mount_align_rw_var
-        );
-
-        let outages = GnssOutageConfig {
-            count: 2,
-            duration_s: 12.5,
-            seed: 9,
-        };
-        let json = serde_json::to_string(&outages).unwrap();
-        let decoded: GnssOutageConfig = serde_json::from_str(&json).unwrap();
-        assert_eq!(decoded.count, outages.count);
-        assert_eq!(decoded.duration_s, outages.duration_s);
-        assert_eq!(decoded.seed, outages.seed);
+    fn serialized_profile_retains_physical_noise_and_geometry() {
+        let mut profile = FusionTuningConfig::default();
+        profile.initialization.antenna_height_m = 1.2;
+        profile.initialization.delay_s = 0.025;
+        profile.initialization.heading_prior_rad = Some(0.7);
+        profile.noise.imu[0][0] = 4e-5;
+        let serialized = serde_json::to_string(&profile).unwrap();
+        let restored: FusionTuningConfig = serde_json::from_str(&serialized).unwrap();
+        let config = restored.runtime_config(None).unwrap();
+        assert_eq!(config.filter.noise.imu.intensity()[0][0], 4e-5);
+        assert_eq!(config.initialization.antenna_height_m, 1.2);
+        assert_eq!(config.initialization.delay_s, 0.025);
+        assert_eq!(config.initialization.heading_prior_rad, Some(0.7));
     }
 
     #[test]
-    fn replay_config_missing_optional_fields_uses_runtime_defaults() {
-        let json = serde_json::json!({
-            "align": AlignConfig::default(),
-            "rBodyVel": 0.001,
-            "yawInitSigmaDeg": 2.0,
-            "gyroCorrectionInitSigmaDps": 0.125,
-            "accelCorrectionInitSigmaMps2": 0.075,
-            "mountInitSigmaDeg": 6.0,
-            "rVehicleSpeed": 0.04,
-            "mountAlignRwVar": 1.0e-7,
-            "mountUpdateYawRateGateDps": 10.0,
-            "alignHandoffDelayS": 0.0,
-            "rZeroVel": 0.0,
-            "yawInitSpeedMps": 0.0,
-        });
-
-        let decoded: FusionTuningConfig = serde_json::from_value(json).unwrap();
-
-        assert_eq!(decoded.r_car_vel_z, default_r_car_vel_z());
-        assert_eq!(decoded.r_car_roll_prior, default_r_car_roll_prior());
-        assert_eq!(decoded.nhc_update_period_s, default_nhc_update_period_s());
-        assert_eq!(decoded.harsh_behavior_preset, HarshBehaviorPreset::Balanced);
-        assert_eq!(
-            decoded.attitude_roll_init_sigma_deg,
-            default_attitude_roll_init_sigma_deg()
-        );
-        assert_eq!(
-            decoded.attitude_pitch_init_sigma_deg,
-            default_attitude_pitch_init_sigma_deg()
-        );
-        assert_eq!(
-            decoded.mount_roll_pitch_init_sigma_deg,
-            default_mount_roll_pitch_init_sigma_deg()
-        );
-        assert_eq!(
-            decoded.mount_roll_init_sigma_deg,
-            default_mount_roll_init_sigma_deg()
-        );
-        assert_eq!(
-            decoded.mount_pitch_init_sigma_deg,
-            default_mount_roll_pitch_init_sigma_deg()
-        );
-        assert!(decoded.use_align_mount_covariance_on_seed);
-        assert!(decoded.noise.ekf.is_some());
+    fn invalid_noise_is_reported_instead_of_replaced_by_defaults() {
+        let mut profile = FusionTuningConfig::default();
+        profile.noise.gyro_turn[0][0] = -1.0;
+        assert!(profile.create_filter(None).is_err());
     }
 }

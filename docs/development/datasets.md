@@ -14,6 +14,12 @@ directory.
 The script packages one dataset directory. It does not update browser or CI
 manifest lists by itself.
 
+Packaging and hosted validation accept the 14-column GNSS layout and its
+17-column velocity-covariance extension. The package manifest records the actual
+columns. Missing velocity fields may be `NaN`; required position, accuracy and
+time fields remain finite. See [](../data-and-simulation.md) for units and
+availability semantics.
+
 ## Packaging iOS Recordings
 
 First export `.motionfusion` into a generic replay directory:
@@ -27,6 +33,11 @@ Then package the exported generic replay with the repo-level dataset packaging
 tools. iOS recordings usually do not include reference attitude, position,
 mount, or motion streams, so those overlays are absent unless generated
 separately.
+
+The exporter preserves valid position fixes without velocity, reports rejected
+position-accuracy records, and carries horizontal velocity correlations through
+the covariance extension. It does not manufacture down velocity or independent
+heading from course.
 
 ## Hosted Manifests
 

@@ -1,80 +1,52 @@
-# Codebase Guide
+# Codebase guide
 
-This page is the fastest way to find the code that owns a behavior.
+## Navigation runtime
 
-## Main Runtime Path
+| Behavior | Source |
+| --- | --- |
+| Streaming API, startup and buffering | `sensor_fusion/src/fusion.rs`, `fusion_types.rs` |
+| State ordering and correction/reset | `sensor_fusion/src/navigation/state.rs` |
+| Frame-typed geometry and conversions | `sensor_fusion/src/navigation/math.rs` |
+| Heun prediction and analytic derivatives | `sensor_fusion/src/navigation/prediction.rs` |
+| Measurement-specific models | `sensor_fusion/src/navigation/measurement/` |
+| Stationary prior refinement | `sensor_fusion/src/navigation/initialization.rs` |
+| Joint noise assembly and physical epochs | `sensor_fusion/src/navigation/filter.rs` |
+| Innovation editing and full joint gain | `sensor_fusion/src/navigation/estimation.rs` |
+| UDU factors and triangular solves | `sensor_fusion/src/navigation/covariance.rs` |
+| Physical intensities and immutable profile | `sensor_fusion/src/navigation/config.rs` |
+| Health and presentation diagnostics | `sensor_fusion/src/diagnostics.rs` |
 
-| Area | Files | What to read first |
-| --- | --- | --- |
-| Public fusion API | `sensor_fusion/src/lib.rs`, `sensor_fusion/src/fusion.rs`, `sensor_fusion/src/fusion_types.rs` | `SensorFusion`, input sample types, `Update`, runtime configuration setters |
-| Health and persistence | `sensor_fusion/src/diagnostics.rs`, `sensor_fusion/src/fusion.rs` | `FusionState`, stable/persistable verdict, short/medium/long sleep handling |
-| Alignment | `sensor_fusion/src/align/mod.rs`, `sensor_fusion/src/align/initialization.rs` | one-second specific-force gravity seed, horizontal yaw update, turn-gyro tilt refinement |
-| Runtime EKF | `sensor_fusion/src/ekf/mod.rs`, `sensor_fusion/src/ekf/types.rs` | prediction, measurement updates, GNSS gating, NHC, vehicle-roll prior |
-| Generated EKF formulation | `sensor_fusion/src/ekf/formulation.py`, `sensor_fusion/src/ekf/generated/` | symbolic model, generated `F`, `G`, scalar observation rows |
-| Frame tests | `sensor_fusion/src/coordinate_conventions.rs`, `sensor_fusion/tests/` | convention checks and API-level behavior |
+Use `SensorFusion` when the application supplies timestamped streams. Use
+`NavigationFilter` when the caller already owns a valid initial distribution and
+physical-interval association. Neither interface accepts a second estimator in
+the host to reinterpret navigation behavior.
 
-The user-facing `SensorFusion` facade is the correct boundary for applications.
-Code outside `sensor_fusion` should feed raw sensor-frame IMU, GNSS, and optional
-vehicle speed samples rather than reaching into EKF internals.
+## Independent verification
 
-## Replay And Visualization Path
+| Evidence | Source |
+| --- | --- |
+| Symbolic primitive equations and derivatives | `tools/navigation_validation/model.py` |
+| Fixture regeneration and theoretical comparisons | `tools/navigation_validation/verify.py` |
+| Checked-in independent numerical reference | `tools/navigation_validation/symbolic_reference.csv` |
+| Production model and scenario comparisons | `sensor_fusion/tests/navigation_theory.rs` |
+| Streaming API integration checks | `sensor_fusion/tests/` |
 
-| Area | Files | Role |
-| --- | --- | --- |
-| Generic replay parsing | `tools/src/datasets/generic_replay.rs` | loads `imu.csv`, `gnss.csv`, and optional reference streams |
-| Replay job orchestration | `tools/src/visualizer/replay_job.rs` | runs generic or synthetic jobs and produces `PlotData` |
-| Trace construction | `tools/src/visualizer/pipeline/generic.rs` | feeds `SensorFusion`, builds traces, maps, event samples, and diagnostics |
-| Synthetic scenarios | `tools/src/visualizer/pipeline/synthetic.rs`, `tools/motion_profiles/` | creates controlled replay inputs |
-| Visualizer UI | `tools/src/visualizer/ui/` | pages, maps, plots, tuning windows, web dataset loading |
-| Browser shell | `web/index.html`, `web/replay_worker.js`, `web/datasets/manifest.json` | wasm host, replay worker, hosted dataset picker |
+The symbolic model verifies the runtime; it does not generate production Rust
+fragments. A mathematical change should explain both implementations and the
+independent expected behavior. See [](development/symbolic-validation.md).
 
-The native and browser visualizers share the same Rust visualizer model from the
-`fusion_tools` crate. `web/` is only the static HTML shell, wasm package output
-location, hosted dataset manifest, and web worker layer.
+## Applications and data
 
-## Road Events Path
+| Area | Source and ownership |
+| --- | --- |
+| Generic data | `tools/src/datasets/`: CSV schema and input parsing. |
+| Replay and simulation | `tools/src/visualizer/pipeline/`, `tools/motion_profiles/`: event order, synthetic truth and trace construction. |
+| Visualizer | `tools/src/visualizer/ui/`, `web/`: native/browser presentation and worker transport. |
+| iOS | `mobile/ios/`: sensor collection, Rust C ABI, recording, replay and UI. |
+| Road events | `road_events/src/`: event detection from motion quantities, independent of navigation estimation. |
+| Public documentation | `docs/`: Sphinx source and the mathematical paper. |
 
-| Area | Files | Role |
-| --- | --- | --- |
-| Detector crate | `road_events/src/` | no-std streaming event detectors and trip stats |
-| Visualizer integration | `tools/src/visualizer/pipeline/generic.rs` | converts fusion outputs into road-event motion samples and plot traces |
-| iOS integration | `mobile/ios/SensorFusionFFI/src/lib.rs`, `mobile/ios/IMUGNSSPhone/App/Analysis/MotionEventDetector.swift` | exposes detector events and display models to Swift |
-
-`road_events` is independent from the EKF. It consumes vehicle-motion quantities
-such as speed, vehicle-frame acceleration, pitch, and vertical acceleration.
-
-## iOS App Path
-
-| Area | Files | Role |
-| --- | --- | --- |
-| App shell and tabs | `mobile/ios/IMUGNSSPhone/App/ContentView.swift` | Drive, Review, Settings, debug Diagnostics |
-| Sensor orchestration | `mobile/ios/IMUGNSSPhone/App/SensorStore.swift` | CoreMotion/CoreLocation streams, recording, replay, fusion lifecycle |
-| Rust bridge | `mobile/ios/SensorFusionFFI/` | C ABI wrapper around `sensor_fusion` and `road_events` |
-| Display models | `mobile/ios/IMUGNSSPhone/App/Models/` | health, resource use, map policy, settings state, motion-event display |
-| Raw sessions | `mobile/ios/IMUGNSSPhone/App/Replay/`, `mobile/ios/scripts/export_motionfusion.py` | `.motionfusion` recording, replay, and export |
-| Alerts | `mobile/ios/IMUGNSSPhone/App/Audio/` | chime/voice event notifications |
-
-The app should not duplicate filter or road-event logic in Swift. Swift owns
-collection, UI, persistence, replay, and presentation; Rust owns fusion and
-detector behavior.
-
-## Documentation And Diagrams
-
-| Area | Files | Role |
-| --- | --- | --- |
-| Sphinx pages | `docs/**/*.md` | public documentation source |
-| ELK diagram specs | `docs/assets/elk/*.json` | maintainable diagram source |
-| Generated diagrams | `docs/_static/diagrams/*.svg` | committed SVGs used by Sphinx |
-| Diagram renderer | `scripts/render_elk_diagrams.mjs` | renders ELK specs into styled SVGs |
-
-Generated documentation output belongs under `target/docs-html` or
-`target/pages-site`; those directories are not committed.
-
-## Where To Make Changes
-
-- Estimator behavior: change `sensor_fusion`, then update the algorithm/reference docs.
-- Road-event detection: change `road_events`, then update road-event docs and iOS/visualizer integration notes.
-- Replay format: change `fusion_tools::datasets`, packaging scripts, and data docs together.
-- Visualizer UI or trace plots: change `tools/src/visualizer`, then update [](tools/visualizer.md).
-- iOS collection/review behavior: change `mobile/ios`, then update [](mobile/ios.md).
-- CI, Pages, and validation automation: keep details under the Developer Reference section.
+Changes to sample conventions must update the corresponding adapters and
+reference comparisons. Plot visibility and UI state do not alter estimator
+state after replay. Generated build output belongs under ignored `target/` or
+platform build directories.

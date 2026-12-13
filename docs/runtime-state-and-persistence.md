@@ -1,175 +1,124 @@
-# Runtime State And Persistence
+# Streaming timing, lifecycle and persistence
 
-`SensorFusion` has two different kinds of persistence. Keeping them separate avoids most confusion:
+`SensorFusion` owns a bounded physical-epoch queue around the same
+`NavigationFilter` used by direct callers. Keeping one object preserves its
+state, covariance, mounting, corrections and pending observations. It does not
+supply a motion model for missing IMU data.
 
-- **In-memory EKF continuity** means the same `SensorFusion` object keeps its current navigation state, covariance, mount estimate, IMU correction offsets, diagnostics, and timing state across a normal stream pause or MCU sleep.
-- **Saved priors** are calibration values the caller may store outside the library and provide to a later fresh context. The library reports when those priors are worth saving, but it does not write persistent storage itself.
+## Physical epochs and latency
 
-Today the iOS app persists mount memory when fusion is stable. It does not serialize a complete EKF snapshot. Embedded firmware can keep the full context in retained memory across sleep; if the process or MCU loses that memory, start a fresh context and seed it with any saved priors that were marked stable.
+The queue has capacity for 64 IMU intervals and eight GNSS observations. The
+construction profile specifies fixed buffering latency. Intervals are processed
+only after the stream watermark passes their end; GNSS is associated using
+$t_g-\hat\tau$. `NavigationSolution.epoch_s` reports the resulting lag.
 
-```{figure} _static/diagrams/ekf-persistence-lifecycle-elk.svg
-:alt: EKF runtime state and persistence lifecycle through initialization, running, pauses, sleep classes, and GNSS reseed.
-:class: framed
+Before initialization, 65 completed gravity windows retain their means, actual
+durations and end epochs for delayed-epoch selection. This capacity follows from
+the 64 retained raw apertures plus one preceding window; each completed window
+consumes at least one aperture. The records occupy 1,560 bytes before queue
+indices, about 1.5 KiB of additional facade storage. The filter core and its
+per-interval state size are unaffected, and no queue allocates memory.
 
-Normal stream pauses preserve the `SensorFusion` context. Sleep gaps are classified by the next IMU timestamp; source switches, replay changes, and true fresh starts create a new context.
-```
+Select latency to cover expected packet lateness and positive clock offset while
+remaining within queue capacity at the actual sensor rate. Capacity and lateness
+failures are explicit. Increasing latency does not create a general
+out-of-sequence smoother.
 
-## Public State
+The current core supports one receiver PVT solution per physical IMU aperture.
+Its three position rows and available velocity rows remain a correlated
+observation when their covariance contains cross-blocks. Velocity contributes
+three, two or zero rows according to the receiver's actual availability.
+Duplicate or nonmonotonic input cannot add another update.
 
-Every input update returns one public lifecycle state:
+If an estimated delay correction would move a receiver observation to another
+aperture, the core recomputes the same prior without that receiver block and
+reports `timing_rejected`. It does not reassociate a previously consumed sample
+or repeatedly condition on the same likelihood. General retrospective
+trajectory relinearization remains outside this runtime.
 
-| State | Meaning | Navigation usable? |
-| --- | --- | --- |
-| `NotReady` | no usable filter state exists yet | no |
-| `Initializing` | inputs are arriving, but mount or EKF initialization is still in progress | no |
-| `Running` | EKF navigation is available, but not stable enough for saving priors | yes |
-| `Stable` | navigation is available and invariant states are stable enough to persist | yes |
-| `Degraded` | navigation exists, but diagnostics report unhealthy input/state conditions | usually yes unless `navigation_usable` is false |
-| `DegradedDeadReckoning` | navigation is continuing after a medium sleep gap without new GNSS yet | yes |
-| `AwaitingGnssReseed` | mount and correction-offset priors are retained, but navigation must be reseeded from GNSS | no |
+## Invalid input and rejected likelihoods
 
-Use `Update.state` and `Update.navigation_usable` after each sample.
-`SensorFusion::health()` returns the public state plus convergence metrics and
-reason bits. Some diagnostic reason bits, such as stale or repeatedly rejected
-GNSS, can set `health.degraded` while the public lifecycle remains `Running`;
-callers that want warning badges should inspect both `state` and
-`health.reason_mask`.
-
-The boolean flags are intentionally derived from the public lifecycle and
-diagnostic verdict:
-
-- `navigation_usable`: public pose/velocity output can be consumed.
-- `navigation_started`: navigation became usable on this update.
-- `stable`: priors are mature enough to save.
-- `degraded`: the current state or inputs are unhealthy or post-gap.
-
-Do not separately infer health from whether an EKF object exists internally. During reseed, the runtime may retain calibration and covariance while public navigation is intentionally unavailable.
-
-## What Callers Should Do
-
-For normal live operation:
-
-- Keep the same `SensorFusion` object across trip-end sleep when retained memory is available.
-- Call `SensorFusion::end_trip()` before intentionally stopping samples at the end of a trip. This declares that the vehicle/device is expected to remain stationary through the next timestamp gap.
-- Continue feeding timestamped IMU and GNSS samples after wake. The library classifies declared sleep gaps as short, medium, or long from sample timestamps.
-- Consume pose, velocity, and vehicle-frame outputs only when `navigation_usable` is true.
-- Save external priors only when `health.stable` is true.
-
-Start a fresh context when the data source changes or the physical situation invalidates continuity:
-
-- replaying a different dataset;
-- switching from replay to live capture;
-- changing the phone/device mount;
-- losing retained EKF memory;
-- allowing the device or vehicle to move while samples are stopped.
-
-The sleep model assumes the device is stationary during the missing sample interval. That assumption is only used after `end_trip()`. A large IMU stream gap without `end_trip()` is treated as unexpected in-trip data loss: stale sample coupling is cleared, public navigation becomes unavailable, and the next GNSS sample reseeds navigation while retaining mount and IMU correction calibration.
-
-## Stable Prior Criteria
-
-`Stable` is intentionally stricter than `Running`. Running means the navigation output can be used now; stable means the slow states are mature enough to become saved priors for a future fresh context.
-
-The diagnostic module evaluates stability from accumulated post-initialization motion plus a recent tail window of mount and correction-offset estimates:
-
-| Criterion | Current gate | Reason |
-| --- | --- | --- |
-| post-initialization time | $\ge 180\,\mathrm{s}$ | avoid saving the early alignment transient |
-| driven distance | $\ge 750\,\mathrm{m}$ | require enough vehicle excitation to separate mount, attitude, and bias effects |
-| recent tail duration | $\ge 90\,\mathrm{s}$ | evaluate invariants over a fresh window, not only whole-trip averages |
-| recent tail samples | $\ge 30$ | avoid declaring stability from sparse updates |
-| mount tail drift | $\le 0.50^\circ$ | reject slowly moving mount estimates |
-| mount tail standard deviation | $\le 0.35^\circ$ | reject noisy mount estimates |
-| gyro-correction tail drift | $\le 0.00035\,\mathrm{rad/s}$ | reject unresolved gyro-correction transients |
-| gyro-correction tail standard deviation | $\le 0.00020\,\mathrm{rad/s}$ | reject noisy gyro-correction estimates |
-| specific-force-correction tail drift | $\le 0.05\,\mathrm{m/s^2}$ | reject unresolved specific-force-correction transients |
-| specific-force-correction tail standard deviation | $\le 0.035\,\mathrm{m/s^2}$ | reject noisy specific-force-correction estimates |
-| mount covariance | max sigma $\le 2^\circ$ | require internal covariance to agree with the tail test |
-| attitude covariance | max sigma $\le 6^\circ$ | avoid saving priors during weak attitude observability |
-| GNSS health | recent issue count $\le 12$ and not stale | prevent bad/rejected GNSS from validating priors |
-
-The public API exposes this as `health.stable`. Callers should not replicate the table outside the library; the table documents the current implementation so saved-prior behavior is auditable.
-
-## Sleep Gap Behavior
-
-An IMU timestamp gap above $0.05\,\mathrm{s}$ clears sample-to-sample coupling. The first IMU after the gap anchors a new interval; the runtime does not strapdown-propagate across the missing time.
-
-Gap handling depends on whether the caller declared a trip end:
-
-- Declared gap: `end_trip()` was called before samples stopped, so the gap is treated as expected stationary sleep.
-- Undeclared gap: a gap of at least $1\,\mathrm{s}$ is treated as unexpected in-trip data loss and enters `AwaitingGnssReseed`.
-
-| Gap class | Duration | Behavior |
-| --- | --- | --- |
-| short sleep | $\le 15\,\mathrm{min}$ | keep `Running`; navigation stays usable; apply bounded stationary covariance aging |
-| medium sleep | $>15\,\mathrm{min}$ and $\le 1\,\mathrm{h}$ | apply bounded stationary covariance aging; enter `DegradedDeadReckoning` if covariance remains usable |
-| long sleep | $>1\,\mathrm{h}$ | enter `AwaitingGnssReseed` until an acceptable GNSS sample arrives |
-
-After a declared sleep gap, the next GNSS position/velocity sample must pass the normal residual gate without using the large-GNSS-gap or accuracy-improvement bypass. This prevents a GNSS receiver jump that reports plausible accuracy from being accepted only because the receiver had been absent during sleep.
-
-During medium sleep, IMU prediction continues after wake in degraded dead-reckoning mode. If covariance grows beyond the navigation usability gate before GNSS returns, the state becomes `AwaitingGnssReseed`.
-
-The degraded dead-reckoning gate is covariance-based:
-
-| Block | Usability gate |
+| Outcome | Behavior |
 | --- | --- |
-| horizontal position | $\le 30\,\mathrm{m}$ sigma |
-| horizontal velocity | $\le 2.5\,\mathrm{m/s}$ sigma |
-| roll/pitch attitude | $\le 5^\circ$ sigma |
-| yaw attitude | $\le 15^\circ$ sigma |
+| Non-finite input or invalid covariance | Explicit input/configuration/numerical error. |
+| Nonmonotonic timestamps | Rejected input; no duplicate information. |
+| Core noncontiguous or oversized interval | Core prior remains unchanged. |
+| Too-late GNSS | Explicit `ObservationTooLate`; no arrival-time substitution. |
+| Queue exhaustion | Explicit `BufferFull`; no hidden queue growth. |
+| Two fixes in one aperture | Explicit `MultipleFixesInAperture`; no independent reuse of the same aperture. |
+| Statistically rejected observation block | That block contributes no correction; prediction and other valid blocks can proceed. |
+| Invalid or unrepresentable covariance calculation | Explicit numerical failure; no diagonal loading or eigenvalue repair. |
 
-When a GNSS sample is accepted in reseed mode, the runtime reseeds navigation from GNSS while preserving the last mount estimate and sensor-frame IMU correction priors. That is not a full reset to unknown mount. The preserved calibration covariance is never made more confident than either the previous covariance or these conservative floors:
+A core step commits state, covariance and epoch only after successful
+calculation. A facade call may drain several already-buffered intervals; inspect
+its output epoch and returned error rather than assuming one API call always
+corresponds to one committed interval.
 
-| Preserved block | Minimum one-sigma floor after reseed |
+An unsupported IMU gap or a failure while processing a core aperture stops the
+stream. The facade retains its last valid state and covariance, reports
+`navigation_usable = false`, and returns the original failure on subsequent
+valid input or flushing. Construct a new object with a justified prior before
+continuing; the failed physical interval is never silently skipped. A malformed
+packet rejected before queuing does not stop an otherwise valid stream and
+does not clear an existing processing failure.
+
+## Startup and coarse alignment
+
+`SensorFusion::from_prior` accepts the caller's valid local state and joint prior
+at an exact epoch. The convenience bootstrap instead requires a qualified
+stationary gravity window and an independent heading or explicit heading prior.
+It refines one joint startup distribution, including correction uncertainty.
+Moving startup requires a supplied prior; an old gravity window is not reused
+after detected motion while waiting for heading.
+While heading is unavailable, fresh nonoverlapping qualification windows
+replace older candidates in bounded history. Startup selects one window and an
+independent following gyro aperture at or before the physical receiver epoch.
+Explicitly considered calibration means remain fixed during this first
+likelihood as well as subsequent navigation.
+
+Coarse alignment uses the same state, covariance and full accepted joint gain
+as navigation. The configured turn excitation and tilt uncertainty criteria
+control the lifecycle designation; they do not select which states may receive
+an observation's information. `mount_ready` identifies that phase change.
+It is not a global orientation guarantee or evidence that bank has been separated
+from mounting.
+
+## Health
+
+Use `navigation_usable` and `Update.error` directly. The lifecycle label and
+mounting phase describe different aspects of readiness; coarse alignment can
+have a propagated state whose usability is governed by the configured
+uncertainty limits.
+
+The attitude limit and `attitude_sigma_max_deg` refer to the reported car
+attitude in the fixed local NED frame. Its covariance includes both sensor and
+mounting uncertainty and their cross covariance. A shared sensor/mount rotation
+can cancel in car attitude; independent mounting uncertainty cannot be omitted.
+
+| State | Meaning in the current runtime |
 | --- | --- |
-| gyro correction | $0.03^\circ/\mathrm{s}$ |
-| specific-force correction | $0.05\,\mathrm{m/s^2}$ |
-| mount residual angle | $0.50^\circ$ |
+| `NotReady` | No initialized navigation state. |
+| `Initializing` | Startup or coarse alignment is in progress. |
+| `Running` | Navigation is usable, GNSS is fresh and coarse criteria are met. |
+| `DegradedDeadReckoning` | GNSS is stale while the retained navigation uncertainty remains usable. |
+| `Degraded` | The configured uncertainty or numerical criteria do not support usable navigation. |
+| `AwaitingGnssReseed` | An unsupported IMU gap or failed core aperture prevents continued processing. A fresh validated initialization is required. |
 
-This keeps calibration continuity useful without pretending that a GNSS reseed has re-observed the invariant states.
+The public `Stable` enum value is retained for interface continuity, but this
+baseline does not issue a qualified calibration-persistence verdict:
+`FusionHealth.stable` remains false. Small covariance alone cannot justify saving
+mounting or bias estimates as a known calibration.
 
-## Covariance Aging
+## Ending a stream and restoring state
 
-Sleep aging adds uncertainty; it does not clamp the covariance to an absolute value. For a diagonal term, the operation is:
+`end_trip()` flushes buffered physical intervals. It adds no fictional stationary
+measurements and does not mark a subsequent unmeasured gap as known stationary
+motion. An unsupported IMU gap is explicit; construct a fresh prior before
+continuing that source.
 
-$$
-\sigma_\text{new} = \sqrt{\sigma_\text{old}^2 + \sigma_\text{added}^2}.
-$$
-
-Short sleep adds up to these one-sigma terms at 15 minutes:
-
-| State block | Added sigma at 15 min |
-| --- | --- |
-| horizontal position | $2\,\mathrm{m}$ |
-| vertical position | $1\,\mathrm{m}$ |
-| velocity | $0.25\,\mathrm{m/s}$ |
-| roll/pitch attitude | $0.25^\circ$ |
-| yaw attitude | $1^\circ$ |
-| gyro correction | $0.002^\circ/\mathrm{s}$ |
-| specific-force correction | $0.01\,\mathrm{m/s^2}$ |
-| mount | unchanged |
-
-Medium sleep starts from the same short-sleep floor and grows to these one-sigma terms at one hour:
-
-| State block | Added sigma range |
-| --- | --- |
-| horizontal position | $2\,\mathrm{m}$ to $8\,\mathrm{m}$ |
-| vertical position | $1\,\mathrm{m}$ to $4\,\mathrm{m}$ |
-| velocity | $0.25\,\mathrm{m/s}$ to $0.75\,\mathrm{m/s}$ |
-| roll/pitch attitude | $0.25^\circ$ to $1^\circ$ |
-| yaw attitude | $1^\circ$ to $5^\circ$ |
-| gyro correction | $0.002^\circ/\mathrm{s}$ to $0.010^\circ/\mathrm{s}$ |
-| specific-force correction | $0.01\,\mathrm{m/s^2}$ to $0.03\,\mathrm{m/s^2}$ |
-| mount | unchanged |
-
-Mount is not aged by sleep because the physical device mount should not change while the device is asleep. If the mount can change, the caller should not preserve the context.
-
-## iOS Expectations
-
-The iOS app follows the same lifecycle:
-
-- normal Drive stop/start keeps the Rust `SensorFusion` context;
-- replay/source changes reset fusion because the input stream is a different world;
-- mount memory is applied only when starting a fresh context;
-- mount memory should be saved only from stable health.
-
-This means a user can pause and resume live collection without forcing a new alignment cycle. A true new recording source, however, should not inherit navigation state from the previous source.
+A new recording, different sensor source or physical remount needs an appropriate
+new initialization. Persisting a mounting quaternion alone does not preserve
+its uncertainty, correlations or the rest of the navigation state. Restored
+parameters require justified covariance and timing assumptions before use with
+`from_prior`. Complete serialized filter snapshots and automatic calibration
+qualification are not provided by this baseline.

@@ -2,15 +2,6 @@
 
 The common replay format is hardware-agnostic and uses timestamped IMU/GNSS CSV files. Synthetic scenarios and field recordings both convert into this format so the replay, evaluation, and visualizer paths stay shared.
 
-```{figure} _static/diagrams/overall-runtime-architecture.svg
-:alt: Architecture diagram highlighting generic replay and visualization flow.
-:class: framed
-
-Synthetic scenarios, hosted datasets, and iOS exports enter the visualizer or
-batch host through the generic replay adapter, which feeds `sensor_fusion`.
-The optional `road_events` path consumes vehicle-motion samples derived from
-fusion records.
-```
 ## Generic Replay Directory
 
 Required files:
@@ -27,13 +18,37 @@ t_s,gx_radps,gy_radps,gz_radps,ax_mps2,ay_mps2,az_mps2
 t_s,lat_deg,lon_deg,height_m,vn_mps,ve_mps,vd_mps,pos_std_n_m,pos_std_e_m,pos_std_d_m,vel_std_n_mps,vel_std_e_mps,vel_std_d_mps,heading_rad
 ```
 
-IMU gyro and acceleration columns are raw sensor-frame samples. GNSS velocity and standard-deviation columns are local NED. `heading_rad` may be `NaN` when heading is unavailable.
+IMU gyro and acceleration columns use fixed-calibrated sensor axes. The adapter must establish the physical mean aperture represented by each row before treating rows as independent interval means. GNSS velocity and standard-deviation columns are local NED. `heading_rad` may be `NaN` when heading is unavailable.
+
+GNSS files may append exactly three covariance columns:
+
+```text
+vel_cov_ne_m2ps2,vel_cov_nd_m2ps2,vel_cov_ed_m2ps2
+```
+
+These are the north/east, north/down and east/down velocity covariances in
+$\mathrm{m}^2/\mathrm{s}^2$. The existing standard-deviation columns supply the
+diagonal variances. Legacy 14-column files retain their diagonal-covariance
+meaning; the 17-column form preserves supplied velocity correlations.
+
+Unavailable velocity components and their standard deviations use `NaN`.
+Finite velocity components with positive finite standard deviations select a
+three-dimensional or horizontal likelihood; absent horizontal uncertainty
+selects a position-only observation. A genuinely known raw horizontal speed
+may remain available for stationary qualification even when its covariance is
+unavailable. Unknown raw speed must remain `NaN`: a zero value claims knowledge
+of zero speed. Position, its accuracy, timestamps and any supplied covariance
+cross terms must remain finite.
+
+Phone exports retain horizontal speed/course covariance, omit unmeasured down
+velocity and preserve position-only fixes. Course does not populate independent
+`heading_rad`. Missing receiver accuracy is not replaced by a tuning default.
 
 Optional reference files can provide attitude, position, motion, and mount streams for plots and evaluation. Reference data is not a normal runtime input unless a tool explicitly runs manual mount mode from reference mount.
 
 ## Hosted Data
 
-The current browser manifest contains 32 datasets. See [](data/hosted-datasets.md) for the checked-in list.
+See [](data/hosted-datasets.md) for the checked-in hosted manifest.
 
 ## Synthetic Scenarios
 

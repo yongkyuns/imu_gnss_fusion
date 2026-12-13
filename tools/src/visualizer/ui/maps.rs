@@ -16,7 +16,7 @@ use super::colors::{
     SeriesColor, cursor_marker_color, event_marker_color, map_heading_color, map_marker_color,
     map_trace_color, marker_outline_color, tooltip_fill, tooltip_text_color,
 };
-use super::state::EKF_FILTER_LABEL;
+use super::state::NAVIGATION_FILTER_LABEL;
 use super::trace_query::sample_trace_at;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,11 +94,11 @@ pub(super) fn map_color_series(data: &PlotData, source: MapColorSource) -> Optio
 fn map_color_points(data: &PlotData, source: MapColorSource) -> Option<Vec<[f64; 2]>> {
     match source {
         MapColorSource::None => None,
-        MapColorSource::Speed => ekf_horizontal_speed_points(data),
+        MapColorSource::Speed => navigation_horizontal_speed_points(data),
         MapColorSource::LongitudinalAccel => data
             .vehicle_motion_accel
             .iter()
-            .find(|trace| trace.name == "EKF linear acceleration X [m/s^2]")
+            .find(|trace| trace.name == "Navigation linear acceleration X [m/s^2]")
             .or_else(|| {
                 data.vehicle_motion_accel
                     .iter()
@@ -108,7 +108,7 @@ fn map_color_points(data: &PlotData, source: MapColorSource) -> Option<Vec<[f64;
         MapColorSource::LateralAccel => data
             .vehicle_motion_accel
             .iter()
-            .find(|trace| trace.name == "EKF linear acceleration Y [m/s^2]")
+            .find(|trace| trace.name == "Navigation linear acceleration Y [m/s^2]")
             .or_else(|| {
                 data.vehicle_motion_accel
                     .iter()
@@ -116,28 +116,26 @@ fn map_color_points(data: &PlotData, source: MapColorSource) -> Option<Vec<[f64;
             })
             .map(|trace| trace.points.clone()),
         MapColorSource::RoadRoughness => data
-            .ekf_road_roughness
+            .navigation_road_roughness
             .iter()
             .find(|trace| trace.name == "Road roughness RMS [m/s^2]")
             .map(|trace| trace.points.clone()),
         MapColorSource::VehiclePitch => data
-            .ekf_cmp_att
+            .navigation_cmp_att
             .iter()
-            .find(|trace| trace.name == "EKF pitch [deg]")
-            .or_else(|| data.ekf_bump_pitch_speed.first())
+            .find(|trace| trace.name == "Navigation pitch [deg]")
+            .or_else(|| data.navigation_bump_pitch_speed.first())
             .map(|trace| trace.points.clone()),
     }
 }
 
-fn ekf_horizontal_speed_points(data: &PlotData) -> Option<Vec<[f64; 2]>> {
-    let vel_n = data
-        .ekf_cmp_vel
-        .iter()
-        .find(|trace| trace.name == "EKF velN [m/s]" || trace.name == "EKF vN [m/s]")?;
-    let vel_e = data
-        .ekf_cmp_vel
-        .iter()
-        .find(|trace| trace.name == "EKF velE [m/s]" || trace.name == "EKF vE [m/s]")?;
+fn navigation_horizontal_speed_points(data: &PlotData) -> Option<Vec<[f64; 2]>> {
+    let vel_n = data.navigation_cmp_vel.iter().find(|trace| {
+        trace.name == "Navigation velN [m/s]" || trace.name == "Navigation vN [m/s]"
+    })?;
+    let vel_e = data.navigation_cmp_vel.iter().find(|trace| {
+        trace.name == "Navigation velE [m/s]" || trace.name == "Navigation vE [m/s]"
+    })?;
     let points = vel_n
         .points
         .iter()
@@ -622,7 +620,7 @@ fn draw_colorized_map_trace(
     point_stride: usize,
     min_step_sq: f32,
 ) -> bool {
-    if !is_ekf_map_trace(trace.name.as_str()) {
+    if !is_navigation_map_trace(trace.name.as_str()) {
         return false;
     }
     let mut drew_any = false;
@@ -693,8 +691,8 @@ fn draw_colorized_map_trace(
     drew_any
 }
 
-fn is_ekf_map_trace(name: &str) -> bool {
-    name == "EKF path (lon,lat)" || name == "EKF path during GNSS outage (lon,lat)"
+fn is_navigation_map_trace(name: &str) -> bool {
+    name == "Navigation path (lon,lat)" || name == "Navigation path during GNSS outage (lon,lat)"
 }
 
 fn draw_colorized_segment(
@@ -910,8 +908,12 @@ fn road_segment_hovered(
     segment: &RoadSegmentSample,
     mouse_pos: egui::Pos2,
 ) -> bool {
-    let start = sample_map_cursor_at(cursor_samples, "EKF path (lon,lat)", segment.start_t_s);
-    let end = sample_map_cursor_at(cursor_samples, "EKF path (lon,lat)", segment.end_t_s);
+    let start = sample_map_cursor_at(
+        cursor_samples,
+        "Navigation path (lon,lat)",
+        segment.start_t_s,
+    );
+    let end = sample_map_cursor_at(cursor_samples, "Navigation path (lon,lat)", segment.end_t_s);
     [start, end]
         .into_iter()
         .flatten()
@@ -956,7 +958,7 @@ fn nearest_colorized_map_sample(
     for sample in cursor_samples
         .iter()
         .copied()
-        .filter(|sample| is_ekf_map_trace(sample.trace_name.as_str()))
+        .filter(|sample| is_navigation_map_trace(sample.trace_name.as_str()))
         .step_by(stride)
     {
         if !sample.t_s.is_finite()
@@ -1008,7 +1010,7 @@ fn sample_colorized_map_cursor_at(
     }
     samples
         .iter()
-        .filter(|sample| is_ekf_map_trace(sample.trace_name.as_str()))
+        .filter(|sample| is_navigation_map_trace(sample.trace_name.as_str()))
         .min_by(|a, b| {
             let da = (a.t_s - t_s).abs();
             let db = (b.t_s - t_s).abs();
@@ -1091,7 +1093,7 @@ fn show_map_color_hover_plot(
     plot.show(ui, |plot_ui| {
         plot_ui.line(
             Line::new(color_series.scale.source.label(), PlotPoints::from(window))
-                .color(SeriesColor::Ekf.resolve(visuals)),
+                .color(SeriesColor::Navigation.resolve(visuals)),
         );
         plot_ui.vline(
             VLine::new("cursor", t_s)
@@ -1233,7 +1235,7 @@ fn draw_road_segment_overlays(
         let color = road_segment_color(segment.kind.as_str(), visuals);
         let mut previous = None;
         for sample in cursor_samples.iter().copied().filter(|sample| {
-            sample.trace_name == "EKF path (lon,lat)"
+            sample.trace_name == "Navigation path (lon,lat)"
                 && sample.t_s >= segment.start_t_s
                 && sample.t_s <= segment.end_t_s
         }) {
@@ -1251,8 +1253,13 @@ fn draw_road_segment_overlays(
             previous = Some(current);
         }
 
-        let start = sample_map_cursor_at(cursor_samples, "EKF path (lon,lat)", segment.start_t_s);
-        let end = sample_map_cursor_at(cursor_samples, "EKF path (lon,lat)", segment.end_t_s);
+        let start = sample_map_cursor_at(
+            cursor_samples,
+            "Navigation path (lon,lat)",
+            segment.start_t_s,
+        );
+        let end =
+            sample_map_cursor_at(cursor_samples, "Navigation path (lon,lat)", segment.end_t_s);
         let start_pos = start
             .filter(|sample| projection.contains(sample.lon_deg, sample.lat_deg))
             .map(|sample| projection.project(sample.lon_deg, sample.lat_deg));
@@ -1656,7 +1663,7 @@ fn expand_degenerate_range(min: f64, max: f64) -> (f64, f64) {
 
 fn mini_plot_trace_color(index: usize, visuals: &egui::Visuals) -> egui::Color32 {
     match index {
-        0 => SeriesColor::Ekf.resolve(visuals),
+        0 => SeriesColor::Navigation.resolve(visuals),
         1 => SeriesColor::Align.resolve(visuals),
         2 => SeriesColor::Reference.resolve(visuals),
         _ => map_marker_color("event", visuals),
@@ -1684,23 +1691,24 @@ pub(super) fn synthetic_trajectory_traces(
     visuals: &egui::Visuals,
     show_reference: bool,
     show_gnss: bool,
-    show_ekf: bool,
+    show_navigation: bool,
 ) -> Vec<SyntheticTrajectoryTrace> {
     let mut traces = Vec::new();
     if show_reference {
         push_position_pair_trace(
             &mut traces,
             "Reference",
-            &data.ekf_cmp_pos,
+            &data.navigation_cmp_pos,
             "Synthetic truth posN [m]",
             "Synthetic truth posE [m]",
             SeriesColor::Reference.resolve(visuals),
         );
     }
     if show_gnss
-        && let Some(reference) = first_lonlat_trace_point(&data.ekf_map, "Synthetic truth path")
+        && let Some(reference) =
+            first_lonlat_trace_point(&data.navigation_map, "Synthetic truth path")
         && let Some(gnss) = data
-            .ekf_map
+            .navigation_map
             .iter()
             .find(|trace| trace.name.contains("Synthetic GNSS path"))
         && let Some(points) = lonlat_trace_to_local_en(gnss, reference)
@@ -1711,14 +1719,14 @@ pub(super) fn synthetic_trajectory_traces(
             color: map_trace_color("GNSS", visuals),
         });
     }
-    if show_ekf {
+    if show_navigation {
         push_position_pair_trace(
             &mut traces,
-            EKF_FILTER_LABEL,
-            &data.ekf_cmp_pos,
-            "EKF posN [m]",
-            "EKF posE [m]",
-            map_trace_color("EKF path (lon,lat)", visuals),
+            NAVIGATION_FILTER_LABEL,
+            &data.navigation_cmp_pos,
+            "Navigation posN [m]",
+            "Navigation posE [m]",
+            map_trace_color("Navigation path (lon,lat)", visuals),
         );
     }
     traces
@@ -1742,25 +1750,25 @@ pub(super) fn synthetic_cursor_markers(
     data: &PlotData,
     visuals: &egui::Visuals,
     show_reference: bool,
-    show_ekf: bool,
+    show_navigation: bool,
     t_s: f64,
 ) -> Vec<SyntheticCursorMarker> {
     [
         (
             show_reference,
             "Reference",
-            &data.ekf_cmp_pos,
+            &data.navigation_cmp_pos,
             "Synthetic truth posN [m]",
             "Synthetic truth posE [m]",
             SeriesColor::Reference.resolve(visuals),
         ),
         (
-            show_ekf,
-            EKF_FILTER_LABEL,
-            &data.ekf_cmp_pos,
-            "EKF posN [m]",
-            "EKF posE [m]",
-            map_marker_color("EKF path (lon,lat)", visuals),
+            show_navigation,
+            NAVIGATION_FILTER_LABEL,
+            &data.navigation_cmp_pos,
+            "Navigation posN [m]",
+            "Navigation posE [m]",
+            map_marker_color("Navigation path (lon,lat)", visuals),
         ),
     ]
     .into_iter()
@@ -2185,7 +2193,7 @@ mod tests {
     #[test]
     fn map_color_range_is_symmetric_for_diverging_sources() {
         let tr = trace(
-            "EKF linear acceleration X [m/s^2]",
+            "Navigation linear acceleration X [m/s^2]",
             vec![[0.0, -2.0], [1.0, 3.0]],
         );
         let (min, max) = map_color_range(&tr.points, MapColorSource::LongitudinalAccel).unwrap();
@@ -2194,22 +2202,25 @@ mod tests {
     }
 
     #[test]
-    fn map_color_series_uses_ekf_derived_requested_series() {
+    fn map_color_series_uses_navigation_derived_requested_series() {
         let data = PlotData {
             speed: vec![trace("GNSS speed [m/s]", vec![[0.0, 1.0], [1.0, 2.0]])],
-            ekf_cmp_vel: vec![
-                trace("EKF velN [m/s]", vec![[0.0, 3.0], [1.0, 0.0]]),
-                trace("EKF velE [m/s]", vec![[0.0, 4.0], [1.0, 12.0]]),
+            navigation_cmp_vel: vec![
+                trace("Navigation velN [m/s]", vec![[0.0, 3.0], [1.0, 0.0]]),
+                trace("Navigation velE [m/s]", vec![[0.0, 4.0], [1.0, 12.0]]),
             ],
             vehicle_motion_accel: vec![trace(
-                "EKF linear acceleration Y [m/s^2]",
+                "Navigation linear acceleration Y [m/s^2]",
                 vec![[0.0, -1.0], [1.0, 1.0]],
             )],
-            ekf_road_roughness: vec![trace(
+            navigation_road_roughness: vec![trace(
                 "Road roughness RMS [m/s^2]",
                 vec![[0.0, 0.2], [1.0, 0.4]],
             )],
-            ekf_cmp_att: vec![trace("EKF pitch [deg]", vec![[0.0, -4.0], [1.0, 2.0]])],
+            navigation_cmp_att: vec![trace(
+                "Navigation pitch [deg]",
+                vec![[0.0, -4.0], [1.0, 2.0]],
+            )],
             ..PlotData::default()
         };
 
@@ -2240,7 +2251,7 @@ mod tests {
     }
 
     #[test]
-    fn map_color_window_marker_sampling_uses_ekf_trace_and_time_tolerance() {
+    fn map_color_window_marker_sampling_uses_navigation_trace_and_time_tolerance() {
         let samples = [
             MapCursorSample {
                 trace_name: "GNSS path (lon,lat)".to_string(),
@@ -2250,14 +2261,14 @@ mod tests {
                 yaw_deg: None,
             },
             MapCursorSample {
-                trace_name: "EKF path (lon,lat)".to_string(),
+                trace_name: "Navigation path (lon,lat)".to_string(),
                 t_s: 10.1,
                 lon_deg: 1.0,
                 lat_deg: 2.0,
                 yaw_deg: None,
             },
             MapCursorSample {
-                trace_name: "EKF path (lon,lat)".to_string(),
+                trace_name: "Navigation path (lon,lat)".to_string(),
                 t_s: 30.0,
                 lon_deg: 3.0,
                 lat_deg: 4.0,
@@ -2267,7 +2278,7 @@ mod tests {
         let refs = samples.iter().collect::<Vec<_>>();
 
         let sample = sample_colorized_map_cursor_at(&refs, 10.0, 0.2).unwrap();
-        assert_eq!(sample.trace_name, "EKF path (lon,lat)");
+        assert_eq!(sample.trace_name, "Navigation path (lon,lat)");
         assert_eq!(sample.lon_deg, 1.0);
         assert!(sample_colorized_map_cursor_at(&refs, 20.0, 0.2).is_none());
     }

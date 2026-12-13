@@ -6,7 +6,7 @@ The app currently includes:
 
 - Drive, Review, Settings, and developer Diagnostics tabs;
 - MapKit route display with motion-event annotations;
-- live fusion status, align progress, EKF snapshots, and trip summaries;
+- live navigation status, mounting readiness, navigation snapshots, and trip summaries;
 - Rust FFI integration for `sensor_fusion` and `road_events`;
 - harsh behavior preset settings;
 - event audio settings;
@@ -15,12 +15,12 @@ The app currently includes:
 
 ## Fusion Coordinates And Saved Mounts
 
-The Rust/Swift interface uses OAN frame names. `q_cs` rotates sensor vectors into
-car forward/right/down coordinates. `q_ns` is the stored sensor-to-local-NED
-attitude; the snapshot also supplies the derived car attitude
-`q_nc = q_ns * inverse(q_cs)` for driving displays and motion analysis. The
-sensor correction offsets `b_w` and `b_f` are added to raw gyro and specific-force
-samples before rotation into car axes.
+The Rust/Swift interface uses OAN frame names. `qCS` rotates sensor vectors into
+car forward/right/down coordinates. The core stores ECEF sensor attitude
+`q_es`; the snapshot provides derived car attitude `qNC` for driving displays
+and motion analysis. Diagnostic local sensor attitude is derived as
+`qNS = qNC * qCS`. Gyro and specific-force correction offsets are added to raw
+sensor samples before rotation into car axes.
 
 The C snapshot layout changes with this interface, so rebuild the XCFramework
 and app together. Previously saved mounting quaternions are conjugated once
@@ -82,9 +82,17 @@ The output directory contains:
 
 - `imu.csv` with `t_s,gx_radps,gy_radps,gz_radps,ax_mps2,ay_mps2,az_mps2`;
 - `gnss.csv` with the generic replay GNSS columns;
-- `summary.txt` with counts, duration, IMU/GNSS rates, missing GNSS velocity rows, and accel/gyro magnitude statistics.
+- `summary.txt` with counts, duration, IMU/GNSS rates, position-only observations, rejected position-accuracy records, and accel/gyro magnitude statistics.
 
-Rows with explicit GNSS NED velocity are exported directly. Rows without NED velocity are derived from speed/course when possible; stationary speed can emit zero velocity; heading is cleared when course accuracy is worse than `45 deg`; GNSS rows are skipped when a usable velocity cannot be formed.
+Horizontal velocity is taken from recorded north/east values or qualified
+speed/course data. Its covariance includes both speed and course uncertainty;
+the optional three trailing GNSS covariance columns retain the cross terms.
+Unmeasured down velocity and its uncertainty are `NaN`. A valid position fix is
+retained when velocity or its uncertainty is unavailable. Known low speed can
+qualify stationary initialization without creating a zero-velocity likelihood;
+unknown raw speed remains `NaN`. Course is never exported as independent heading.
+Missing position accuracy is reported and that fix is omitted, rather than
+assigning an invented accuracy.
 
 ## Package A Hosted Dataset
 

@@ -396,8 +396,7 @@ fn compact_trace_parts(name: &str) -> (Option<&'static str>, &str) {
         ("Synthetic GNSS ", "GNSS"),
         ("Reference ", "Reference"),
         ("Raw IMU ", "IMU"),
-        ("EKF ", "Navigation"),
-        ("Align ", "Alignment"),
+        ("Navigation ", "Navigation"),
         ("GNSS ", "GNSS"),
         ("NAV ", "GNSS"),
     ] {
@@ -452,9 +451,9 @@ fn workspace_trace_labels(traces: &[&Trace]) -> Vec<String> {
                 "posN" | "pN" | "velN" | "vN" => "north",
                 "posE" | "pE" | "velE" | "vE" => "east",
                 "posD" | "pD" | "velD" | "vD" => "down",
-                "gyro X" | "accel X" | "gyro correction X" | "accel correction X" => "X",
-                "gyro Y" | "accel Y" | "gyro correction Y" | "accel correction Y" => "Y",
-                "gyro Z" | "accel Z" | "gyro correction Z" | "accel correction Z" => "Z",
+                "gyro X" | "accel X" | "gyro correction X" | "accelerometer correction X" => "X",
+                "gyro Y" | "accel Y" | "gyro correction Y" | "accelerometer correction Y" => "Y",
+                "gyro Z" | "accel Z" | "gyro correction Z" | "accelerometer correction Z" => "Z",
                 "NHC Y innovation" | "NHC Y NIS" => "Y",
                 "NHC Z innovation" | "NHC Z NIS" => "Z",
                 _ => signal,
@@ -1061,15 +1060,18 @@ where
                                 render,
                             );
                         }
-                        let ekf =
+                        let navigation =
                             visible_decimated(&t.points, xmin, xmax, render.max_points_per_trace);
-                        let ekf = transform_points_for_axis(ekf, y_axis);
-                        if ekf.is_empty() {
+                        let navigation = transform_points_for_axis(navigation, y_axis);
+                        if navigation.is_empty() {
                             continue;
                         }
                         if let Some(pointer_pos) = pointer_pos {
                             let name = display_filter_trace_name(&t.name);
-                            for p in ekf.iter().filter(|p| p[0].is_finite() && p[1].is_finite()) {
+                            for p in navigation
+                                .iter()
+                                .filter(|p| p[0].is_finite() && p[1].is_finite())
+                            {
                                 let plot_point = PlotPoint::new(p[0], p[1]);
                                 let screen_pos = plot_ui.screen_from_plot(plot_point);
                                 let dist_sq = screen_pos.distance_sq(pointer_pos);
@@ -1083,7 +1085,7 @@ where
                             }
                         }
                         if t.name == "yaw initialized" {
-                            let points: PlotPoints<'_> = ekf.into();
+                            let points: PlotPoints<'_> = navigation.into();
                             plot_ui.points(
                                 Points::new(display_filter_trace_name(&t.name), points)
                                     .name(label)
@@ -1091,7 +1093,7 @@ where
                                     .color(line_color),
                             );
                         } else {
-                            for segment in finite_line_segments(ekf) {
+                            for segment in finite_line_segments(navigation) {
                                 let points: PlotPoints<'_> = segment.into();
                                 let mut line =
                                     Line::new(display_filter_trace_name(&t.name), points)
@@ -1175,24 +1177,31 @@ mod tests {
     fn workspace_legends_name_sources_for_one_signal_and_components_for_multiple_axes() {
         assert_eq!(
             labels(&[
-                "EKF mount pitch [deg]",
-                "Align pitch [deg]",
+                "Navigation mount pitch [deg]",
                 "Synthetic truth mount pitch [deg]",
             ]),
-            ["Navigation", "Alignment", "Synthetic truth"]
+            ["Navigation", "Synthetic truth"]
         );
         assert_eq!(
-            labels(&["EKF velN [m/s]", "GNSS velN [m/s]", "Reference velN [m/s]"]),
+            labels(&[
+                "Navigation velN [m/s]",
+                "GNSS velN [m/s]",
+                "Reference velN [m/s]"
+            ]),
             ["Navigation", "GNSS", "Reference"]
         );
         assert_eq!(
-            labels(&["EKF roll [deg]", "EKF pitch [deg]", "EKF yaw [deg]"]),
+            labels(&[
+                "Navigation roll [deg]",
+                "Navigation pitch [deg]",
+                "Navigation yaw [deg]"
+            ]),
             ["Navigation roll", "Navigation pitch", "Navigation yaw"]
         );
         assert_eq!(
             labels(&[
-                "EKF gyro correction X [deg/s]",
-                "EKF gyro correction Y [deg/s]"
+                "Navigation gyro correction X [deg/s]",
+                "Navigation gyro correction Y [deg/s]"
             ]),
             ["Navigation X", "Navigation Y"]
         );

@@ -96,6 +96,11 @@ impl RoadEventKind {
 #[cfg_attr(target_arch = "wasm32", derive(serde::Deserialize, serde::Serialize))]
 #[derive(Clone, Default)]
 pub struct PlotData {
+    /// Whether the completed replay has an actual navigation solution, before
+    /// display or transport decimation. This does not imply mounting readiness
+    /// or that the solution passes the configured health limits.
+    #[cfg_attr(target_arch = "wasm32", serde(default))]
+    pub navigation_initialized: bool,
     pub speed: Vec<Trace>,
     pub vehicle_motion_gyro: Vec<Trace>,
     pub vehicle_motion_accel: Vec<Trace>,
@@ -106,32 +111,32 @@ pub struct PlotData {
     pub imu_cal_accel: Vec<Trace>,
     pub orientation: Vec<Trace>,
     pub other: Vec<Trace>,
-    pub ekf_cmp_pos: Vec<Trace>,
-    pub ekf_cmp_vel: Vec<Trace>,
-    pub ekf_cmp_att: Vec<Trace>,
-    pub ekf_meas_gyro: Vec<Trace>,
-    pub ekf_meas_accel: Vec<Trace>,
-    pub ekf_correction_gyro: Vec<Trace>,
-    pub ekf_correction_accel: Vec<Trace>,
-    pub ekf_cov_correction: Vec<Trace>,
-    pub ekf_cov_navigation: Vec<Trace>,
-    pub ekf_mount_sigma: Vec<Trace>,
-    pub ekf_mount_dx: Vec<Trace>,
-    pub ekf_nhc_mount_dx: Vec<Trace>,
-    pub ekf_nhc_innovation: Vec<Trace>,
-    pub ekf_nhc_nis: Vec<Trace>,
-    pub ekf_nhc_h_mount_norm: Vec<Trace>,
-    pub ekf_misalignment: Vec<Trace>,
-    pub ekf_bump_pitch_speed: Vec<Trace>,
-    pub ekf_bump_diag: Vec<Trace>,
-    pub ekf_road_roughness: Vec<Trace>,
-    pub ekf_road_event_motion: Vec<Trace>,
+    pub navigation_cmp_pos: Vec<Trace>,
+    pub navigation_cmp_vel: Vec<Trace>,
+    pub navigation_cmp_att: Vec<Trace>,
+    pub navigation_meas_gyro: Vec<Trace>,
+    pub navigation_meas_accel: Vec<Trace>,
+    pub navigation_bias_gyro: Vec<Trace>,
+    pub navigation_bias_accel: Vec<Trace>,
+    pub navigation_cov_bias: Vec<Trace>,
+    pub navigation_cov_nonbias: Vec<Trace>,
+    pub navigation_mount_sigma: Vec<Trace>,
+    pub navigation_mount_dx: Vec<Trace>,
+    pub navigation_nhc_mount_dx: Vec<Trace>,
+    pub navigation_nhc_innovation: Vec<Trace>,
+    pub navigation_nhc_nis: Vec<Trace>,
+    pub navigation_nhc_h_mount_norm: Vec<Trace>,
+    pub navigation_misalignment: Vec<Trace>,
+    pub navigation_bump_pitch_speed: Vec<Trace>,
+    pub navigation_bump_diag: Vec<Trace>,
+    pub navigation_road_roughness: Vec<Trace>,
+    pub navigation_road_event_motion: Vec<Trace>,
     pub road_events: Vec<RoadEventSample>,
     pub road_segments: Vec<RoadSegmentSample>,
     pub trip_summary: TripSummarySample,
-    pub ekf_map: Vec<Trace>,
+    pub navigation_map: Vec<Trace>,
     pub map_cursor: Vec<MapCursorSample>,
-    pub ekf_map_heading: Vec<HeadingSample>,
+    pub navigation_map_heading: Vec<HeadingSample>,
     pub align_cmp_att: Vec<Trace>,
     pub align_res_vel: Vec<Trace>,
     pub align_axis_err: Vec<Trace>,
@@ -171,27 +176,27 @@ impl PlotData {
             &self.imu_cal_accel,
             &self.orientation,
             &self.other,
-            &self.ekf_cmp_pos,
-            &self.ekf_cmp_vel,
-            &self.ekf_cmp_att,
-            &self.ekf_meas_gyro,
-            &self.ekf_meas_accel,
-            &self.ekf_correction_gyro,
-            &self.ekf_correction_accel,
-            &self.ekf_cov_correction,
-            &self.ekf_cov_navigation,
-            &self.ekf_mount_sigma,
-            &self.ekf_mount_dx,
-            &self.ekf_nhc_mount_dx,
-            &self.ekf_nhc_innovation,
-            &self.ekf_nhc_nis,
-            &self.ekf_nhc_h_mount_norm,
-            &self.ekf_misalignment,
-            &self.ekf_bump_pitch_speed,
-            &self.ekf_bump_diag,
-            &self.ekf_road_roughness,
-            &self.ekf_road_event_motion,
-            &self.ekf_map,
+            &self.navigation_cmp_pos,
+            &self.navigation_cmp_vel,
+            &self.navigation_cmp_att,
+            &self.navigation_meas_gyro,
+            &self.navigation_meas_accel,
+            &self.navigation_bias_gyro,
+            &self.navigation_bias_accel,
+            &self.navigation_cov_bias,
+            &self.navigation_cov_nonbias,
+            &self.navigation_mount_sigma,
+            &self.navigation_mount_dx,
+            &self.navigation_nhc_mount_dx,
+            &self.navigation_nhc_innovation,
+            &self.navigation_nhc_nis,
+            &self.navigation_nhc_h_mount_norm,
+            &self.navigation_misalignment,
+            &self.navigation_bump_pitch_speed,
+            &self.navigation_bump_diag,
+            &self.navigation_road_roughness,
+            &self.navigation_road_event_motion,
+            &self.navigation_map,
             &self.align_cmp_att,
             &self.align_res_vel,
             &self.align_axis_err,
@@ -257,7 +262,7 @@ impl VisualizerMountMode {
         matches!(self, Self::Manual)
     }
 
-    pub fn uses_align_mount(self) -> bool {
+    pub fn estimates_mounting(self) -> bool {
         matches!(self, Self::Auto)
     }
 
@@ -404,22 +409,22 @@ mod tests {
     #[test]
     fn trace_by_name_ignores_empty_traces_and_finds_populated_trace() {
         let data = PlotData {
-            ekf_cmp_att: vec![
+            navigation_cmp_att: vec![
                 Trace {
-                    name: "EKF roll [deg]".to_string(),
+                    name: "Navigation roll [deg]".to_string(),
                     points: Vec::new(),
                 },
                 Trace {
-                    name: "EKF pitch [deg]".to_string(),
+                    name: "Navigation pitch [deg]".to_string(),
                     points: vec![[1.0, 2.0]],
                 },
             ],
             ..PlotData::default()
         };
 
-        assert!(data.trace_by_name("EKF roll [deg]").is_none());
+        assert!(data.trace_by_name("Navigation roll [deg]").is_none());
         assert_eq!(
-            data.trace_by_name("EKF pitch [deg]")
+            data.trace_by_name("Navigation pitch [deg]")
                 .map(|trace| trace.points.as_slice()),
             Some(&[[1.0, 2.0]][..])
         );
@@ -429,7 +434,7 @@ mod tests {
     #[test]
     fn event_motion_traces_are_part_of_global_trace_lookup() {
         let data = PlotData {
-            ekf_road_event_motion: vec![Trace {
+            navigation_road_event_motion: vec![Trace {
                 name: "Event lateral accel [m/s^2]".to_string(),
                 points: vec![[2.0, 3.0]],
             }],

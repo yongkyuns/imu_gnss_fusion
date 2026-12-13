@@ -171,27 +171,58 @@ impl PlotItem for UncertaintyBand {
 // and the covariance of an estimate is not the covariance of its reference error.
 fn sigma_channel(name: &str) -> Option<(&'static str, Option<[f64; 2]>)> {
     Some(match name {
-        "EKF posN [m]" => ("EKF position N sigma [m]", None),
-        "EKF posE [m]" => ("EKF position E sigma [m]", None),
-        "EKF posD [m]" => ("EKF position D sigma [m]", None),
-        "EKF velN [m/s]" | "EKF vN [m/s]" => ("EKF velocity N sigma [m/s]", None),
-        "EKF velE [m/s]" | "EKF vE [m/s]" => ("EKF velocity E sigma [m/s]", None),
-        "EKF velD [m/s]" | "EKF vD [m/s]" => ("EKF velocity D sigma [m/s]", None),
-        "EKF roll [deg]" => ("EKF car attitude roll sigma [deg]", Some([-180.0, 180.0])),
-        "EKF pitch [deg]" => ("EKF car attitude pitch sigma [deg]", Some([-90.0, 90.0])),
-        "EKF yaw [deg]" => ("EKF car attitude yaw sigma [deg]", Some([0.0, 360.0])),
-        "EKF mount roll [deg]" => ("EKF mount roll sigma [deg]", Some([-180.0, 180.0])),
-        "EKF mount pitch [deg]" => ("EKF mount pitch sigma [deg]", Some([-90.0, 90.0])),
-        "EKF mount yaw [deg]" => ("EKF mount yaw sigma [deg]", Some([0.0, 360.0])),
-        "Align roll [deg]" => ("Align mount roll sigma [deg]", Some([-180.0, 180.0])),
-        "Align pitch [deg]" => ("Align mount pitch sigma [deg]", Some([-90.0, 90.0])),
-        "Align yaw [deg]" => ("Align mount yaw sigma [deg]", Some([0.0, 360.0])),
-        "EKF gyro correction X [deg/s]" => ("EKF gyro correction sigma X [deg/s]", None),
-        "EKF gyro correction Y [deg/s]" => ("EKF gyro correction sigma Y [deg/s]", None),
-        "EKF gyro correction Z [deg/s]" => ("EKF gyro correction sigma Z [deg/s]", None),
-        "EKF accel correction X [m/s^2]" => ("EKF accel correction sigma X [m/s^2]", None),
-        "EKF accel correction Y [m/s^2]" => ("EKF accel correction sigma Y [m/s^2]", None),
-        "EKF accel correction Z [m/s^2]" => ("EKF accel correction sigma Z [m/s^2]", None),
+        "Navigation posN [m]" => ("Navigation position N sigma [m]", None),
+        "Navigation posE [m]" => ("Navigation position E sigma [m]", None),
+        "Navigation posD [m]" => ("Navigation position D sigma [m]", None),
+        "Navigation velN [m/s]" | "Navigation vN [m/s]" => {
+            ("Navigation velocity N sigma [m/s]", None)
+        }
+        "Navigation velE [m/s]" | "Navigation vE [m/s]" => {
+            ("Navigation velocity E sigma [m/s]", None)
+        }
+        "Navigation velD [m/s]" | "Navigation vD [m/s]" => {
+            ("Navigation velocity D sigma [m/s]", None)
+        }
+        "Navigation roll [deg]" => (
+            "Navigation car attitude roll sigma [deg]",
+            Some([-180.0, 180.0]),
+        ),
+        "Navigation pitch [deg]" => (
+            "Navigation car attitude pitch sigma [deg]",
+            Some([-90.0, 90.0]),
+        ),
+        "Navigation yaw [deg]" => (
+            "Navigation car attitude yaw sigma [deg]",
+            Some([0.0, 360.0]),
+        ),
+        "Navigation mount roll [deg]" => {
+            ("Navigation mount roll sigma [deg]", Some([-180.0, 180.0]))
+        }
+        "Navigation mount pitch [deg]" => {
+            ("Navigation mount pitch sigma [deg]", Some([-90.0, 90.0]))
+        }
+        "Navigation mount yaw [deg]" => ("Navigation mount yaw sigma [deg]", Some([0.0, 360.0])),
+        "Navigation gyro correction X [deg/s]" => {
+            ("Navigation gyro correction sigma X [deg/s]", None)
+        }
+        "Navigation gyro correction Y [deg/s]" => {
+            ("Navigation gyro correction sigma Y [deg/s]", None)
+        }
+        "Navigation gyro correction Z [deg/s]" => {
+            ("Navigation gyro correction sigma Z [deg/s]", None)
+        }
+        "Navigation accelerometer correction X [m/s^2]" => {
+            ("Navigation accelerometer correction sigma X [m/s^2]", None)
+        }
+        "Navigation accelerometer correction Y [m/s^2]" => {
+            ("Navigation accelerometer correction sigma Y [m/s^2]", None)
+        }
+        "Navigation accelerometer correction Z [m/s^2]" => {
+            ("Navigation accelerometer correction sigma Z [m/s^2]", None)
+        }
+        "Navigation GNSS/IMU delay [s]" => ("Navigation GNSS/IMU delay sigma [s]", None),
+        "Navigation antenna height [m]" => ("Navigation antenna height sigma [m]", None),
+        "Navigation rear-axle distance [m]" => ("Navigation rear-axle distance sigma [m]", None),
         _ => return None,
     })
 }
@@ -416,14 +447,14 @@ mod tests {
 
     fn position_data(count: usize, dt_s: f64) -> PlotData {
         PlotData {
-            ekf_cmp_pos: vec![Trace {
-                name: "EKF posN [m]".to_owned(),
+            navigation_cmp_pos: vec![Trace {
+                name: "Navigation posN [m]".to_owned(),
                 points: (0..count)
                     .map(|i| [i as f64 * dt_s, i as f64 * 0.01])
                     .collect(),
             }],
-            ekf_cov_navigation: vec![Trace {
-                name: "EKF position N sigma [m]".to_owned(),
+            navigation_cov_nonbias: vec![Trace {
+                name: "Navigation position N sigma [m]".to_owned(),
                 points: (0..count).map(|i| [i as f64 * dt_s, 1.0]).collect(),
             }],
             ..PlotData::default()
@@ -439,7 +470,7 @@ mod tests {
     ) -> UncertaintyBand {
         UncertaintyBand::for_trace(
             context,
-            &data.ekf_cmp_pos[0],
+            &data.navigation_cmp_pos[0],
             data,
             visible,
             max_points,
@@ -458,9 +489,9 @@ mod tests {
         let reused = cached_position_band(&context, &data, 0, [0.0, 10.0], 100);
         assert!(Arc::ptr_eq(&first.segments, &reused.segments));
 
-        let allocation = data.ekf_cmp_pos[0].points.as_ptr();
-        data.ekf_cmp_pos[0].points[5][1] = 20.0;
-        assert_eq!(allocation, data.ekf_cmp_pos[0].points.as_ptr());
+        let allocation = data.navigation_cmp_pos[0].points.as_ptr();
+        data.navigation_cmp_pos[0].points[5][1] = 20.0;
+        assert_eq!(allocation, data.navigation_cmp_pos[0].points.as_ptr());
         let rerun = cached_position_band(&context, &data, 1, [0.0, 10.0], 100);
         assert!(!Arc::ptr_eq(&first.segments, &rerun.segments));
         let changed = rerun
@@ -527,12 +558,126 @@ mod tests {
         assert_eq!(bands.len(), 1);
         assert_eq!((bands[0][1].lower, bands[0][1].upper), (2.0, 20.0));
         assert_eq!(
-            sigma_channel("EKF gyro correction X [deg/s]").unwrap().0,
-            "EKF gyro correction sigma X [deg/s]"
+            sigma_channel("Navigation gyro correction X [deg/s]")
+                .unwrap()
+                .0,
+            "Navigation gyro correction sigma X [deg/s]"
         );
-        assert!(sigma_channel("EKF vehicle speed [m/s]").is_none());
-        assert!(sigma_channel("EKF roll error [deg]").is_none());
+        assert!(sigma_channel("Navigation vehicle speed [m/s]").is_none());
+        assert!(sigma_channel("Navigation roll error [deg]").is_none());
         assert!(sigma_channel("Reference roll [deg]").is_none());
+    }
+
+    #[test]
+    fn euler_bands_require_the_projected_covariance_of_the_matching_rotation() {
+        let named = |name: &str, value| Trace {
+            name: name.to_owned(),
+            points: vec![[0.0, value], [1.0, value]],
+        };
+        let context = egui::Context::default();
+        let car = named("Navigation roll [deg]", 30.0);
+        let mount = named("Navigation mount pitch [deg]", -5.0);
+        let mut data = PlotData {
+            navigation_cov_nonbias: vec![named("Navigation attitude N sigma [deg]", 40.0)],
+            navigation_mount_sigma: vec![named("Navigation mount psi_c Y sigma [deg]", 50.0)],
+            ..PlotData::default()
+        };
+        let band = |mean: &Trace, data: &PlotData, revision| {
+            UncertaintyBand::for_trace(
+                &context,
+                mean,
+                data,
+                [0.0, 1.0],
+                100,
+                revision,
+                mean.name.clone(),
+                Color32::WHITE,
+            )
+        };
+        // The 21-state tangent marginals cannot stand in for Euler uncertainty,
+        // even if the component names appear to describe the same axis.
+        assert!(band(&car, &data, 0).is_none());
+        assert!(band(&mount, &data, 0).is_none());
+        data.navigation_cov_nonbias
+            .push(named("Navigation car attitude roll sigma [deg]", 0.25));
+        data.navigation_mount_sigma
+            .push(named("Navigation mount pitch sigma [deg]", 0.5));
+        let car_band = band(&car, &data, 1).unwrap();
+        let mount_band = band(&mount, &data, 1).unwrap();
+        let car_sample = car_band.segments[0][0];
+        let mount_sample = mount_band.segments[0][0];
+        assert_eq!((car_sample.lower, car_sample.upper), (29.25, 30.75));
+        assert_eq!((mount_sample.lower, mount_sample.upper), (-6.5, -3.5));
+    }
+
+    #[test]
+    fn timing_geometry_and_corrections_use_distinct_channels_in_physical_units() {
+        let cases = [
+            (
+                "Navigation GNSS/IMU delay [s]",
+                "Navigation GNSS/IMU delay sigma [s]",
+                0.125,
+                0.002,
+            ),
+            (
+                "Navigation antenna height [m]",
+                "Navigation antenna height sigma [m]",
+                1.5,
+                0.2,
+            ),
+            (
+                "Navigation rear-axle distance [m]",
+                "Navigation rear-axle distance sigma [m]",
+                2.5,
+                0.4,
+            ),
+            (
+                "Navigation accelerometer correction X [m/s^2]",
+                "Navigation accelerometer correction sigma X [m/s^2]",
+                0.1,
+                0.02,
+            ),
+            (
+                "Navigation gyro correction Z [deg/s]",
+                "Navigation gyro correction sigma Z [deg/s]",
+                0.5,
+                0.1,
+            ),
+        ];
+        let data = PlotData {
+            navigation_cov_nonbias: cases
+                .iter()
+                .rev()
+                .map(|(_, name, _, sigma)| Trace {
+                    name: (*name).to_owned(),
+                    points: vec![[0.0, *sigma], [1.0, *sigma]],
+                })
+                .collect(),
+            ..PlotData::default()
+        };
+        let context = egui::Context::default();
+        for (name, _, value, sigma) in cases {
+            let mean = Trace {
+                name: name.to_owned(),
+                points: vec![[0.0, value], [1.0, value]],
+            };
+            let band = UncertaintyBand::for_trace(
+                &context,
+                &mean,
+                &data,
+                [0.0, 1.0],
+                100,
+                0,
+                name.to_owned(),
+                Color32::WHITE,
+            )
+            .unwrap();
+            let sample = band.segments[0][0];
+            assert!((sample.lower - (value - 3.0 * sigma)).abs() < 1.0e-12);
+            assert!((sample.upper - (value + 3.0 * sigma)).abs() < 1.0e-12);
+        }
+        assert!(sigma_channel("Navigation mount psi_c X correction [deg/update]").is_none());
+        assert!(sigma_channel("Navigation GNSS/IMU delay sigma [s]").is_none());
     }
 
     #[test]
@@ -621,7 +766,7 @@ mod tests {
             2
         );
         let yaw = trace(&[[0.0, 350.0], [0.5, 355.0], [1.0, 5.0], [1.5, 10.0]]);
-        let (_, yaw_range) = sigma_channel("EKF yaw [deg]").unwrap();
+        let (_, yaw_range) = sigma_channel("Navigation yaw [deg]").unwrap();
         assert_eq!(yaw_range, Some([0.0, 360.0]));
         assert_eq!(
             band_segments(&yaw, &sigma, yaw_range, [0.0, 2.0], 100).len(),

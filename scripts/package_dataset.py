@@ -23,6 +23,7 @@ import csv
 import gzip
 import hashlib
 import json
+import math
 import subprocess
 import sys
 import tempfile
@@ -58,6 +59,9 @@ GNSS_HEADER = [
     "vel_std_e_mps",
     "vel_std_d_mps",
     "heading_rad",
+]
+GNSS_COVARIANCE_COLUMNS = [
+    "vel_cov_ne_m2ps2", "vel_cov_nd_m2ps2", "vel_cov_ed_m2ps2"
 ]
 REFERENCE_RPY_HEADER = ["t_s", "roll_deg", "pitch_deg", "yaw_deg"]
 REFERENCE_POSITION_HEADER = [
@@ -184,6 +188,7 @@ def package_dataset(args: argparse.Namespace) -> None:
         reference_motion_text = read_optional_csv_text(generic_dir, "reference_motion.csv")
         imu_stats = validate_csv(imu_text, IMU_HEADER, "imu.csv")
         gnss_stats = validate_csv(gnss_text, GNSS_HEADER, "gnss.csv")
+        gnss_columns = next(csv.reader(gnss_text.splitlines()))
         reference_attitude_stats = (
             validate_csv(reference_attitude_text, REFERENCE_RPY_HEADER, "reference_attitude.csv")
             if reference_attitude_text is not None
@@ -253,7 +258,7 @@ def package_dataset(args: argparse.Namespace) -> None:
 
         files = {
             "imu": file_manifest(imu_file, imu_stats, IMU_HEADER),
-            "gnss": file_manifest(gnss_file, gnss_stats, GNSS_HEADER),
+            "gnss": file_manifest(gnss_file, gnss_stats, gnss_columns),
         }
         samples = {
             "imu": imu_stats.rows,
@@ -439,7 +444,10 @@ def validate_csv(text: str, expected_header: list[str], name: str) -> CsvStats:
         header = next(rows)
     except StopIteration as exc:
         raise ValueError(f"{name} is empty") from exc
-    if header != expected_header:
+    is_gnss = expected_header == GNSS_HEADER
+    if header != expected_header and not (
+        is_gnss and header == GNSS_HEADER + GNSS_COVARIANCE_COLUMNS
+    ):
         raise ValueError(f"{name} header mismatch: expected {','.join(expected_header)}")
 
     count = 0
@@ -448,13 +456,21 @@ def validate_csv(text: str, expected_header: list[str], name: str) -> CsvStats:
     for line_number, row in enumerate(rows, start=2):
         if not row:
             continue
-        if len(row) != len(expected_header):
-            raise ValueError(f"{name}:{line_number} expected {len(expected_header)} columns")
+        if len(row) != len(header):
+            raise ValueError(f"{name}:{line_number} expected {len(header)} columns")
         try:
             values = [float(value) for value in row]
         except ValueError as exc:
             raise ValueError(f"{name}:{line_number} contains a non-numeric value") from exc
+        for column, value in enumerate(values):
+            optional = header[column] == "heading_rad" or (
+                is_gnss and column in (4, 5, 6, 10, 11, 12)
+            )
+            if not math.isfinite(value) and not (optional and math.isnan(value)):
+                raise ValueError(f"{name}:{line_number} column {column + 1} is not finite")
         t_s = values[0]
+        if last_t_s is not None and t_s < last_t_s:
+            raise ValueError(f"{name}:{line_number} timestamp moved backwards")
         if first_t_s is None:
             first_t_s = t_s
         last_t_s = t_s

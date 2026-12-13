@@ -51,34 +51,12 @@ final class GnssVelocityResolverTests: XCTestCase {
         ))
     }
 
-    func testVelocityStdIgnoresCourseAccuracy() {
-        let std = GnssVelocityResolver.horizontalVelocityStdMps(
-            speedAccuracyMps: 0.3
-        )
-
-        XCTAssertEqual(std, 0.3, accuracy: 1e-12)
-    }
-
-    func testMissingCourseAccuracyKeepsSpeedAccuracyStd() {
-        let std = GnssVelocityResolver.horizontalVelocityStdMps(
-            speedAccuracyMps: 0.5
-        )
-
-        XCTAssertEqual(std, 0.5, accuracy: 1e-12)
-    }
-
-    func testPoorCourseAccuracySuppressesHeading() {
-        XCTAssertNil(GnssVelocityResolver.headingRad(
-            courseDeg: 303.0,
-            courseAccuracyDeg: 180.0
+    func testInvalidSpeedDoesNotProduceVelocity() {
+        XCTAssertNil(GnssVelocityResolver.horizontalVelocity(
+            speedMps: -1.0, courseDeg: 0.0, courseAccuracyDeg: 1.0
         ))
-    }
-
-    func testUsableCourseAccuracyKeepsHeading() {
-        XCTAssertEqual(
-            GnssVelocityResolver.headingRad(courseDeg: 90.0, courseAccuracyDeg: 10.0) ?? .nan,
-            .pi / 2.0,
-            accuracy: 1e-12
-        )
+        XCTAssertNil(GnssVelocityResolver.horizontalVelocity(
+            speedMps: .nan, courseDeg: 0.0, courseAccuracyDeg: 1.0
+        ))
     }
 }

@@ -66,9 +66,9 @@ sensor-to-car mounting, a residual GNSS-to-IMU time offset, antenna height and
 the longitudinal IMU-to-rear-axle distance. Position and velocity observations
 refer to the antenna; vehicle velocity constraints refer to the rear axle. A
 gyro-turn constraint provides additional information under explicitly stated motion
-assumptions. The turn constraint corrects only the two mounting-tilt coordinates.
-A constrained minimum-variance update retains uncertainty in all other coordinates
-and accounts for the gyro noise shared with prediction. A single Heun integration
+assumptions. In an ideal vertical-axis turn, its direct mounting sensitivity is
+to tilt. All accepted observations update the joint state through its full
+cross-covariance, including the gyro noise shared with prediction. A single Heun integration
 step, physical noise intensities, shared sensor errors and acquisition-time
 observations define the discrete model. The state layout, measurement
 Jacobians and covariance relations form a self-contained mathematical specification.
@@ -89,6 +89,29 @@ to that point. The constraint is enabled only for an installation and motion
 envelope in which it is supported. Slip and suspension or road motion must
 fall within the characterized constraint-error model or be excluded by the
 applicability rule.
+
+\subsection{Design provenance and scope}
+
+The notation, ECEF sensor-attitude mechanization, additive IMU corrections and
+automotive observation structure follow Open Aided Navigation (OAN)
+\cite[Secs.~2.1--2.7 and~3]{oan}. This formulation specifies the 21-coordinate
+augmentation, antenna and rear-axle geometry, gyro-turn constraint, shared
+finite-aperture noise and time-offset derivatives explicitly. These extensions
+are defined by the equations below.
+
+NASA's \emph{Navigation Filter Best Practices} informs the treatment of
+covariance, acquisition epochs, measurement correlation, statistical editing
+and factorized arithmetic \cite{nasa2025}. INSLIB supplies an independent
+embedded navigation and UDU implementation reference \cite{inslib}; its
+nominal-minus-true error convention and local-NED mechanization are distinct
+from the OAN convention retained here. Its Jacobian signs and calibration
+policies are not imported.
+
+These sources have different scopes. NASA's recommendations address onboard
+space navigation; the vehicle constraints, sensor statistics, sampling limits
+and precision choice here require their own qualification. The cited practices
+do not establish global convergence or endorse this particular automotive
+model. All equations needed to implement the selected model are stated here.
 
 \subsection{Symbols and coordinate frames}
 
@@ -233,7 +256,8 @@ the stochastic parameters without changing the additive correction convention.
 
 \subsection{Nominal dynamics and gravity}
 
-The propagated state obeys
+Using OAN's ECEF sensor-attitude equations \cite[Sec.~2.4]{oan}, the
+propagated state obeys
 \begin{align}
  \dot{\pn}&=\vn,\\
  \dot{\vn}&=-2\sk{\wie}\vn+\m g^e(\pn)+\Cns\fhat,\\
@@ -265,6 +289,11 @@ One correction state represents both its uncertain initial value and later drift
 The conditional Gauss--Markov alternative in Section~\ref{sec:gmoption}
 requires the connected changes stated there; the selected baseline remains
 Eq.~\eqref{eq:baselinebias}.
+NASA recommends first-order Gauss--Markov models for suitable bias processes
+and also discusses the undesirable decay of an unknown bias estimate toward
+zero \cite[Secs.~6.2.4 and~6.2.7]{nasa2025}. The random-walk baseline is an
+explicit model selection here; a finite correlation time and attracting mean
+are introduced only when independently characterized.
 
 Use one effective gravity model for both propagation and linearization.
 For $r=\|\m x^e\|$, $x_3=(\m x^e)_3$ and fixed Earth constants
@@ -563,7 +592,8 @@ bias-correction and timing drift:
        +\m B_k\bSigma_{I,k}\m B_k\tr+\m Q_{\ell,k}^{*}.
  \label{eq:predcov}
 \end{align}
-The latent covariance is the integral
+The continuous-to-discrete covariance relation
+\cite[Sec.~3.2.3]{nasa2025} gives the latent integral
 \begin{equation}
  \m Q_{\ell,k}^{*}
   =\int_{t_k}^{t_{k+1}}
@@ -590,6 +620,8 @@ $\E[n(t)n(t')]=q\delta(t-t')$, the two covariances are
  q\begin{bmatrix}h^3/3&h^2/2\\h^2/2&h\end{bmatrix}.
  \label{eq:apertureaccuracy}
 \end{equation}
+The distinction between continuous noise intensity and a sampled-noise
+covariance is also emphasized in \cite[Sec.~3.2.3]{nasa2025}.
 The position-variance remainder $qh^3/12$ is due to within-aperture noise
 not recoverable from its average. The supported aperture must make this
 approximation adequate. If a continuous-time remainder is required, its
@@ -833,9 +865,8 @@ Eq.~\eqref{eq:levervariations}:
  &\m D_{T,\nu_\omega}&=\m E_T\Cms .
  \label{eq:turnH}
 \end{align}
-There are no direct length columns. Regardless of cross-covariance, turn residuals
-may correct only the two mounting-tilt coordinates; neither length, the timing
-offset nor gyro corrections may receive a turn-derived mean correction.
+There are no direct length columns. The sensor-attitude and gyro-correction
+blocks remain part of the physical model; the Earth-rate term is not discarded.
 For $\hat{\bw}_{ec}^{\,c}=(0,0,\omega_c)\tr$, the mounting block is
 \begin{equation}
  \m H_{T,\psi_{c\tilde c}}=
@@ -848,21 +879,26 @@ predicted trajectory can create additional interval-start sensitivities.
 \paragraph{Meaning of mounting tilt.}
 The car-down direction in sensor axes is
 $\m n^s=\m C_{cs}\tr\m e_3$, a unit vector with two degrees of freedom.
-A turn-only correction is the horizontal left swing
+Its first-order variation is
 \begin{equation}
- \hat{\bpsi}_{c\tilde c}=(\alpha,\beta,0)\tr,\qquad
- \Cms^+=\Exp(\sk{\hat{\bpsi}_{c\tilde c}})\Cms^- .
- \label{eq:tiltswing}
+ \delta\m n^s=\Cms\tr\sk{\m e_3}\bpsi_{c\tilde c}.
+ \label{eq:tiltgeometry}
 \end{equation}
-It corrects that down direction and supplies no separate car-down-axis twist.
-It is not a promise to freeze a reported Euler-yaw number: Euler coordinates
-can change when a tilted rotation is re-expressed. The implemented restriction
-is on the two geometric tangent coordinates, not on three Euler-angle fields.
+This rank-two map is insensitive to an infinitesimal car-down-axis twist.
+It describes the directly observed mounting geometry, not a restriction on
+the state correction. A turn residual can correct gyro calibration, navigation
+attitude, mounting twist or other state coordinates when their joint
+cross-covariance with that residual is nonzero. Every such correction uses
+the same joint gain in Section~\ref{sec:jointupdate}.
 
-Equation~\eqref{eq:turnH} is not truncated to two columns. Gyro-correction
-and sensor-attitude uncertainty still affect the tilt estimate.
-Section~\ref{sec:restricted} restricts which means this observation may correct
-while retaining all of those uncertainties.
+Direct observation sensitivity, gain support and observability are distinct.
+A zero instantaneous Jacobian column does not imply a zero gain row:
+the gain uses the covariance between the complete predicted state error and
+the residual. Conversely, a nonzero gain or a reduced variance does not prove
+that a state is separately identifiable from the available motion.
+For an ideal vertical-axis turn, the mounting block above supplies no direct
+twist information; joint priors and additional motion determine what can be
+inferred indirectly. No Euler-angle field is artificially frozen.
 
 
 \subsection{GNSS time-offset Jacobian}
@@ -1037,54 +1073,42 @@ Step refinement bounds its truncation error. Interval subdivision preserves
 the original IMU noise primitive; independent continuous drift increments
 are introduced only on disjoint physical subintervals.
 
-\subsection{Which observations may correct which states}
-\label{sec:restricted}
+\subsection{Accepted joint update}
+\label{sec:jointupdate}
 
-Partition the original semantic residuals into ordinary observations $O$
-(GNSS and velocity NHC) and turn observations $T$. Let
-$\mathcal T=\{16,17\}$ denote the two mounting-tilt error rows.
-The turn model is allowed to correct only $\mathcal T$, in every phase.
-During coarse alignment, ordinary observations are also forbidden from
-correcting $\mathcal T$.
-
-\begin{center}
-\begin{tabularx}{\linewidth}{@{}L{1.25in}L{2.3in}Y@{}}
-\toprule
-Phase & State rows & Allowed residual subset $J_g$\\
-\midrule
-Coarse alignment & Mounting tilt $\mathcal T$ & $T$\\
-Coarse alignment & All other estimable rows & $O$\\
-Navigation & Mounting tilt $\mathcal T$ & $O\cup T$\\
-Navigation & All other estimable rows & $O$\\
-Either & A deliberately considered parameter & Empty\\
-\bottomrule
-\end{tabularx}
-\end{center}
-
-For each row group $g$, the constrained minimum-mean-square gain is
+After editing physical observation blocks, stack every accepted residual in
+$\Delta\m y$. The joint factors define
+$\m C_{ey}=\m L_e\m L_y\tr$ and $\m S=\m L_y\m L_y\tr$.
+For the estimated state, the minimum-mean-square linear gain
+\cite[Sec.~5.1]{nasa2025} is
 \begin{equation}
- \boxed{
- \m K_{g,J_g}=\m C_{ey}[g,J_g]\,
-                  \m S[J_g,J_g]^{-1},\qquad
- \m K_{g,\overline{J_g}}=\m0 .
- }
- \label{eq:restricted}
+ \boxed{\m K=\m C_{ey}\m S^{-1}.}
+ \label{eq:jointgain}
 \end{equation}
-It follows by minimizing
-$\E\|\dz_g-\m K_{g,J_g}\Delta\m y_{J_g}\|^2$
-subject to the forbidden columns being zero.
-An empty allowed set gives a zero correction.
-Use triangular solves for each allowed marginal covariance; no matrix inverse
-is formed. Computing an unrestricted gain and then clearing columns generally
-does not give Eq.~\eqref{eq:restricted}.
+It follows by minimizing $\E\|\dz-\m K\Delta\m y\|^2$ over the
+full gain. Use factor-based triangular solves; no matrix inverse is formed.
+Every estimated coordinate uses all accepted observations through its
+cross-covariance. There are no measurement-type or alignment-phase gain masks.
+In particular, gyro-turn residuals can update any correlated estimated state;
+the direct tilt geometry does not justify freezing other means.
 
-In particular, a turn-only update cannot correct position, velocity, sensor
-attitude, either IMU bias correction, the third mounting tangent coordinate,
-time offset, or either geometric length. Their sensitivities in the observation
-remain in $\m S$ as nuisance uncertainty. Permissions apply to the original
-measurement blocks before any whitening mixes their rows.
+A parameter may instead be deliberately \emph{considered}, in the sense of
+Schmidt estimation \cite[Sec.~3.3.2]{nasa2025}: its mean is held
+fixed by an explicit estimation policy, while its uncertainty and
+cross-covariances remain in the joint model. For a diagonal selector
+$\m M$ with entry one for an estimated coordinate and zero for a considered
+coordinate, use
+\begin{equation}
+ \m K=\m M\m C_{ey}\m S^{-1}.
+ \label{eq:considergain}
+\end{equation}
+This optional policy zeros complete state rows for every observation. It does
+not suppress selected measurement columns, remove nuisance sensitivity, or
+make a considered parameter exact. The default fully estimated case is
+$\m M=\m I$.
 
-The innovation gate is evaluated on those physical blocks before the update:
+The innovation gate is evaluated on those physical blocks before the update
+\cite[Sec.~10.1]{nasa2025}:
 \begin{equation}
  \gamma_J=\Delta\m y_J\tr\m S_{JJ}^{-1}\Delta\m y_J,\qquad
  \gamma_J\le\chi^2_{m,1-\alpha_J}.
@@ -1092,10 +1116,16 @@ The innovation gate is evaluated on those physical blocks before the update:
 \end{equation}
 Here $m$ is the dimension of the nonsingular tested block. Finite inputs,
 valid covariance, timestamp support and physical applicability are checked first.
-If a block is rejected, remove its rows and recompute the allowed marginal gains.
+If a block is rejected, remove its rows and recompute the accepted joint gain.
 All accepted rows use one fixed nominal trajectory and one joint factor;
-inject once. Residual permutations with matching semantic labels give the same
-result.
+inject once. Consistent residual/factor row permutations give the same result.
+Physical block labels determine applicability and statistical editing, not
+which state means may receive the accepted information.
+Keeping one nominal trajectory until all accepted corrections are accumulated
+follows the common-linearization principle in \cite[Sec.~4.2]{nasa2025}.
+The full joint factor retains the vector-measurement correlations discussed
+in \cite[Sec.~4.3]{nasa2025}, as well as the shared prediction noise specified
+in this model.
 
 \subsection{Correction covariance and rotation reset}
 
@@ -1108,10 +1138,14 @@ The correction and the covariance of its \emph{actual estimation error} are
  &=(\m L_e-\m K\m L_y)(\m L_e-\m K\m L_y)\tr .
  \label{eq:chosenP}
 \end{align}
-The last expression is refactored by QR. It remains valid for the restricted
-gain. An unrestricted optimal Schur-complement covariance is not valid after
-changing the mean gain. A considered parameter retains its uncertainty and
-cross-covariances rather than being declared exact.
+The last expression is refactored from its rectangular factor by QR or an
+equivalent positive unit-upper/diagonal factorization. With the full gain in
+Eq.~\eqref{eq:jointgain}, it is algebraically equivalent to
+$\m P^- -\m C_{ey}\m S^{-1}\m C_{ey}\tr$ without performing that
+subtraction numerically. The factor expression also remains valid with the
+optional considered-parameter policy in Eq.~\eqref{eq:considergain}; the
+unmodified optimal Schur complement would not. A considered parameter retains
+its uncertainty and cross-covariances rather than being declared exact.
 
 Inject Euclidean corrections by addition, and inject the two rotations on the
 left:
@@ -1134,13 +1168,25 @@ $\Exp(\sk{\m a+\boldsymbol\epsilon})\Exp(-\sk{\m a})
 \simeq\Exp(\sk{\m J_l(\m a)\boldsymbol\epsilon})$.
 Embed these two $3\times3$ blocks in the full identity matrix $\m J$,
 then refactor $\m J(\m L_e-\m K\m L_y)$.
-The mounting reset remains three dimensional even when its correction has
-only two nonzero coordinates. Keep every cross-block.
+Both rotation resets remain three dimensional. Keep every cross-block.
 
 The factor representation preserves positive semidefiniteness without
 subtracting nearly equal covariance matrices. Its uncertainty follows the
 stated model; clipping eigenvalues or adding arbitrary diagonal noise does
 not derive a different valid posterior.
+
+Factorized covariance is supported by NASA's UDU treatment
+\cite[Chap.~8]{nasa2025} and INSLIB's Bierman--Thornton implementation
+\cite[Estimation backend]{inslib}. The present numerical realization factors
+the joint residual factor directly; it does not require independent scalar
+measurement noise or discard its common columns.
+
+Global ECEF position and absolute epochs retain double precision; local state,
+Jacobian and covariance arithmetic use single precision. NASA recommends
+double precision wherever possible, including factored covariance
+\cite[Sec.~7.2]{nasa2025}. The mixed-precision choice here requires bounded
+roundoff and conditioning error over the supported state/noise range.
+Factorization alone does not establish that bound.
 
 \section{Initialization and measurement timing}
 \label{sec:initial}
@@ -1194,16 +1240,17 @@ A wide or multimodal initial orientation requires a different initialization
 model; it is outside the local approximation developed here.
 
 Coarse alignment refines the supplied prior using the same joint interval
-filter and correction policy as normal operation. No startup fit may apply
-turn-derived corrections to gyro calibration, navigation attitude or mounting
-heading. This keeps the tilt-only measurement meaning unchanged through startup.
+filter and full accepted gain as normal operation. It is a lifecycle and
+readiness designation, not a different correction policy. GNSS, rear-axle
+constraints and qualified turn observations can update any correlated
+estimated coordinate throughout operation. The phase transition retains the
+same state and covariance and does not change the likelihoods or gain.
 
-During coarse alignment, apply Eq.~\eqref{eq:restricted} so only qualified
-turn observations correct mounting tilt. Identification requires informative
-motion; a repeated residual or a shrinking diagonal variance alone does not
-establish observability. At zero turn rate, the ideal turn model supplies no
-mounting-tilt information.
-The navigation phase retains the same state and covariance.
+Identification requires informative motion; a repeated residual or a shrinking
+diagonal variance alone does not establish observability. At zero turn rate,
+the ideal turn model supplies no direct mounting-tilt information. Joint
+prior correlations can still mediate updates; they do not create independent
+physical excitation.
 
 \subsection{Delayed observations on the predicted trajectory}
 \label{sec:timing}
@@ -1211,6 +1258,9 @@ The navigation phase retains the same state and covariance.
 An observation is associated with its physical acquisition epoch,
 $t_g-\hat\tau$, rather than its packet arrival time. Its covariance and all
 shared input-noise terms refer to that same epoch.
+This follows the measurement-epoch principle in
+\cite[Sec.~4.1]{nasa2025}. The dense map and common-noise kernels below
+specify this filter's treatment of the process noise between epochs.
 
 For $0\le s\le h$, let $\beta=s^2/(2h)$ and use the dense extension
 \begin{equation}
@@ -1380,6 +1430,10 @@ bandwidth can change the underlying input model and its noise intensities.
 More independent GNSS fixes legitimately provide more
 information. Repeated copies of a fix or subdivisions of the same IMU interval
 do not.
+Receiver PVT outputs can carry temporal correlation from upstream filtering
+\cite[Sec.~4.4]{nasa2025}. A per-fix covariance alone does not establish
+independence across fixes; that assumption must be characterized or replaced
+by an explicit correlated observation model.
 
 The selected constraint model assumes zero-mean white remaining errors within
 the characterized motion envelope, after accounting for uncertain navigation
@@ -1396,9 +1450,11 @@ independently of a small innovation. Unsupported motion contributes no
 constraint rows. If material residual correlation remains within the intended
 envelope, a separately justified correlated observation model is required
 before that profile is supported. It is not concealed by arbitrary rate limits.
-Characterize the physical constraint residuals against independent references:
-the deliberately restricted gain can produce correlated filter innovations
-even when the underlying observation noise is white.
+Characterize the physical constraint residuals against independent references.
+Innovation diagnostics assess the complete assumed dynamics, observation
+model and prior; they are not direct measurements of physical constraint noise.
+Linearization, statistical editing or an explicit considered-parameter policy
+can also affect their distribution and temporal correlation.
 
 The noise parameters describe the actual sensor bandwidth, physical
 measurement covariance and supported motion envelope. Bias drift, white sensor
@@ -1484,9 +1540,9 @@ calibration uncertainty and reference uncertainty in addition to physical
 constraint violation. Account for those represented contributions when
 identifying $\boldsymbol{\mathcal R}_N$ and $\boldsymbol{\mathcal R}_T$;
 fitting the total residual variance as additional independent constraint noise
-would duplicate them. The restricted-gain qualification above still applies:
-serially correlated filter innovations alone do not identify correlated
-physical observation noise.
+would duplicate them. Serially correlated filter innovations alone do not
+identify correlated physical observation noise; the complete model and the
+effects of linearization and editing must also be assessed.
 
 \subsection{Conditional Gauss--Markov bias model}
 \label{sec:gmoption}
@@ -1549,8 +1605,9 @@ Eqs.~\eqref{eq:dense}--\eqref{eq:densejac}. Use the changed $\m A$ and
 $\m Q_b$ in the latent endpoint, integrated-constraint and GNSS-epoch factors
 of Sections~\ref{sec:latentfactor} and~\ref{sec:timing}, preserving all
 navigation--bias and observation cross-covariances.
-The instantaneous observation Jacobians and correction permissions retain
-their structure and are evaluated at the changed nominal trajectory.
+The instantaneous observation Jacobians retain their structure and are
+evaluated at the changed nominal trajectory. The joint gain retains all
+accepted observation information and state cross-covariances.
 For a held raw gyro input the compensated rate now satisfies
 \begin{equation}
  \dot{\hat{\bw}}_{is}=\dot{\hat{\m b}}_\omega ,
@@ -1581,10 +1638,28 @@ $\dot{\m c}=-\boldsymbol\Lambda\m c+\bnu_c$, would add six error coordinates
 if used on all six sensor axes, taking this design from 21 to 27.
 Such an extension requires demonstrated benefit and distinguishability from
 the available aiding. Replacing the six existing bias dynamics as specified
-here retains 21 coordinates, fixed geometry, and the turn-only correction
-restrictions.
+here retains 21 coordinates, fixed geometry, and the full joint observation
+update.
 
 \begin{thebibliography}{9}
+\bibitem{oan}
+F.~Baklanov, \emph{Loosely coupled INS/GNSS algorithm description
+(InsGnssFilterLoose)}, Open Aided Navigation Project, revision~0.3,
+24 January 2022.
+\href{https://github.com/fedorbaklanov/open-aided-navigation/blob/0d33f229a0abbefeee084cc4306bdc3a47d5862f/demo/insGnssLoose/Documentation_InsGnssFilterLoose.pdf}{Automotive formulation}.
+\url{https://github.com/fedorbaklanov/open-aided-navigation}.
+\bibitem{inslib}
+J.~Zwiener, \emph{INSLIB: A Portable C Library for 3D Navigation State
+Estimation}, version~1.5.0, 12 December 2026; software and
+\emph{Software Architecture and Mathematical Models} manual.
+\href{https://github.com/jnz/INSLIB/blob/1ade619ed3391476a7eb48952078ccdaa009b1ef/doc/INSLIB_manual.tex}{Manual source}.
+\url{https://github.com/jnz/INSLIB}.
+\bibitem{nasa2025}
+J.~R.~Carpenter and C.~N.~D'Souza, editors,
+\emph{Navigation Filter Best Practices}, second edition,
+NASA/TP--2018--219822/Revision, NASA Engineering and Safety Center,
+March 2025. NTRS document 20250002787.
+\url{https://ntrs.nasa.gov/citations/20250002787}.
 \bibitem{farrell2022}
 J.~A.~Farrell, F.~O.~Silva, F.~Rahman and J.~Wendel,
 \emph{Inertial Measurement Unit Error Modeling Tutorial: Inertial Navigation

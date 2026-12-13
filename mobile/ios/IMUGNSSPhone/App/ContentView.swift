@@ -20,10 +20,10 @@ private enum ChartKind: String, CaseIterable, Identifiable {
     case nedVelocity
     case imuAccel
     case imuGyro
-    case ekfVelocity
-    case ekfEuler
-    case ekfGyroCorrection
-    case ekfAccelCorrection
+    case navigationVelocity
+    case navigationEuler
+    case navigationGyroBias
+    case navigationAccelBias
 
     var id: String { rawValue }
 
@@ -33,10 +33,10 @@ private enum ChartKind: String, CaseIterable, Identifiable {
         case .nedVelocity: return "NED Velocity (m/s)"
         case .imuAccel: return "Accel (m/s²)"
         case .imuGyro: return "Gyro (rad/s)"
-        case .ekfVelocity: return "EKF Velocity (m/s)"
-        case .ekfEuler: return "EKF Car Attitude (deg)"
-        case .ekfGyroCorrection: return "EKF Added Gyro Correction (rad/s)"
-        case .ekfAccelCorrection: return "EKF Added Accel Correction (m/s²)"
+        case .navigationVelocity: return "Navigation Velocity (m/s)"
+        case .navigationEuler: return "Navigation Euler (deg)"
+        case .navigationGyroBias: return "Navigation Gyro Correction (rad/s)"
+        case .navigationAccelBias: return "Navigation Accelerometer Correction (m/s²)"
         }
     }
 
@@ -46,10 +46,10 @@ private enum ChartKind: String, CaseIterable, Identifiable {
         case .nedVelocity: return ("Vn", "Ve", "Vd")
         case .imuAccel: return ("Ax", "Ay", "Az")
         case .imuGyro: return ("Gx", "Gy", "Gz")
-        case .ekfVelocity: return ("Vn", "Ve", "Vd")
-        case .ekfEuler: return ("Roll", "Pitch", "Yaw")
-        case .ekfGyroCorrection: return ("b_wx", "b_wy", "b_wz")
-        case .ekfAccelCorrection: return ("b_fx", "b_fy", "b_fz")
+        case .navigationVelocity: return ("Vn", "Ve", "Vd")
+        case .navigationEuler: return ("Roll", "Pitch", "Yaw")
+        case .navigationGyroBias: return ("bgx", "bgy", "bgz")
+        case .navigationAccelBias: return ("bax", "bay", "baz")
         }
     }
 }
@@ -217,7 +217,7 @@ private struct DriveView: View {
 
     private var currentMapHeadingDeg: Double? {
         if showsFusedOutput,
-           let yawDeg = store.ekfEulerHistory.last?.z,
+           let yawDeg = store.navigationEulerHistory.last?.z,
            yawDeg.isFinite {
             return MapFollowPolicy.normalizedHeadingDeg(yawDeg)
         }
@@ -227,8 +227,8 @@ private struct DriveView: View {
 
     private var showsFusedOutput: Bool {
         FusedMapVisibilityPolicy.shouldShowFusedOutput(
-            initialized: store.ekfInitialized,
-            mountReady: store.ekfMountReady
+            initialized: store.navigationInitialized,
+            mountReady: store.navigationMountReady
         )
     }
 
@@ -355,10 +355,10 @@ private struct TopMapStatusBar: View {
                 .lineLimit(1)
             Divider()
                 .frame(height: 18)
-            Image(systemName: store.ekfInitialized ? "checkmark.seal.fill" : "hourglass")
+            Image(systemName: store.navigationInitialized ? "checkmark.seal.fill" : "hourglass")
                 .imageScale(.small)
-                .foregroundStyle(store.ekfInitialized ? Color.accentColor : .orange)
-            Text(store.ekfInitialized ? "Fusion" : "Align")
+                .foregroundStyle(store.navigationInitialized ? Color.accentColor : .orange)
+            Text(store.navigationInitialized ? "Fusion" : "Align")
                 .font(.caption.weight(.semibold))
                 .lineLimit(1)
         }
@@ -538,7 +538,7 @@ private struct DriveTelemetryDrawer: View {
     @State private var selectedTab: DriveTelemetryTab = .metrics
 
     private var fusedSpeedMps: Double? {
-        guard let latest = store.ekfVelocityHistory.last,
+        guard let latest = store.navigationVelocityHistory.last,
               let n = latest.x,
               let e = latest.y,
               let d = latest.z
@@ -629,7 +629,7 @@ private struct DriveTelemetryDrawer: View {
                 case .streams:
                     VehicleMotionStreamPanel(
                         samples: store.vehicleMotionHistory,
-                        isInitialized: store.ekfInitialized
+                        isInitialized: store.navigationInitialized
                     )
                 }
             }
@@ -750,9 +750,9 @@ private struct DriveMetricGrid: View {
     var body: some View {
         VStack(spacing: 8) {
             HStack(spacing: 8) {
-                MetricTile(title: "Pitch", value: format(store.ekfEulerHistory.last?.y, decimals: 1), unit: "deg")
-                MetricTile(title: "Roll", value: format(store.ekfEulerHistory.last?.x, decimals: 1), unit: "deg")
-                MetricTile(title: "Yaw", value: format(store.ekfEulerHistory.last?.z, decimals: 1), unit: "deg")
+                MetricTile(title: "Pitch", value: format(store.navigationEulerHistory.last?.y, decimals: 1), unit: "deg")
+                MetricTile(title: "Roll", value: format(store.navigationEulerHistory.last?.x, decimals: 1), unit: "deg")
+                MetricTile(title: "Yaw", value: format(store.navigationEulerHistory.last?.z, decimals: 1), unit: "deg")
             }
 
             HStack(spacing: 8) {
@@ -1024,7 +1024,7 @@ private struct VehicleMotionStreamPanel: View {
                 .stroke(.white.opacity(0.20), lineWidth: 1)
         )
         .opacity(isInitialized ? 1.0 : 0.55)
-        .accessibilityLabel(isInitialized ? "Vehicle motion stream plot" : "Vehicle motion stream plot waiting for EKF initialization")
+        .accessibilityLabel(isInitialized ? "Vehicle motion stream plot" : "Vehicle motion stream plot waiting for Navigation initialization")
     }
 
     private func latestValue(for trace: Trace) -> Double? {
@@ -1147,10 +1147,10 @@ private struct DriveHeaderPanel: View {
     }
 
     private var subtitle: String {
-        if !store.ekfInitialized {
+        if !store.navigationInitialized {
             return "Automatic alignment"
         }
-        if !store.ekfMountReady {
+        if !store.navigationMountReady {
             return "Mount calibration pending"
         }
         return "Live vehicle motion"
@@ -1183,14 +1183,14 @@ private struct DriveStatusStrip: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 StatusChip(
-                    title: store.ekfInitialized ? "Initialized" : "Aligning",
-                    systemImage: store.ekfInitialized ? "checkmark.seal.fill" : "hourglass",
-                    tint: store.ekfInitialized ? .green : .orange
+                    title: store.navigationInitialized ? "Initialized" : "Aligning",
+                    systemImage: store.navigationInitialized ? "checkmark.seal.fill" : "hourglass",
+                    tint: store.navigationInitialized ? .green : .orange
                 )
                 StatusChip(
-                    title: store.ekfMountReady ? "Mount Ready" : "Mount Pending",
-                    systemImage: store.ekfMountReady ? "mappin.and.ellipse" : "iphone.gen3.radiowaves.left.and.right",
-                    tint: store.ekfMountReady ? .blue : .orange
+                    title: store.navigationMountReady ? "Mount Ready" : "Mount Pending",
+                    systemImage: store.navigationMountReady ? "mappin.and.ellipse" : "iphone.gen3.radiowaves.left.and.right",
+                    tint: store.navigationMountReady ? .blue : .orange
                 )
                 StatusChip(
                     title: gnssQuality.title,
@@ -1290,7 +1290,7 @@ private struct DriveMetricSheet: View {
     let gnssQuality: GNSSQuality
 
     private var fusedSpeedMps: Double? {
-        guard let latest = store.ekfVelocityHistory.last,
+        guard let latest = store.navigationVelocityHistory.last,
               let n = latest.x,
               let e = latest.y,
               let d = latest.z
@@ -1316,7 +1316,7 @@ private struct DriveMetricSheet: View {
                         .lineLimit(2)
                 }
                 Spacer()
-                StatusPill(title: store.ekfInitialized ? "Fusion" : "Align", tint: store.ekfInitialized ? .accentColor : .orange)
+                StatusPill(title: store.navigationInitialized ? "Fusion" : "Align", tint: store.navigationInitialized ? .accentColor : .orange)
             }
 
             PrimaryMotionReadout(
@@ -1396,8 +1396,8 @@ private struct ReviewView: View {
                     valueRow("Route Points", "\(store.gnssRouteHistory.count)")
                     valueRow("Latest Speed (m/s)", format(store.speedMps, decimals: 2))
                     valueRow("Latest hAcc (m)", format(store.horizontalAccuracyM, decimals: 2))
-                    valueRow("Initialized", yesNo(store.ekfInitialized))
-                    valueRow("Mount Ready", yesNo(store.ekfMountReady))
+                    valueRow("Initialized", yesNo(store.navigationInitialized))
+                    valueRow("Mount Ready", yesNo(store.navigationMountReady))
                 }
 
                 Section("Completed Drives") {
@@ -1579,7 +1579,7 @@ private struct DiagnosticsView: View {
             iosVelocityMps: iosVelocity,
             fusedVelocityMps: fusedVelocity,
             iosCourseDeg: comparableCourseDeg,
-            fusedYawDeg: store.ekfEulerHistory.last?.z,
+            fusedYawDeg: store.navigationEulerHistory.last?.z,
             iosAttitudeEulerDeg: iosAttitude,
             fusedEulerDeg: fusedEuler
         )
@@ -1601,7 +1601,7 @@ private struct DiagnosticsView: View {
     }
 
     private var fusedVelocity: NavigationVectorNED? {
-        guard let sample = store.ekfVelocityHistory.last,
+        guard let sample = store.navigationVelocityHistory.last,
               let n = sample.x,
               let e = sample.y,
               let d = sample.z
@@ -1624,7 +1624,7 @@ private struct DiagnosticsView: View {
     }
 
     private var fusedEuler: NavigationVectorNED? {
-        guard let sample = store.ekfEulerHistory.last,
+        guard let sample = store.navigationEulerHistory.last,
               let roll = sample.x,
               let pitch = sample.y,
               let yaw = sample.z
@@ -1637,8 +1637,8 @@ private struct DiagnosticsView: View {
         NavigationStack {
             List {
                 Section("Fusion") {
-                    valueRow("Initialized", yesNo(store.ekfInitialized))
-                    valueRow("Mount Ready", yesNo(store.ekfMountReady))
+                    valueRow("Initialized", yesNo(store.navigationInitialized))
+                    valueRow("Mount Ready", yesNo(store.navigationMountReady))
                     valueRow("Confidence", format(store.fusionConfidence * 100.0, decimals: 0) + "%")
                     valueRow("Vehicle Segment", store.vehicleSegment?.displayTitle ?? "-")
                     valueRow("Fused Latitude", format(store.fusedLatitude, decimals: 7))
@@ -1647,7 +1647,7 @@ private struct DiagnosticsView: View {
                     valueRow("Fused Pe (m)", format(store.fusedPosEastM, decimals: 2))
                     valueRow("Vehicle Forward (m/s)", format(store.vehicleForwardMps, decimals: 2))
                     valueRow("Vehicle Right (m/s)", format(store.vehicleRightMps, decimals: 2))
-                    valueRow("Latest EKF Samples", "\(store.ekfVelocityHistory.count)")
+                    valueRow("Latest Navigation Samples", "\(store.navigationVelocityHistory.count)")
                 }
 
                 Section("Fusion Profiling") {
@@ -1725,7 +1725,7 @@ private struct DeveloperComparisonSection: View {
             valueRow("Ground Speed Error", format(snapshot.groundSpeedErrorMps, decimals: 2) + " m/s")
             valueRow("Course Error", angleText(snapshot.courseErrorDeg))
             valueRow("Attitude dRoll / dPitch / dYaw", vectorText(snapshot.attitudeErrorDeg, decimals: 1, unit: "deg"))
-            Text("Position/velocity references are iOS GNSS-derived states. Course compares only above 2 m/s. Attitude compares Core Motion device attitude against EKF attitude and is frame/mount sensitive.")
+            Text("Position/velocity references are iOS GNSS-derived states. Course compares only above 2 m/s. Attitude compares Core Motion device attitude against Navigation attitude and is frame/mount sensitive.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -1745,6 +1745,7 @@ private struct DeveloperComparisonSection: View {
 
 private struct SettingsView: View {
     @EnvironmentObject private var controls: SettingsControlModel
+    @State private var headingPriorText = ""
 #if DEBUG
     @Binding var developerToolsEnabled: Bool
 #endif
@@ -1825,6 +1826,26 @@ private struct SettingsView: View {
                     } label: {
                         Label("Refresh Sessions", systemImage: "arrow.clockwise")
                     }
+                }
+
+                Section("Navigation initialization") {
+                    valueRow("Initial car heading", state.initialHeadingDegrees.map { String(format: "%.1f° true", $0) } ?? "Not supplied")
+                    TextField("Degrees clockwise from true north", text: $headingPriorText)
+                        .keyboardType(.decimalPad)
+                        .accessibilityIdentifier("initialHeadingPriorField")
+                    HStack {
+                        Button("Apply heading prior") {
+                            controls.setInitialHeadingDegrees(Double(headingPriorText))
+                        }
+                        .disabled(Double(headingPriorText).map { !$0.isFinite || !(0.0..<360.0).contains($0) } ?? true)
+                        Button("Clear") {
+                            headingPriorText = ""
+                            controls.setInitialHeadingDegrees(nil)
+                        }
+                    }
+                    Text("Supply the initial car heading, then start or replay while stationary for gravity initialization. The heading is a local prior; receiver course is not used as an independent heading. Changes apply on the next start.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
 
                 Section("Fusion") {
@@ -2757,14 +2778,14 @@ private struct ChartDetailView: View {
             return store.imuAccelHistory
         case .imuGyro:
             return store.imuGyroHistory
-        case .ekfVelocity:
-            return store.ekfVelocityHistory
-        case .ekfEuler:
-            return store.ekfEulerHistory
-        case .ekfGyroCorrection:
-            return store.ekfGyroCorrectionHistory
-        case .ekfAccelCorrection:
-            return store.ekfAccelCorrectionHistory
+        case .navigationVelocity:
+            return store.navigationVelocityHistory
+        case .navigationEuler:
+            return store.navigationEulerHistory
+        case .navigationGyroBias:
+            return store.navigationGyroBiasHistory
+        case .navigationAccelBias:
+            return store.navigationAccelBiasHistory
         }
     }
 }
@@ -2847,14 +2868,14 @@ private struct TraceChartPanel: View {
     private var scalarSamples: [ScalarSample] {
         let windowed = samples.filter { $0.tSec >= xDomain.lowerBound && $0.tSec <= xDomain.upperBound }
         let maxPoints = 180
-        let ekf: [SensorStore.TimedVec3Sample]
+        let navigation: [SensorStore.TimedVec3Sample]
         if windowed.count > maxPoints {
             let strideN = max(1, windowed.count / maxPoints)
-            ekf = stride(from: 0, to: windowed.count, by: strideN).map { windowed[$0] }
+            navigation = stride(from: 0, to: windowed.count, by: strideN).map { windowed[$0] }
         } else {
-            ekf = windowed
+            navigation = windowed
         }
-        return ekf.compactMap { sample in
+        return navigation.compactMap { sample in
             guard let v = sample[keyPath: component] else { return nil }
             return ScalarSample(tSec: sample.tSec, value: v)
         }

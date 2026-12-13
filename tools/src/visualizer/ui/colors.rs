@@ -15,7 +15,7 @@ pub(super) fn trace_color(name: &str, visuals: &egui::Visuals) -> Color32 {
         return source.component_color(component, visuals);
     }
     if let Some(component) = component {
-        return SeriesColor::Ekf.component_color(Some(component), visuals);
+        return SeriesColor::Navigation.component_color(Some(component), visuals);
     }
     // Miscellaneous diagnostic quantities still get a deterministic identity.
     let key = name.split('[').next().unwrap_or(name).trim();
@@ -65,12 +65,8 @@ fn series_source(name: &str) -> Option<SeriesColor> {
         Some(SeriesColor::Outage)
     } else if name.starts_with("Align") || name.starts_with("coarse alignment") {
         Some(SeriesColor::Align)
-    } else if name.starts_with("EKF")
-        || name.starts_with("ekf")
-        || name.starts_with("Navigation")
-        || name.starts_with("navigation")
-    {
-        Some(SeriesColor::Ekf)
+    } else if name.starts_with("Navigation") || name.starts_with("navigation") {
+        Some(SeriesColor::Navigation)
     } else if name.contains("GNSS") {
         Some(SeriesColor::Gnss)
     } else {
@@ -158,7 +154,7 @@ pub(super) fn event_marker_color(kind: &str, visuals: &egui::Visuals) -> Color32
 #[derive(Clone, Copy)]
 pub(super) enum SeriesColor {
     Reference,
-    Ekf,
+    Navigation,
     Align,
     Gnss,
     Outage,
@@ -174,8 +170,8 @@ impl SeriesColor {
         let colors = match (self, visuals.dark_mode) {
             (Self::Reference, true) => [[205, 214, 228], [164, 186, 183], [189, 177, 202]],
             (Self::Reference, false) => [[75, 88, 105], [74, 103, 98], [100, 83, 112]],
-            (Self::Ekf, true) => [[114, 172, 248], [84, 204, 181], [183, 157, 244]],
-            (Self::Ekf, false) => [[35, 94, 174], [11, 119, 103], [115, 75, 174]],
+            (Self::Navigation, true) => [[114, 172, 248], [84, 204, 181], [183, 157, 244]],
+            (Self::Navigation, false) => [[35, 94, 174], [11, 119, 103], [115, 75, 174]],
             (Self::Align, true) => [[239, 161, 110], [220, 189, 99], [233, 137, 176]],
             (Self::Align, false) => [[157, 76, 35], [131, 99, 16], [166, 58, 104]],
             (Self::Gnss, true) => [[95, 211, 171], [179, 204, 119], [88, 191, 219]],
@@ -195,13 +191,16 @@ mod tests {
     #[test]
     fn outage_route_is_distinct_from_gnss_input_and_navigation_route() {
         for visuals in [egui::Visuals::light(), egui::Visuals::dark()] {
-            let outage = map_trace_color("EKF path during GNSS outage (lon,lat)", &visuals);
+            let outage = map_trace_color("Navigation path during GNSS outage (lon,lat)", &visuals);
             assert_eq!(outage, SeriesColor::Outage.resolve(&visuals));
             assert_ne!(
                 outage,
                 map_trace_color("GNSS-only path (lon,lat)", &visuals)
             );
-            assert_ne!(outage, map_trace_color("EKF path (lon,lat)", &visuals));
+            assert_ne!(
+                outage,
+                map_trace_color("Navigation path (lon,lat)", &visuals)
+            );
         }
     }
 
@@ -209,28 +208,28 @@ mod tests {
     fn component_colors_survive_naming_variants_and_match_uncertainty() {
         for visuals in [egui::Visuals::light(), egui::Visuals::dark()] {
             assert_eq!(
-                trace_color("EKF velN [m/s]", &visuals),
-                trace_color("EKF vN [m/s]", &visuals)
+                trace_color("Navigation velN [m/s]", &visuals),
+                trace_color("Navigation vN [m/s]", &visuals)
             );
             assert_eq!(
-                trace_color("EKF gyro correction X [deg/s]", &visuals),
-                trace_color("EKF gyro correction sigma X [deg/s]", &visuals)
+                trace_color("Navigation gyro correction X [deg/s]", &visuals),
+                trace_color("Navigation gyro correction sigma X [deg/s]", &visuals)
             );
             assert_eq!(
-                trace_color("EKF mount roll [deg]", &visuals),
+                trace_color("Navigation mount roll [deg]", &visuals),
                 trace_color("Navigation filter mount roll [deg]", &visuals)
             );
             assert_ne!(
-                trace_color("EKF mount roll [deg]", &visuals),
+                trace_color("Navigation mount roll [deg]", &visuals),
                 trace_color("Align roll [deg]", &visuals)
             );
             assert_ne!(
-                trace_color("EKF mount roll [deg]", &visuals),
-                trace_color("EKF mount pitch [deg]", &visuals)
+                trace_color("Navigation mount roll [deg]", &visuals),
+                trace_color("Navigation mount pitch [deg]", &visuals)
             );
             assert_ne!(
-                trace_color("EKF mount pitch [deg]", &visuals),
-                trace_color("EKF mount yaw [deg]", &visuals)
+                trace_color("Navigation mount pitch [deg]", &visuals),
+                trace_color("Navigation mount yaw [deg]", &visuals)
             );
         }
     }

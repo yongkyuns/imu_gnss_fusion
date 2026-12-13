@@ -44,7 +44,7 @@ pub(super) enum AnalysisPlot {
     AccelCorrection,
     RawGyro,
     RawAccel,
-    Alignment,
+    Initialization,
     GnssQuality,
     NhcResidual,
     NhcNis,
@@ -70,7 +70,7 @@ impl AnalysisPlot {
         Self::AccelCorrection,
         Self::RawGyro,
         Self::RawAccel,
-        Self::Alignment,
+        Self::Initialization,
         Self::GnssQuality,
         Self::NhcResidual,
         Self::NhcNis,
@@ -96,7 +96,7 @@ impl AnalysisPlot {
             Self::AccelCorrection => "Specific-force correction · m/s²",
             Self::RawGyro => "Measured angular rate · deg/s",
             Self::RawAccel => "Measured specific force · m/s²",
-            Self::Alignment => "Coarse alignment state",
+            Self::Initialization => "Navigation initialization markers",
             Self::GnssQuality => "GNSS carrier-to-noise · dB-Hz",
             Self::NhcResidual => "NHC velocity residual · m/s",
             Self::NhcNis => "NHC normalized innovation",
@@ -114,7 +114,10 @@ impl AnalysisPlot {
                     _ => "yaw",
                 };
                 concat_trace_refs_matching(
-                    [data.ekf_cmp_att.as_slice(), data.orientation.as_slice()],
+                    [
+                        data.navigation_cmp_att.as_slice(),
+                        data.orientation.as_slice(),
+                    ],
                     &[axis],
                 )
             }
@@ -124,7 +127,7 @@ impl AnalysisPlot {
                     Self::PositionEast => &["posE", "pE ", "East"],
                     _ => &["posD", "pD ", "Down"],
                 };
-                concat_trace_refs_matching([data.ekf_cmp_pos.as_slice()], names)
+                concat_trace_refs_matching([data.navigation_cmp_pos.as_slice()], names)
             }
             Self::VelocityNorth | Self::VelocityEast | Self::VelocityDown => {
                 let names: &[&str] = match self {
@@ -132,7 +135,7 @@ impl AnalysisPlot {
                     Self::VelocityEast => &["velE", "vE "],
                     _ => &["velD", "vD "],
                 };
-                concat_trace_refs_matching([data.ekf_cmp_vel.as_slice()], names)
+                concat_trace_refs_matching([data.navigation_cmp_vel.as_slice()], names)
             }
             Self::MountRoll | Self::MountPitch | Self::MountYaw => {
                 let axis = match self {
@@ -142,21 +145,24 @@ impl AnalysisPlot {
                 };
                 concat_trace_refs_matching(
                     [
-                        data.ekf_misalignment.as_slice(),
+                        data.navigation_misalignment.as_slice(),
                         data.align_cmp_att.as_slice(),
                     ],
                     &[axis],
                 )
             }
-            Self::GyroCorrection => trace_refs(&data.ekf_correction_gyro),
-            Self::AccelCorrection => trace_refs(&data.ekf_correction_accel),
+            Self::GyroCorrection => trace_refs(&data.navigation_bias_gyro),
+            Self::AccelCorrection => trace_refs(&data.navigation_bias_accel),
             Self::RawGyro => trace_refs(&data.imu_raw_gyro),
             Self::RawAccel => trace_refs(&data.imu_raw_accel),
-            Self::Alignment => trace_refs(&data.align_flags),
+            Self::Initialization => concat_trace_refs_matching(
+                [data.navigation_cmp_att.as_slice()],
+                &["mount ready", "navigation initialized"],
+            ),
             Self::GnssQuality => trace_refs(&data.sat_cn0),
-            Self::NhcResidual => trace_refs(&data.ekf_nhc_innovation),
-            Self::NhcNis => trace_refs(&data.ekf_nhc_nis),
-            Self::RoadRoughness => trace_refs(&data.ekf_road_roughness),
+            Self::NhcResidual => trace_refs(&data.navigation_nhc_innovation),
+            Self::NhcNis => trace_refs(&data.navigation_nhc_nis),
+            Self::RoadRoughness => trace_refs(&data.navigation_road_roughness),
         };
         traces.retain(|trace| !trace.points.is_empty());
         without_synthetic_reference_aliases(&traces)
@@ -254,6 +260,10 @@ impl Default for WorkspaceState {
 }
 
 impl WorkspaceState {
+    pub fn initialization_incomplete(&self, data: &PlotData) -> bool {
+        self.applied.is_some() && !data.navigation_initialized
+    }
+
     pub fn set_plot_visible(&mut self, plot: AnalysisPlot, visible: bool) {
         if visible && !self.plots.contains(&plot) {
             self.plots.push(plot);
@@ -309,8 +319,8 @@ pub(super) fn recording_range(data: &PlotData) -> Option<[f64; 2]> {
             data.imu_raw_gyro.as_slice(),
             data.imu_raw_accel.as_slice(),
             data.speed.as_slice(),
-            data.ekf_cmp_vel.as_slice(),
-            data.ekf_cmp_att.as_slice(),
+            data.navigation_cmp_vel.as_slice(),
+            data.navigation_cmp_att.as_slice(),
             data.align_cmp_att.as_slice(),
         ]
         .into_iter()
@@ -322,6 +332,40 @@ pub(super) fn recording_range(data: &PlotData) -> Option<[f64; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initialization_outcome_uses_completed_run_metadata_not_visible_traces() {
+        let mut workspace = WorkspaceState::default();
+        let mut data = PlotData {
+            imu_raw_gyro: vec![Trace {
+                name: "Measured angular rate X [deg/s]".into(),
+                points: vec![[0.0, 0.0]],
+            }],
+            ..Default::default()
+        };
+        assert!(!workspace.initialization_incomplete(&data));
+        workspace.applied = Some(RunSnapshot {
+            label: "Recording".into(),
+            settings: "{}".into(),
+        });
+        assert!(workspace.initialization_incomplete(&data));
+        assert_eq!(
+            super::super::state::replay_completion_status(&data),
+            "Replay complete: navigation did not initialize"
+        );
+        // A pending rerun leaves the displayed result's outcome unchanged.
+        workspace.pending = workspace.applied.clone();
+        assert!(workspace.initialization_incomplete(&data));
+        // Output trimming may remove every navigation point after initialization.
+        data.navigation_initialized = true;
+        assert!(data.navigation_cmp_att.is_empty());
+        assert!(!workspace.initialization_incomplete(&data));
+        assert_eq!(
+            super::super::state::replay_completion_status(&data),
+            "Replay complete: navigation initialized"
+        );
+        assert_eq!(data.imu_raw_gyro[0].points, [[0.0, 0.0]]);
+    }
 
     #[test]
     fn layouts_preserve_panel_order_and_selection() {
@@ -366,8 +410,8 @@ mod tests {
             points: points.to_vec(),
         };
         let data = PlotData {
-            ekf_cmp_att: vec![
-                trace("EKF yaw [deg]", &[]),
+            navigation_cmp_att: vec![
+                trace("Navigation yaw [deg]", &[]),
                 trace("Reference yaw [deg]", &[[0.0, 1.0], [1.0, 2.0]]),
                 trace("Reference pitch [deg]", &[[0.0, 5.0]]),
             ],
@@ -375,7 +419,7 @@ mod tests {
                 trace("Synthetic truth yaw [deg]", &[[0.0, 1.0], [1.0, 2.0]]),
                 trace("Synthetic truth pitch [deg]", &[[0.0, 6.0]]),
             ],
-            ekf_correction_gyro: vec![trace("EKF gyro correction X [deg/s]", &[])],
+            navigation_bias_gyro: vec![trace("Navigation gyro correction X [deg/s]", &[])],
             ..Default::default()
         };
         let heading = AnalysisPlot::Heading.traces(&data);
@@ -384,6 +428,6 @@ mod tests {
         assert_eq!(AnalysisPlot::Pitch.traces(&data).len(), 2);
         assert!(AnalysisPlot::GyroCorrection.traces(&data).is_empty());
         // Catalog filtering leaves the data and compatibility keys untouched.
-        assert_eq!(data.ekf_cmp_att.len(), 3);
+        assert_eq!(data.navigation_cmp_att.len(), 3);
     }
 }

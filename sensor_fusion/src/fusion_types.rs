@@ -1,211 +1,218 @@
-//! Public facade types and internal configuration for [`crate::SensorFusion`].
-
-use crate::ProcessNoise;
-use crate::align::{AlignUpdateTrace, AlignWindowSummary};
+//! Typed streaming inputs, configuration and public navigation outputs.
 use crate::diagnostics::FusionState;
+use crate::navigation::measurement::Geometry;
+use crate::navigation::{
+    self, CalibrationPolicy, FilterConfig, InnovationGates, NoiseModel, SpectralDensity,
+};
 
-/// GNSS position rows were rejected by the per-axis sigma gate.
-pub const GNSS_EVENT_POSITION_REJECTED: u32 = 1 << 0;
-/// GNSS velocity rows were rejected by the per-axis sigma gate.
-pub const GNSS_EVENT_VELOCITY_REJECTED: u32 = 1 << 1;
-/// GNSS position rows were rejected after repeated consecutive rejection.
-pub const GNSS_EVENT_POSITION_CONSECUTIVE_REJECTED: u32 = 1 << 2;
-/// GNSS velocity rows were rejected after repeated consecutive rejection.
-pub const GNSS_EVENT_VELOCITY_CONSECUTIVE_REJECTED: u32 = 1 << 3;
-/// GNSS position rows bypassed the gate after a large GNSS update gap.
-pub const GNSS_EVENT_POSITION_GAP_BYPASS: u32 = 1 << 4;
-/// GNSS velocity rows bypassed the gate after a large GNSS update gap.
-pub const GNSS_EVENT_VELOCITY_GAP_BYPASS: u32 = 1 << 5;
-/// GNSS position rows bypassed the gate after reported accuracy improved sharply.
-pub const GNSS_EVENT_POSITION_ACCURACY_BYPASS: u32 = 1 << 6;
-/// GNSS velocity rows bypassed the gate after reported accuracy improved sharply.
-pub const GNSS_EVENT_VELOCITY_ACCURACY_BYPASS: u32 = 1 << 7;
+pub const GNSS_EVENT_POSITION_REJECTED: u32 = 1;
+pub const GNSS_EVENT_VELOCITY_REJECTED: u32 = 2;
 
-/// One timestamped IMU sample in the raw IMU sensor frame `s`.
 #[derive(Clone, Copy, Debug)]
 pub struct ImuSample {
-    /// Sample timestamp, in seconds.
-    pub t_s: f32,
-    /// Angular rate in sensor frame `s`, in radians per second.
+    /// End of the physical interval mean, continuous seconds (not civil UTC).
+    pub t_s: f64,
     pub gyro_radps: [f32; 3],
-    /// Specific force in sensor frame `s`, in meters per second squared.
     pub accel_mps2: [f32; 3],
 }
-
-/// One timestamped GNSS sample in geodetic coordinates with local-NED velocity.
 #[derive(Clone, Copy, Debug)]
 pub struct GnssSample {
-    /// Sample timestamp, in seconds.
-    pub t_s: f32,
-    /// Geodetic latitude, in degrees.
+    /// Receiver acquisition timestamp; packet arrival latency is separate.
+    pub t_s: f64,
     pub lat_deg: f64,
-    /// Geodetic longitude, in degrees.
     pub lon_deg: f64,
-    /// Ellipsoidal height, in meters.
     pub height_m: f64,
-    /// Velocity `[north, east, down]` in the local NED frame at this sample.
+    /// Measured NED velocity. Unobserved components may be NaN.
+    /// Even when the likelihood is unavailable, finite measured horizontal
+    /// speed is used to qualify stationary startup. Unknown speed must be NaN,
+    /// never a zero placeholder; zero means a measured stopped vehicle.
     pub vel_ned_mps: [f32; 3],
-    /// One-sigma position standard deviation for NED axes, in meters.
+    pub velocity_mode: VelocityMode,
     pub pos_std_m: [f32; 3],
-    /// One-sigma velocity standard deviation for NED axes, in meters per second.
     pub vel_std_mps: [f32; 3],
-    /// Optional vehicle yaw/course heading in local NED, in radians clockwise
-    /// from north toward east.
+    /// Supplied velocity covariance overrides the diagonal standard deviations.
+    /// Only the selected dimensions are read; absent components may be NaN.
+    pub velocity_covariance_ned: Option<[[f32; 3]; 3]>,
+    /// Independent car heading, if available (for example dual-antenna heading).
+    /// Ordinary GNSS course is not heading at rest and must not be supplied here.
     pub heading_rad: Option<f32>,
 }
 
-/// Timestamped vehicle speed observation, typically from CAN or wheel speed.
-#[derive(Clone, Copy, Debug)]
-pub struct VehicleSpeedSample {
-    /// Sample timestamp, in seconds.
-    pub t_s: f32,
-    /// Nonnegative speed magnitude, in meters per second.
-    pub speed_mps: f32,
-    /// Direction associated with `speed_mps`.
-    pub direction: VehicleSpeedDirection,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VelocityMode {
+    ThreeDimensional,
+    Horizontal,
+    /// No velocity likelihood. Measured raw horizontal speed, if known, may
+    /// still qualify stationary startup; unknown speed must remain NaN.
+    Unavailable,
 }
 
-/// Direction qualifier for a vehicle-speed sample.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum VehicleSpeedDirection {
-    /// Direction is unknown and may be inferred from the current filter state.
-    #[default]
-    Unknown,
-    /// Speed is forward along vehicle-frame `+X` (forward).
-    Forward,
-    /// Speed is reverse along vehicle-frame `-X`.
-    Reverse,
-}
-
-/// Status returned after each fusion input sample.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Update {
-    /// Single public lifecycle state after this input sample.
-    pub state: FusionState,
-    /// Whether a mount estimate is ready for EKF initialization or propagation.
-    pub mount_ready: bool,
-    /// Whether `mount_ready` changed during this input sample.
-    pub mount_ready_changed: bool,
-    /// Whether public navigation output is currently usable.
-    pub navigation_usable: bool,
-    /// Whether navigation became usable during this input sample.
-    pub navigation_started: bool,
-    /// Mount from the active owner: coarse alignment before handoff, then the
-    /// evolving EKF estimate. Manual mode exposes its seed before navigation.
-    /// Availability does not imply that coarse alignment is ready.
-    ///
-    /// `R(q_cs) = C_cs`, `x_c = C_cs x_s`. Car observations use this
-    /// mount with sensor attitude `q_ns`; propagation uses sensor attitude directly.
-    pub mount_q_cs: Option<[f32; 4]>,
-    /// Bitmask of GNSS rejection/bypass events emitted by this update.
-    pub gnss_event_mask: u32,
-}
-
-/// Last alignment window and update trace captured by [`crate::SensorFusion`].
-#[derive(Clone, Copy, Debug)]
-pub struct AlignDebug {
-    /// Window statistics passed to the align filter.
-    pub window: AlignWindowSummary,
-    /// Detailed alignment update trace for the same window.
-    pub trace: AlignUpdateTrace,
-}
-
-/// Selects how the runtime obtains the physical sensor-to-car mount estimate.
 #[derive(Clone, Copy, Debug)]
 pub enum MountMode {
-    /// Estimate mount internally.
-    ///
-    /// Align provides the initial mount seed; the selected runtime filter then
-    /// estimates its own mount states.
+    /// Gravity supplies an initial tilt seed, with uncertain vehicle bank.
+    /// Mounting yaw must already lie in the local prior's convergence basin.
     Auto,
-    /// Use the supplied sensor-to-car mount quaternion as the EKF mount seed.
-    ///
-    /// The quaternion follows `R(q_cs) = C_cs`, `x_c = C_cs x_s`. This bypasses
-    /// align and initializes EKF residual mount states with a tight prior.
+    /// Sensor-to-car q_cs, scalar-first Hamilton; never the inverse rotation.
     Manual([f32; 4]),
 }
-
-/// Public construction configuration for [`crate::SensorFusion`].
+#[derive(Clone, Copy, Debug)]
+pub struct InitializationConfig {
+    pub mount_mode: MountMode,
+    pub gravity_duration_s: f32,
+    pub max_stationary_speed_mps: f32,
+    pub max_stationary_gyro_radps: f32,
+    pub max_gravity_error_mps2: f32,
+    /// One-sigma residual acceleration during the independent gravity window.
+    /// This physical uncertainty is separate from the stationarity gate above.
+    pub gravity_residual_std_mps2: f32,
+    /// Locally valid car-heading prior at stationary initialization, radians.
+    /// A moving start instead supplies a complete prior through from_prior.
+    pub heading_prior_rad: Option<f32>,
+    /// Independent startup standard deviations in the 21-coordinate block order.
+    /// Position/velocity/car-attitude entries are in local NED; corrections in
+    /// sensor axes and mounting entries in car axes. The initializer maps these
+    /// to sensor-attitude ECEF errors and retains their induced correlations.
+    /// GNSS and initialization geometry add their own induced correlations.
+    pub prior_std: [f32; 21],
+    pub delay_s: f32,
+    pub antenna_height_m: f32,
+    pub rear_axle_distance_m: f32,
+    pub coarse_tilt_sigma_rad: f32,
+    pub minimum_turn_angle_rad: f32,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct TimingConfig {
+    /// Fixed buffering latency. Must cover positive clock offset and packet
+    /// lateness; output epoch explicitly reports this intentional latency.
+    pub buffer_latency_s: f64,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct ConstraintPolicy {
+    /// The deployment profile warrants negligible rear-axle slip/lift.
+    pub rear_axle: bool,
+    /// The deployment profile warrants negligible transverse car angular rate.
+    pub gyro_turn: bool,
+    pub min_turn_rate_radps: f32,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct HealthLimits {
+    pub gnss_stale_s: f32,
+    pub position_sigma_m: f32,
+    pub velocity_sigma_mps: f32,
+    pub attitude_sigma_rad: f32,
+}
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
-    /// Source used for the initial physical sensor-to-car mount estimate.
-    pub mount_mode: MountMode,
+    pub filter: FilterConfig,
+    pub initialization: InitializationConfig,
+    pub timing: TimingConfig,
+    pub constraints: ConstraintPolicy,
+    pub health: HealthLimits,
 }
 
+/// An illustrative SI-unit profile, not an IMU/receiver characterization.
+/// Production deployments provide measured noise intensities and joint priors.
 impl Default for Config {
     fn default() -> Self {
+        let imu = SpectralDensity::diagonal([9e-4, 9e-4, 9e-4, 2.5e-5, 2.5e-5, 2.5e-5])
+            .expect("positive example intensity");
+        let bias_clock =
+            SpectralDensity::diagonal([1e-10, 1e-10, 1e-10, 1e-12, 1e-12, 1e-12, 1e-10])
+                .expect("positive example intensity");
+        let rear_axle =
+            SpectralDensity::diagonal([0.05, 0.05]).expect("positive example intensity");
+        let gyro_turn =
+            SpectralDensity::diagonal([1e-5, 1e-5]).expect("positive example intensity");
         Self {
-            mount_mode: MountMode::Auto,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct NoiseConfig {
-    pub(crate) ekf: ProcessNoise,
-}
-
-impl Default for NoiseConfig {
-    fn default() -> Self {
-        Self {
-            ekf: ProcessNoise {
-                gyro_var: 2.287_311_3e-7 * 10.0_f32,
-                accel_var: 2.450_421_4e-5 * 15.0_f32,
-                gyro_correction_rw_var: 0.0002e-9,
-                accel_correction_rw_var: 0.002e-9,
-                mount_align_rw_var: 0.0,
-                mount_align_rw_var_axes: [0.0; 3],
-                mount_align_rw_var_axes_enabled: false,
+            filter: FilterConfig {
+                noise: NoiseModel {
+                    imu,
+                    bias_clock,
+                    rear_axle,
+                    gyro_turn,
+                },
+                geometry: Geometry::default(),
+                gates: InnovationGates::probability_999(),
+                calibration: CalibrationPolicy::estimate_all(),
+                max_interval_s: 0.1,
+            },
+            initialization: InitializationConfig {
+                mount_mode: MountMode::Auto,
+                gravity_duration_s: 1.0,
+                max_stationary_speed_mps: 0.35,
+                max_stationary_gyro_radps: 0.03,
+                max_gravity_error_mps2: 0.3,
+                gravity_residual_std_mps2: 0.1,
+                heading_prior_rad: None,
+                prior_std: [
+                    10., 10., 15., 1., 1., 1., 0.09, 0.09, 0.18, 0.15, 0.15, 0.15, 0.002, 0.002,
+                    0.002, 0.15, 0.15, 0.18, 0.01, 0.25, 0.5,
+                ],
+                delay_s: 0.,
+                antenna_height_m: 0.,
+                rear_axle_distance_m: 0.,
+                coarse_tilt_sigma_rad: 0.035,
+                minimum_turn_angle_rad: 0.35,
+            },
+            timing: TimingConfig {
+                buffer_latency_s: 0.1,
+            },
+            constraints: ConstraintPolicy {
+                rear_axle: true,
+                gyro_turn: true,
+                min_turn_rate_radps: 0.03,
+            },
+            health: HealthLimits {
+                gnss_stale_s: 5.,
+                position_sigma_m: 30.,
+                velocity_sigma_mps: 3.,
+                attitude_sigma_rad: 0.2,
             },
         }
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct RuntimeConfig {
-    pub(crate) noise: NoiseConfig,
-    pub(crate) attitude_roll_init_sigma_rad: f32,
-    pub(crate) attitude_pitch_init_sigma_rad: f32,
-    pub(crate) yaw_init_sigma_rad: f32,
-    pub(crate) gyro_correction_init_sigma_radps: f32,
-    pub(crate) accel_correction_init_sigma_mps2: f32,
-    pub(crate) mount_roll_pitch_init_sigma_rad: f32,
-    pub(crate) mount_roll_init_sigma_rad: f32,
-    pub(crate) mount_pitch_init_sigma_rad: f32,
-    pub(crate) mount_init_sigma_rad: f32,
-    pub(crate) use_align_mount_covariance_on_seed: bool,
-    pub(crate) r_car_vel_y: f32,
-    pub(crate) r_car_vel_z: f32,
-    pub(crate) r_car_roll_prior: f32,
-    pub(crate) nhc_update_period_s: f32,
-    pub(crate) align_handoff_delay_s: f32,
-    pub(crate) r_vehicle_speed: f32,
-    pub(crate) r_zero_vel: f32,
-    pub(crate) yaw_init_speed_mps: f32,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuntimeError {
+    Filter(navigation::FilterError),
+    InvalidConfiguration,
+    InvalidInput,
+    NonMonotonicInput,
+    BufferFull,
+    ObservationTooLate,
+    MultipleFixesInAperture,
+    RequiresInitialization,
+    ImuGap,
+}
+impl From<navigation::FilterError> for RuntimeError {
+    fn from(error: navigation::FilterError) -> Self {
+        Self::Filter(error)
+    }
 }
 
-impl Default for RuntimeConfig {
-    fn default() -> Self {
-        Self {
-            noise: NoiseConfig::default(),
-            attitude_roll_init_sigma_rad: 2.0_f32.to_radians(),
-            attitude_pitch_init_sigma_rad: 2.0_f32.to_radians(),
-            yaw_init_sigma_rad: 6.0_f32.to_radians(),
-            gyro_correction_init_sigma_radps: 0.125_f32.to_radians(),
-            accel_correction_init_sigma_mps2: 0.15,
-            mount_roll_pitch_init_sigma_rad: 1.2_f32.to_radians(),
-            mount_roll_init_sigma_rad: 1.7_f32.to_radians(),
-            mount_pitch_init_sigma_rad: 1.2_f32.to_radians(),
-            mount_init_sigma_rad: 6.0_f32.to_radians(),
-            use_align_mount_covariance_on_seed: true,
-            r_car_vel_y: 0.5,
-            r_car_vel_z: 0.5,
-            r_car_roll_prior: 0.1,
-            nhc_update_period_s: 0.1,
-            align_handoff_delay_s: 0.0,
-            r_vehicle_speed: 0.04,
-            r_zero_vel: 0.0,
-            yaw_init_speed_mps: 0.0,
-        }
-    }
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Update {
+    pub state: FusionState,
+    pub mount_ready: bool,
+    pub mount_ready_changed: bool,
+    pub navigation_usable: bool,
+    pub navigation_started: bool,
+    pub mount_q_cs: Option<[f32; 4]>,
+    pub gnss_event_mask: u32,
+    pub error: Option<RuntimeError>,
+}
+
+/// Presentation snapshot. Local position/velocity/attitude use the fixed initial
+/// NED anchor; covariance is transformed with every cross-block retained.
+/// This is computed on demand, not a second persistent navigation state.
+#[derive(Clone, Copy, Debug)]
+pub struct NavigationSolution {
+    pub epoch_s: f64,
+    pub position_ned_m: [f32; 3],
+    pub velocity_n: [f32; 3],
+    pub q_nc: [f32; 4],
+    pub mount_q_cs: [f32; 4],
+    pub accelerometer_correction: [f32; 3],
+    pub gyro_correction: [f32; 3],
+    pub covariance: [[f32; 21]; 21],
 }

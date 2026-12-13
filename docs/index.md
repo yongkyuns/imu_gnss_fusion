@@ -20,16 +20,7 @@ The public GitHub Pages site has two entry points:
 - [interactive visualizer](https://yongkyuns.github.io/imu_gnss_fusion/): the wasm web app at the site root.
 - documentation: this Sphinx/Furo site under `/docs/`.
 
-The core runtime accepts timestamped raw IMU samples in the sensor frame, GNSS position and NED velocity samples, and optional vehicle-speed observations. It can run with a caller-supplied sensor-to-car mounting quaternion or estimate the mount internally before EKF initialization.
-
-```{figure} _static/diagrams/overall-runtime-architecture.svg
-:alt: Overall project architecture showing data inputs, replay tooling, reusable Rust runtimes, visualizers, and iOS app.
-:class: framed
-
-Offline and realtime sources are normalized into the `sensor_fusion` input
-contract. Fusion records drive host outputs directly; `road_events` is an
-optional downstream consumer of fusion-derived vehicle-motion samples.
-```
+The runtime accepts physical IMU interval means in sensor axes and GNSS position/velocity. One ECEF navigation filter estimates mounting, additive IMU corrections, clock offset and installed geometry. Applications supply a joint prior or use the qualified local startup path; coarse alignment and navigation retain the same state and covariance.
 
 ```{figure} _static/screenshots/web-visualizer-overview.png
 :alt: Browser visualizer showing replay plots and a map trace.
@@ -45,7 +36,7 @@ The browser visualizer is the fastest way to inspect replay outputs, map traces,
 Hosted recordings can be replayed directly in the browser. The workflow shows a
 selected iOS drive, the replay result, map trace inspection, hover/cursor
 interaction, and the analysis tabs used to inspect motion, mount, sensors,
-events, and EKF diagnostics.
+events, and navigation diagnostics.
 ```
 
 ```{toctree}
@@ -64,16 +55,12 @@ codebase-guide
 filter-algorithms
 api-and-conventions
 algorithms/frames
-algorithms/ekf
-algorithms/runtime-ekf
-algorithms/ekf-matrices
-algorithms/mount-states
-algorithms/align
+algorithms/navigation-filter
+algorithms/initialization
 algorithms/observability
-algorithms/roll-observability
 reference/prior-work
 runtime-state-and-persistence
-ekf-diagnostics
+navigation-diagnostics
 ```
 
 ```{toctree}
@@ -111,7 +98,7 @@ data/hosted-datasets
 :caption: Developer Reference
 
 testing
-development/generated-models
+development/symbolic-validation
 development/ci
 development/datasets
 development/embedded-performance

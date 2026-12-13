@@ -23,22 +23,13 @@ final class FusionTimingPolicyTests: XCTestCase {
         ))
     }
 
-    func testProcessingDateMaintainsMonotonicFilterTimestamps() {
-        let previous = Date(timeIntervalSince1970: 10.0)
-        let newer = Date(timeIntervalSince1970: 10.5)
-        let older = Date(timeIntervalSince1970: 9.5)
-
-        XCTAssertEqual(
-            FusionTimingPolicy.processingDate(for: newer, after: previous),
-            newer
-        )
-        XCTAssertEqual(
-            FusionTimingPolicy.processingDate(for: older, after: previous),
-            previous.addingTimeInterval(FusionTimingPolicy.timestampEpsilonSec)
-        )
-        XCTAssertEqual(
-            FusionTimingPolicy.processingDate(for: previous, after: previous),
-            previous.addingTimeInterval(FusionTimingPolicy.timestampEpsilonSec)
-        )
+    func testFixedLagEpochMatchingRetainsDistinctAcquisitionSamples() {
+        let origin = Date(timeIntervalSince1970: 1_000_000_000.0)
+        let first = origin.addingTimeInterval(0.001)
+        let rebuilt = origin.addingTimeInterval(first.timeIntervalSince(origin))
+        let next = origin.addingTimeInterval(0.002)
+        XCTAssertTrue(FusionTimingPolicy.isSamePhysicalEpoch(first, rebuilt))
+        XCTAssertFalse(FusionTimingPolicy.isSamePhysicalEpoch(first, next))
+        XCTAssertFalse(FusionTimingPolicy.isSamePhysicalEpoch(first, origin))
     }
 }

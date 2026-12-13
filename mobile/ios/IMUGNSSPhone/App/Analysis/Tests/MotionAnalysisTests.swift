@@ -239,24 +239,6 @@ final class MotionAnalysisTests: XCTestCase {
 
         XCTAssertEqual(FusionGnssEvents.positionRejected.rawValue, SENSOR_FUSION_GNSS_EVENT_POSITION_REJECTED)
         XCTAssertEqual(FusionGnssEvents.velocityRejected.rawValue, SENSOR_FUSION_GNSS_EVENT_VELOCITY_REJECTED)
-        XCTAssertEqual(
-            FusionGnssEvents.positionConsecutiveRejected.rawValue,
-            SENSOR_FUSION_GNSS_EVENT_POSITION_CONSECUTIVE_REJECTED
-        )
-        XCTAssertEqual(
-            FusionGnssEvents.velocityConsecutiveRejected.rawValue,
-            SENSOR_FUSION_GNSS_EVENT_VELOCITY_CONSECUTIVE_REJECTED
-        )
-        XCTAssertEqual(FusionGnssEvents.positionGapBypass.rawValue, SENSOR_FUSION_GNSS_EVENT_POSITION_GAP_BYPASS)
-        XCTAssertEqual(FusionGnssEvents.velocityGapBypass.rawValue, SENSOR_FUSION_GNSS_EVENT_VELOCITY_GAP_BYPASS)
-        XCTAssertEqual(
-            FusionGnssEvents.positionAccuracyBypass.rawValue,
-            SENSOR_FUSION_GNSS_EVENT_POSITION_ACCURACY_BYPASS
-        )
-        XCTAssertEqual(
-            FusionGnssEvents.velocityAccuracyBypass.rawValue,
-            SENSOR_FUSION_GNSS_EVENT_VELOCITY_ACCURACY_BYPASS
-        )
 
         XCTAssertEqual(RoadEventDetection.Kind.harshAcceleration.rawValue, 1)
         XCTAssertEqual(RoadEventDetection.Kind.harshBraking.rawValue, 2)
