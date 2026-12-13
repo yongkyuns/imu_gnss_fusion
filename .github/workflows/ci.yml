@@ -44,7 +44,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libudev-dev pkg-config
+          sudo apt-get install -y libudev-dev pkg-config mesa-vulkan-drivers
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -65,6 +65,21 @@ jobs:
         run: |
           cargo test -p sensor_fusion --test navigation_theory --locked
           cargo test -p fusion_tools --release --test navigation_recorded --locked -- --ignored --nocapture
+
+      - name: Render evaluation workspace
+        if: runner.os == 'Linux'
+        env:
+          XDG_RUNTIME_DIR: ${{ runner.temp }}
+        run: cargo test -p fusion_tools --lib render_workspace_screenshots --locked -- --ignored --nocapture
+
+      - name: Upload evaluation workspace screenshots
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: evaluation-workspace-screenshots
+          path: target/visual-qa/workspace-*.png
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Test workspace
         run: cargo test --workspace --locked
@@ -228,6 +243,11 @@ jobs:
           mkdir -p target/pages-site/docs
           rsync -a target/docs-html/ target/pages-site/docs/
           touch target/pages-site/.nojekyll
+
+      - name: Configure public demo map provider
+        env:
+          MAPBOX_PUBLIC_TOKEN: ${{ secrets.MAPBOX_PUBLIC_TOKEN }}
+        run: node scripts/write_pages_config.mjs --site-dir target/pages-site
 
       - name: Validate Pages static artifact
         run: node scripts/validate_pages_static.mjs --site-dir target/pages-site --require-wasm --require-docs

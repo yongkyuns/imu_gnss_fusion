@@ -1,11 +1,24 @@
 //! Map-centered workspace. Layouts arrange the same plot and map renderers.
 
 use eframe::egui;
+use egui::containers::menu::{MenuButton, MenuConfig};
 
 use super::App;
 use super::plots::{PlotRenderOptions, draw_workspace_plot_spec, plot_spec};
 use super::workspace_state::{AnalysisPlot, WorkspaceLayout};
 use crate::visualizer::model::Page;
+
+fn settings_menu(
+    ui: &mut egui::Ui,
+    label: impl Into<egui::WidgetText>,
+    contents: impl FnOnce(&mut egui::Ui),
+) {
+    // The menu default closes on every click, including clicks that focus an editor.
+    let label: egui::WidgetText = label.into();
+    MenuButton::new(label)
+        .config(MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside))
+        .ui(ui, contents);
+}
 
 impl App {
     pub(super) fn plot_render_options(&self) -> PlotRenderOptions<'_> {
@@ -35,11 +48,17 @@ impl App {
     }
 
     pub(super) fn draw_plot_picker(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button(format!("Plots · {}", self.workspace.plots.len()), |ui| {
-            ui.set_min_width(260.0);
-            ui.add(egui::TextEdit::singleline(&mut self.workspace.plot_search).hint_text("Find a plot"));
-            let search = self.workspace.plot_search.to_lowercase();
-            egui::ScrollArea::vertical().max_height(390.0).show(ui, |ui| {
+        settings_menu(
+            ui,
+            format!("Plots · {}", self.workspace.plots.len()),
+            |ui| {
+                ui.set_min_width(260.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.workspace.plot_search)
+                        .hint_text("Find a plot"),
+                );
+                let search = self.workspace.plot_search.to_lowercase();
+                egui::ScrollArea::vertical().max_height(390.0).show(ui, |ui| {
                 for plot in AnalysisPlot::ALL {
                     if !plot.title().to_lowercase().contains(&search) { continue; }
                     let mut selected = self.workspace.plots.contains(&plot);
@@ -49,31 +68,35 @@ impl App {
                     if response.changed() {
                         self.workspace.set_plot_visible(plot, selected);
                         self.page = Page::Overview;
-                        if selected && self.workspace.layout == WorkspaceLayout::MapOnly { self.workspace.layout = WorkspaceLayout::MapAndPlots; }
                     }
                 }
             });
-            ui.separator();
-            ui.horizontal(|ui| {
-                if ui.button("Default plots").clicked() {
-                    self.workspace.plots = vec![AnalysisPlot::Heading, AnalysisPlot::MountPitch];
-                    self.workspace.focused_plot = None;
-                    self.workspace.layout = WorkspaceLayout::MapAndPlots;
-                    self.page = Page::Overview;
-                }
-                if ui.button("Hide plots").clicked() { self.workspace.plots.clear(); self.workspace.focused_plot = None; }
-            });
-        });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button("Default plots").clicked() {
+                        self.workspace.reset_default_plots();
+                        self.page = Page::Overview;
+                        ui.close();
+                    }
+                    if ui.button("Hide plots").clicked() {
+                        self.workspace.plots.clear();
+                        self.workspace.focused_plot = None;
+                        ui.close();
+                    }
+                });
+            },
+        );
     }
 
     pub(super) fn draw_layout_picker(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button("Layout", |ui| {
+        settings_menu(ui, "Layout", |ui| {
             for layout in WorkspaceLayout::ALL {
                 if ui
                     .selectable_value(&mut self.workspace.layout, layout, layout.label())
-                    .changed()
+                    .clicked()
                 {
                     self.page = Page::Overview;
+                    ui.close();
                 }
             }
             ui.separator();
@@ -93,7 +116,7 @@ impl App {
     }
 
     pub(super) fn draw_layer_picker(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button("Layers", |ui| {
+        settings_menu(ui, "Layers", |ui| {
             ui.strong("Estimates and reference");
             ui.checkbox(&mut self.show_navigation, "Navigation filter");
             ui.checkbox(&mut self.show_reference, "Reference / synthetic truth");
@@ -315,7 +338,8 @@ impl App {
                 self.shared_cursor_t_s = None;
             }
         }
-        egui::TopBottomPanel::bottom("recording_timeline").frame(egui::Frame::new().fill(self.ui_theme.palette().surface).inner_margin(egui::Margin::symmetric(14,8))).show(ctx, |ui| {
+        let available_rect = ctx.available_rect();
+        let timeline = egui::TopBottomPanel::bottom("recording_timeline").frame(egui::Frame::new().fill(self.ui_theme.palette().surface).inner_margin(egui::Margin::symmetric(14,8))).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.strong("Timeline").on_hover_text(if self.has_itow {
                     "GNSS time of week, in seconds"
@@ -330,7 +354,7 @@ impl App {
                     self.workspace.pinned_t_s = if self.workspace.pinned_t_s.is_some() { None } else { Some(time) };
                     if self.workspace.pinned_t_s.is_none() { self.shared_cursor_t_s = None; }
                 }
-                ui.menu_button("Interval", |ui| {
+                settings_menu(ui, "Interval", |ui| {
                     let mut range = self.workspace.time_range.unwrap_or([start,end]);
                     let from_changed = ui.horizontal(|ui| { ui.label("From"); ui.add(egui::DragValue::new(&mut range[0]).range(start..=end).suffix(" s")).changed() }).inner;
                     let to_changed = ui.horizontal(|ui| { ui.label("To"); ui.add(egui::DragValue::new(&mut range[1]).range(start..=end).suffix(" s")).changed() }).inner;
@@ -345,6 +369,16 @@ impl App {
                 if self.workspace.focused_plot.is_some() && ui.small_button("Show all plots").clicked() { self.workspace.focused_plot=None; }
             });
         });
+        // A bottom panel starts at its cached height (one row on its first pass).
+        // If our wrapped rows change that height, egui initially grows it downward.
+        // Reuse its measured height in the next pass before fitting the map above it.
+        let timeline_rect = timeline.response.rect;
+        if timeline_rect.height() <= available_rect.height()
+            && (timeline_rect.bottom() - available_rect.bottom()).abs()
+                > ctx.pixels_per_point().recip()
+        {
+            ctx.request_discard("timeline height changed");
+        }
         if let Some(time) = self.workspace.pinned_t_s {
             self.shared_cursor_t_s = Some(time);
             self.update_inspector_cursor_t_s = Some(time);

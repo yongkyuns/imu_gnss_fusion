@@ -44,6 +44,7 @@
     <script>
       window.IMU_GNSS_FUSION_CONFIG = window.IMU_GNSS_FUSION_CONFIG || {};
     </script>
+    <script src="./config.js"></script>
     <script src="./local-config.js"></script>
     <script type="module">
       const status = document.getElementById("status");
@@ -59,22 +60,26 @@
       window.visualViewport?.addEventListener("scroll", updateVisualViewportSize, { passive: true });
       const mapboxTokenStorageKey = "imu_gnss_fusion.mapbox_token";
       const themeStorageKey = "imu_gnss_fusion.theme";
+      const publicMapboxToken = (value) => {
+        const token = String(value || "").trim();
+        return /^pk\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token) ? token : "";
+      };
       window.__imuGnssFusionInitialMapboxToken = () => {
-        const queryToken = new URLSearchParams(window.location.search).get("mapbox_token") || "";
+        const queryToken = new URLSearchParams(window.location.search).get("mapbox_token");
+        if (queryToken !== null) return publicMapboxToken(queryToken);
+        const storedToken = window.localStorage.getItem(mapboxTokenStorageKey);
+        // An empty saved value explicitly selects OpenStreetMap after reload.
+        if (storedToken !== null) return publicMapboxToken(storedToken);
         const config = {
           ...(window.IMU_GNSS_FUSION_CONFIG || {}),
           ...(window.IMU_GNSS_FUSION_LOCAL_CONFIG || {}),
         };
-        const configToken = String(config.mapboxToken || config.mapbox_token || "").trim();
-        const storedToken = window.localStorage.getItem(mapboxTokenStorageKey) || "";
-        return queryToken || configToken || storedToken;
+        return publicMapboxToken(config.mapboxToken || config.mapbox_token);
       };
-      window.__imuGnssFusionRememberMapboxToken = (token) => {
-        if (token) {
-          window.localStorage.setItem(mapboxTokenStorageKey, token);
-        } else {
-          window.localStorage.removeItem(mapboxTokenStorageKey);
-        }
+      window.__imuGnssFusionRememberMapboxToken = (value) => {
+        const token = String(value || "").trim();
+        if (token && !publicMapboxToken(token)) return;
+        window.localStorage.setItem(mapboxTokenStorageKey, token);
       };
       window.__imuGnssFusionInitialTheme = () => {
         const queryTheme = new URLSearchParams(window.location.search).get("theme") || "";

@@ -25,6 +25,7 @@ pub struct UiPalette {
     pub text: Color32,
     pub muted_text: Color32,
     pub outline: Color32,
+    pub control_outline: Color32,
     pub accent: Color32,
     pub on_accent: Color32,
     pub selection: Color32,
@@ -48,13 +49,14 @@ impl UiTheme {
     pub fn palette(self) -> UiPalette {
         match self {
             Self::Dark => UiPalette {
-                canvas: Color32::from_rgb(19, 23, 29),
-                surface: Color32::from_rgb(26, 31, 39),
-                raised: Color32::from_rgb(35, 42, 52),
-                hover: Color32::from_rgb(43, 51, 63),
+                canvas: Color32::from_rgb(20, 23, 28),
+                surface: Color32::from_rgb(27, 31, 37),
+                raised: Color32::from_rgb(34, 39, 47),
+                hover: Color32::from_rgb(43, 50, 60),
                 text: Color32::from_rgb(234, 239, 246),
                 muted_text: Color32::from_rgb(166, 178, 194),
-                outline: Color32::from_rgb(62, 74, 90),
+                outline: Color32::from_rgb(47, 55, 66),
+                control_outline: Color32::from_rgb(68, 81, 98),
                 accent: Color32::from_rgb(239, 139, 94),
                 on_accent: Color32::from_rgb(38, 22, 15),
                 selection: Color32::from_rgb(66, 39, 29),
@@ -66,11 +68,12 @@ impl UiTheme {
             Self::Light => UiPalette {
                 canvas: Color32::from_rgb(244, 246, 249),
                 surface: Color32::from_rgb(255, 255, 255),
-                raised: Color32::from_rgb(235, 239, 244),
-                hover: Color32::from_rgb(224, 230, 238),
+                raised: Color32::from_rgb(239, 242, 246),
+                hover: Color32::from_rgb(229, 234, 241),
                 text: Color32::from_rgb(31, 40, 53),
                 muted_text: Color32::from_rgb(80, 93, 112),
-                outline: Color32::from_rgb(192, 202, 214),
+                outline: Color32::from_rgb(215, 222, 231),
+                control_outline: Color32::from_rgb(175, 189, 207),
                 accent: Color32::from_rgb(177, 69, 31),
                 on_accent: Color32::WHITE,
                 selection: Color32::from_rgb(255, 234, 224),
@@ -174,6 +177,7 @@ fn build_visuals(theme: UiTheme) -> Visuals {
     // their own foregrounds instead of inheriting a single global override.
     visuals.override_text_color = None;
     visuals.weak_text_color = Some(palette.muted_text);
+    visuals.disabled_alpha = if theme == UiTheme::Dark { 0.58 } else { 0.64 };
     visuals.panel_fill = palette.canvas;
     visuals.window_fill = palette.surface;
     visuals.faint_bg_color = palette.raised;
@@ -198,11 +202,12 @@ fn build_visuals(theme: UiTheme) -> Visuals {
     ] {
         widget.corner_radius = CornerRadius::same(5);
         widget.expansion = 0.0;
-        widget.bg_stroke = Stroke::new(1.0_f32, palette.outline);
+        widget.bg_stroke = Stroke::new(1.0_f32, palette.control_outline);
         widget.fg_stroke = Stroke::new(1.0_f32, palette.text);
     }
     visuals.widgets.noninteractive.bg_fill = palette.surface;
     visuals.widgets.noninteractive.weak_bg_fill = palette.surface;
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, palette.outline);
     visuals.widgets.inactive.bg_fill = palette.raised;
     visuals.widgets.inactive.weak_bg_fill = palette.raised;
     visuals.widgets.hovered.bg_fill = palette.hover;

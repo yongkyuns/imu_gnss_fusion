@@ -22,11 +22,12 @@ use crate::visualizer::pipeline::synthetic::{
 use crate::visualizer::pipeline::{FusionTuningConfig, GnssOutageConfig};
 use crate::visualizer::theme::{UiDensity, UiTheme};
 
-use super::runtime::create_app;
+use super::runtime::{DEFAULT_UI_SCALE, create_app};
 use super::workspace_state::{AnalysisPlot, WorkspaceLayout};
 use super::{App, ReplayState};
 
 const VIEWPORT: [u32; 2] = [1440, 1024];
+const WEB_VIEWPORT: [u32; 2] = [1536, 726];
 const SCENARIO: &str = "\
 initial lat=32 lon=120 alt=20 speed=0 yaw=0 pitch=0 roll=0
 wait 20s
@@ -66,6 +67,10 @@ fn synthetic_result() -> Result<(PlotData, ReplayState)> {
         filter_cfg,
         gnss_outages,
     )?;
+    anyhow::ensure!(
+        data.navigation_initialized,
+        "synthetic visual fixture must initialize from its independent heading prior"
+    );
     Ok((
         data,
         ReplayState {
@@ -117,6 +122,10 @@ fn recorded_result() -> Result<(PlotData, ReplayState)> {
         filter_cfg,
         gnss_outages,
     )?;
+    anyhow::ensure!(
+        data.navigation_initialized,
+        "recorded visual fixture must initialize from its supplied reference heading and mount"
+    );
     Ok((
         data,
         ReplayState {
@@ -152,17 +161,29 @@ fn settled_frame(app: &mut App, context: &egui::Context, viewport: [u32; 2]) -> 
     let mut output = egui::FullOutput::default();
     let mut frame = eframe::Frame::_new_kittest();
     for index in 0..4 {
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(viewport[0] as f32, viewport[1] as f32),
-            )),
-            time: Some(index as f64 / 60.0),
-            ..Default::default()
-        };
+        let input = viewport_input(viewport, index as f64 / 60.0);
         output.append(context.run(input, |ctx| app.update(ctx, &mut frame)));
     }
+    assert!((output.pixels_per_point - DEFAULT_UI_SCALE).abs() < f32::EPSILON);
     output
+}
+
+fn viewport_input(viewport: [u32; 2], time: f64) -> egui::RawInput {
+    // Match a browser at 100% zoom and DPR 1; egui's own scale is applied by create_app.
+    let mut input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(viewport[0] as f32, viewport[1] as f32) / DEFAULT_UI_SCALE,
+        )),
+        time: Some(time),
+        ..Default::default()
+    };
+    input
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .native_pixels_per_point = Some(1.0);
+    input
 }
 
 fn input_frame(
@@ -172,20 +193,13 @@ fn input_frame(
     events: Vec<egui::Event>,
 ) -> egui::FullOutput {
     *tick += 1;
-    let input = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(VIEWPORT[0] as f32, VIEWPORT[1] as f32),
-        )),
-        time: Some(1.0 + *tick as f64 / 30.0),
-        events,
-        ..Default::default()
-    };
+    let mut input = viewport_input(VIEWPORT, 1.0 + *tick as f64 / 30.0);
+    input.events = events;
     let mut frame = eframe::Frame::_new_kittest();
     context.run(input, |ctx| app.update(ctx, &mut frame))
 }
 
-fn painted_label_center(output: &egui::FullOutput, label: &str) -> egui::Pos2 {
+fn painted_label_position(output: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
     fn find(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
         match shape {
             egui::Shape::Text(text) if text.galley.text() == label => {
@@ -195,12 +209,13 @@ fn painted_label_center(output: &egui::FullOutput, label: &str) -> egui::Pos2 {
             _ => None,
         }
     }
-    output
-        .shapes
-        .iter()
-        .find_map(|shape| {
-            find(&shape.shape, label).filter(|position| shape.clip_rect.contains(*position))
-        })
+    output.shapes.iter().find_map(|shape| {
+        find(&shape.shape, label).filter(|position| shape.clip_rect.contains(*position))
+    })
+}
+
+fn painted_label_center(output: &egui::FullOutput, label: &str) -> egui::Pos2 {
+    painted_label_position(output, label)
         .unwrap_or_else(|| panic!("Visible label not found: {label}"))
 }
 
@@ -342,6 +357,124 @@ fn pinned_cursor_stays_fixed_while_hover_tooltip_inspects_another_time() -> Resu
 }
 
 #[test]
+fn workspace_editors_keep_popups_open_while_searching_and_adjusting() -> Result<()> {
+    let (data, replay) = synthetic_result()?;
+    let (mut app, context) = workspace(data, replay, UiTheme::Dark, WorkspaceLayout::MapAndPlots);
+    let mut output = settled_frame(&mut app, &context, VIEWPORT);
+    let mut tick = 0;
+
+    let position = painted_label_center(&output, "Plots · 2");
+    output = click_at(&mut app, &context, &mut tick, position);
+    let position = painted_label_center(&output, "Find a plot");
+    click_at(&mut app, &context, &mut tick, position);
+    assert!(
+        egui::Popup::is_any_open(&context),
+        "clicking the search field must leave its popup open"
+    );
+    input_frame(
+        &mut app,
+        &context,
+        &mut tick,
+        vec![egui::Event::Text("roll".to_owned())],
+    );
+    output = input_frame(&mut app, &context, &mut tick, Vec::new());
+    assert_eq!(app.workspace.plot_search, "roll");
+    assert!(egui::Popup::is_any_open(&context));
+    assert!(painted_label_position(&output, "Car roll · deg").is_some());
+    assert!(painted_label_position(&output, "Mount roll · deg").is_some());
+    assert!(painted_label_position(&output, "Car pitch · deg").is_none());
+    output = click_at(&mut app, &context, &mut tick, egui::pos2(400.0, 65.0));
+    assert!(
+        !egui::Popup::is_any_open(&context),
+        "outside click dismisses"
+    );
+    assert_eq!(app.workspace.plot_search, "roll");
+
+    let position = painted_label_center(&output, "Layout");
+    output = click_at(&mut app, &context, &mut tick, position);
+    let value_label = format!("{:.0} px", app.workspace.plot_height);
+    let position = painted_label_center(&output, &value_label);
+    click_at(&mut app, &context, &mut tick, position);
+    assert!(egui::Popup::is_any_open(&context));
+    input_frame(
+        &mut app,
+        &context,
+        &mut tick,
+        vec![egui::Event::Text("260".to_owned())],
+    );
+    output = input_frame(&mut app, &context, &mut tick, Vec::new());
+    assert_eq!(app.workspace.plot_height, 260.0);
+    assert!(painted_label_position(&output, "Plot columns").is_some());
+    assert!(egui::Popup::is_any_open(&context));
+    output = click_at(&mut app, &context, &mut tick, egui::pos2(400.0, 65.0));
+
+    let position = painted_label_center(&output, "Interval");
+    output = click_at(&mut app, &context, &mut tick, position);
+    let [start, end] = app.workspace.recording_range.expect("recording range");
+    let from_y = painted_label_center(&output, "From").y;
+    let position = output
+        .shapes
+        .iter()
+        .find_map(|clipped| {
+            let egui::Shape::Text(text) = &clipped.shape else {
+                return None;
+            };
+            let position = text.visual_bounding_rect().center();
+            let number = text.galley.text().strip_suffix(" s")?.parse::<f64>().ok()?;
+            ((position.y - from_y).abs() < 2.0
+                && (number - start).abs() < 0.01
+                && clipped.clip_rect.contains(position))
+            .then_some(position)
+        })
+        .expect("visible From numeric editor, independent of scale-dependent decimal precision");
+    click_at(&mut app, &context, &mut tick, position);
+    assert!(egui::Popup::is_any_open(&context));
+    input_frame(
+        &mut app,
+        &context,
+        &mut tick,
+        vec![egui::Event::Text("12".to_owned())],
+    );
+    output = input_frame(&mut app, &context, &mut tick, Vec::new());
+    assert_eq!(app.workspace.time_range, Some([12.0, end]));
+    assert!(egui::Popup::is_any_open(&context));
+    let position = painted_label_center(&output, "Whole recording");
+    output = click_at(&mut app, &context, &mut tick, position);
+    assert_eq!(app.workspace.time_range, None);
+    assert!(
+        !egui::Popup::is_any_open(&context),
+        "explicit final actions still dismiss their popup"
+    );
+
+    let position = painted_label_center(&output, "Layers");
+    output = click_at(&mut app, &context, &mut tick, position);
+    let position = painted_label_center(&output, "Road event types");
+    click_at(&mut app, &context, &mut tick, position);
+    for _ in 0..4 {
+        output = input_frame(&mut app, &context, &mut tick, Vec::new());
+    }
+    let previous = app.event_visibility.show_speed_bump;
+    let position = painted_label_center(&output, "Speed bumps");
+    click_at(&mut app, &context, &mut tick, position);
+    assert_ne!(app.event_visibility.show_speed_bump, previous);
+    assert!(egui::Popup::is_any_open(&context));
+    input_frame(
+        &mut app,
+        &context,
+        &mut tick,
+        vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert!(!egui::Popup::is_any_open(&context), "Escape dismisses");
+    Ok(())
+}
+
+#[test]
 fn workspace_controls_respond_to_pointer_and_keyboard_input() -> Result<()> {
     let (data, replay) = synthetic_result()?;
     let (mut app, context) = workspace(data, replay, UiTheme::Dark, WorkspaceLayout::MapAndPlots);
@@ -449,11 +582,187 @@ fn workspace_controls_respond_to_pointer_and_keyboard_input() -> Result<()> {
     output = click_at(&mut app, &context, &mut tick, position);
     assert!(app.workspace.pinned_t_s.is_some());
     let position = painted_label_center(&output, "Pinned");
-    click_at(&mut app, &context, &mut tick, position);
+    output = click_at(&mut app, &context, &mut tick, position);
     assert_eq!(
         app.active_cursor(),
         None,
         "Pinned control should release cursor in Map focus"
+    );
+    let position = painted_label_center(&output, "Plots · 3");
+    output = click_at(&mut app, &context, &mut tick, position);
+    let position = painted_label_center(&output, "Default plots");
+    output = click_at(&mut app, &context, &mut tick, position);
+    assert_eq!(app.workspace.layout, WorkspaceLayout::SideBySide);
+    assert_eq!(
+        app.workspace.plots,
+        [AnalysisPlot::Heading, AnalysisPlot::MountPitch]
+    );
+    assert!(!egui::Popup::is_any_open(&context));
+
+    let position = painted_label_center(&output, "Layout");
+    output = click_at(&mut app, &context, &mut tick, position);
+    let position = painted_label_center(&output, "Map focus");
+    output = click_at(&mut app, &context, &mut tick, position);
+    let position = painted_label_center(&output, "Plots · 2");
+    output = click_at(&mut app, &context, &mut tick, position);
+    let position = painted_label_center(&output, "Car roll · deg");
+    click_at(&mut app, &context, &mut tick, position);
+    assert_eq!(app.workspace.layout, WorkspaceLayout::SideBySide);
+    assert!(app.workspace.plots.contains(&AnalysisPlot::Roll));
+    Ok(())
+}
+
+#[test]
+fn compact_workspace_time_axes_paint_distinct_numeric_ticks() -> Result<()> {
+    fn text_shapes<'a>(shape: &'a egui::Shape, output: &mut Vec<&'a egui::epaint::TextShape>) {
+        match shape {
+            egui::Shape::Text(text) => output.push(text),
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    text_shapes(shape, output);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let (data, replay) = synthetic_result()?;
+    let (mut app, context) = workspace(data, replay, UiTheme::Dark, WorkspaceLayout::default());
+    crate::visualizer::theme::apply(&context, UiDensity::Compact, UiTheme::Dark);
+    let output = settled_frame(&mut app, &context, WEB_VIEWPORT);
+    let mut labels = Vec::new();
+    for clipped in &output.shapes {
+        let mut texts = Vec::new();
+        text_shapes(&clipped.shape, &mut texts);
+        labels.extend(texts.into_iter().filter_map(|text| {
+            let rect = text.visual_bounding_rect();
+            clipped.clip_rect.contains(rect.center()).then_some((
+                text.galley.text(),
+                rect,
+                clipped.clip_rect,
+            ))
+        }));
+    }
+    let time_axes: Vec<_> = labels
+        .iter()
+        .filter(|(text, _, _)| *text == "Time · s")
+        .collect();
+    assert_eq!(time_axes.len(), 2, "both default plot axes must be visible");
+    for (_, axis_rect, clip_rect) in time_axes {
+        let mut ticks: Vec<f64> = labels
+            .iter()
+            .filter(|(_, rect, clip)| {
+                clip == clip_rect
+                    && rect.center().y < axis_rect.top()
+                    && rect.center().y > axis_rect.top() - 2.0 * axis_rect.height()
+            })
+            .filter_map(|(text, _, _)| text.parse::<f64>().ok())
+            .collect();
+        ticks.sort_by(f64::total_cmp);
+        ticks.dedup();
+        assert!(
+            ticks.len() >= 3,
+            "time axis at {axis_rect:?} must paint several distinct numeric ticks, found {ticks:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn first_geographic_frame_uses_the_requested_scaled_viewport_for_route_fit() -> Result<()> {
+    // Keep this ordinary test independent of network access and tile credentials.
+    struct OfflineTiles;
+    impl walkers::sources::TileSource for OfflineTiles {
+        fn tile_url(&self, _tile_id: walkers::TileId) -> String {
+            String::new()
+        }
+
+        fn attribution(&self) -> walkers::sources::Attribution {
+            walkers::sources::TileSource::attribution(&walkers::sources::OpenStreetMap)
+        }
+    }
+
+    let (data, replay) = recorded_result()?;
+    let (mut app, context) = workspace(data, replay, UiTheme::Dark, WorkspaceLayout::default());
+    crate::visualizer::theme::apply(&context, UiDensity::Compact, UiTheme::Dark);
+    app.map_tiles = walkers::HttpTiles::new(OfflineTiles, context.clone());
+    assert!(app.workspace.recenter_requested);
+    let input = viewport_input(WEB_VIEWPORT, 0.0);
+    let expected_rect = input.screen_rect.expect("fixture viewport");
+    let mut frame = eframe::Frame::_new_kittest();
+    let output = context.run(input, |ctx| app.update(ctx, &mut frame));
+    assert_eq!(context.input(egui::InputState::content_rect), expected_rect);
+    assert!((output.pixels_per_point - DEFAULT_UI_SCALE).abs() < f32::EPSILON);
+    assert!(!app.workspace.recenter_requested);
+    let pixel_tolerance = output.pixels_per_point.recip();
+    let timeline_rect =
+        egui::containers::panel::PanelState::load(&context, egui::Id::new("recording_timeline"))
+            .expect("timeline panel was drawn")
+            .rect;
+    assert!(
+        expected_rect
+            .expand(pixel_tolerance)
+            .contains_rect(timeline_rect),
+        "the first visible timeline must fit inside the viewport: {timeline_rect:?} vs {expected_rect:?}"
+    );
+    assert!(
+        painted_label_position(
+            &output,
+            "Click a trace to pin · Arrow keys step · Esc releases"
+        )
+        .is_some(),
+        "the timeline's second row must be visible on the first frame"
+    );
+    // The map legend uses the same clip rectangle as its route painter.
+    let map_rect = output
+        .shapes
+        .iter()
+        .find_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) if text.galley.text() == "Input GNSS" => {
+                Some(clipped.clip_rect)
+            }
+            _ => None,
+        })
+        .expect("map source legend was painted");
+    assert!(
+        expected_rect
+            .expand(pixel_tolerance)
+            .contains_rect(map_rect)
+            && map_rect.bottom() <= timeline_rect.top() + pixel_tolerance,
+        "the map must fit above the complete timeline: {map_rect:?} vs {timeline_rect:?}"
+    );
+    let projector = walkers::Projector::new(map_rect, &app.map_memory, app.map_center);
+    // fitted_route_view reserves 48 logical points on each side of the route.
+    let route_rect = map_rect.shrink(48.0).expand(pixel_tolerance);
+    for trace in &app.data.navigation_map {
+        for &[lon, lat] in &trace.points {
+            if lon.is_finite() && lat.is_finite() {
+                let point = projector.project(walkers::lon_lat(lon, lat)).to_pos2();
+                assert!(
+                    route_rect.contains(point),
+                    "the first route fit must retain its viewport padding: {} at {point:?} outside {route_rect:?}",
+                    trace.name
+                );
+            }
+        }
+    }
+    let first_zoom = app.map_memory.zoom();
+    let first_center = app.map_center;
+
+    for index in 1..4 {
+        let _ = context.run(viewport_input(WEB_VIEWPORT, index as f64 / 60.0), |ctx| {
+            app.update(ctx, &mut frame);
+        });
+    }
+    app.workspace.recenter_requested = true;
+    let _ = context.run(viewport_input(WEB_VIEWPORT, 4.0 / 60.0), |ctx| {
+        app.update(ctx, &mut frame);
+    });
+    assert_eq!(app.map_center, first_center);
+    assert!(
+        (app.map_memory.zoom() - first_zoom).abs() < 0.02,
+        "initial route fit must match the fit after viewport settling: {first_zoom} vs {}",
+        app.map_memory.zoom()
     );
     Ok(())
 }
@@ -473,8 +782,11 @@ fn workspace_layouts_produce_finite_visible_geometry() -> Result<()> {
             WorkspaceLayout::SideBySide,
             WorkspaceLayout::MapOnly,
         ] {
-            for viewport in [VIEWPORT, [1024, 768]] {
+            for viewport in [VIEWPORT, [1024, 768], [640, 800], WEB_VIEWPORT] {
                 let (mut app, context) = workspace(data.clone(), replay.clone(), theme, layout);
+                if viewport == WEB_VIEWPORT {
+                    crate::visualizer::theme::apply(&context, UiDensity::Compact, theme);
+                }
                 let output = settled_frame(&mut app, &context, viewport);
                 let primitives = context.tessellate(output.shapes, output.pixels_per_point);
                 assert!(!primitives.is_empty(), "workspace did not paint");
@@ -523,8 +835,11 @@ fn render_workspace_screenshots() -> Result<()> {
             (WorkspaceLayout::MapAndPlots, "map-plots"),
             (WorkspaceLayout::SideBySide, "side-by-side"),
         ] {
-            for viewport in [VIEWPORT, [1024, 768]] {
+            for viewport in [VIEWPORT, [1024, 768], WEB_VIEWPORT] {
                 let (mut app, context) = workspace(data.clone(), replay.clone(), theme, layout);
+                if viewport == WEB_VIEWPORT {
+                    crate::visualizer::theme::apply(&context, UiDensity::Compact, theme);
+                }
                 let output = settled_frame(&mut app, &context, viewport);
                 let path = output_dir.join(format!(
                     "workspace-{theme_name}-{layout_name}-{}x{}.png",
@@ -550,8 +865,9 @@ fn render_geographic_workspace_screenshots() -> Result<()> {
             data.clone(),
             replay.clone(),
             theme,
-            WorkspaceLayout::MapAndPlots,
+            WorkspaceLayout::default(),
         );
+        crate::visualizer::theme::apply(&context, UiDensity::Compact, theme);
         app.map_tiles = super::maps::map_tiles_from_token("", theme, context.clone());
         app.workspace.pinned_t_s = Some(70.0);
         app.workspace.select_range(Some([45.0, 105.0]));
@@ -563,31 +879,47 @@ fn render_geographic_workspace_screenshots() -> Result<()> {
         // Give the actual map provider time to fetch and decode tiles. A failed
         // provider still renders the real geographic overlay for inspection.
         for index in 0..240 {
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(VIEWPORT[0] as f32, VIEWPORT[1] as f32),
-                )),
-                time: Some(index as f64 / 20.0),
-                ..Default::default()
-            };
+            let input = viewport_input(WEB_VIEWPORT, index as f64 / 20.0);
             output.append(context.run(input, |ctx| app.update(ctx, &mut frame)));
             std::thread::sleep(Duration::from_millis(50));
         }
-        let path = output_dir.join(format!("workspace-geographic-{theme_name}.png"));
+        let path = output_dir.join(format!(
+            "workspace-geographic-{theme_name}-{}x{}.png",
+            WEB_VIEWPORT[0], WEB_VIEWPORT[1]
+        ));
         let tile_texture_updates = output
             .textures_delta
             .set
             .iter()
             .filter(|(id, _)| *id != egui::TextureId::Managed(0))
             .count();
-        renderer.save(&context, output, VIEWPORT, &path)?;
+        renderer.save(&context, output, WEB_VIEWPORT, &path)?;
         println!(
             "Rendered {} (tile texture updates: {}, provider requests in progress: {})",
             path.display(),
             tile_texture_updates,
             app.map_tiles.stats().in_progress
         );
+        if theme == UiTheme::Dark {
+            app.map_color_source = super::maps::MapColorSource::Speed;
+            let mut metric_output = egui::FullOutput::default();
+            for index in 240..244 {
+                metric_output.append(
+                    context.run(viewport_input(WEB_VIEWPORT, index as f64 / 20.0), |ctx| {
+                        app.update(ctx, &mut frame)
+                    }),
+                );
+            }
+            let metric_path = output_dir.join(format!(
+                "workspace-geographic-{theme_name}-speed-{}x{}.png",
+                WEB_VIEWPORT[0], WEB_VIEWPORT[1]
+            ));
+            renderer.save(&context, metric_output, WEB_VIEWPORT, &metric_path)?;
+            println!(
+                "Rendered {} (speed color scale with selected interval 45–105 s)",
+                metric_path.display()
+            );
+        }
     }
     Ok(())
 }

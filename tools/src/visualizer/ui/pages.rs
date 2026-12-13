@@ -294,10 +294,7 @@ impl App {
                                     plot_spec(
                                         "Mount Orientation · Roll, Pitch, Yaw",
                                         concat_trace_refs_matching(
-                                            [
-                                                self.data.navigation_misalignment.as_slice(),
-                                                self.data.align_cmp_att.as_slice(),
-                                            ],
+                                            [self.data.navigation_misalignment.as_slice()],
                                             &["roll [deg]", "pitch [deg]", "yaw [deg]"],
                                         ),
                                         true,
@@ -765,7 +762,8 @@ impl App {
         if !self.show_navigation {
             map_traces.retain(|t| !t.name.contains("Navigation"));
         }
-        if std::mem::take(&mut self.workspace.recenter_requested)
+        if !ui.ctx().will_discard()
+            && std::mem::take(&mut self.workspace.recenter_requested)
             && let Some((center, zoom)) = super::maps::fitted_route_view(&map_traces, size)
         {
             self.map_center = center;
@@ -809,7 +807,10 @@ impl App {
             .show_navigation
             .then(|| map_color_series(&self.data, self.map_color_source))
             .flatten();
+        let attribution = self.map_tiles.attribution();
+        let basemap = BasemapTheme::new(self.ui_theme, &attribution);
         let track = TrackOverlay {
+            palette: basemap.palette(),
             traces: map_traces,
             headings,
             cursor_samples,
@@ -820,7 +821,6 @@ impl App {
             cursor_t_s,
             selected_range: self.workspace.time_range,
         };
-        let attribution = self.map_tiles.attribution();
         let _map_response = ui.add_sized(
             size,
             Map::new(
@@ -828,7 +828,7 @@ impl App {
                 &mut self.map_memory,
                 self.map_center,
             )
-            .with_plugin(BasemapTheme::new(self.ui_theme, &attribution))
+            .with_plugin(basemap)
             .with_plugin(track)
             .double_click_to_zoom(true),
         );
@@ -915,7 +915,7 @@ impl App {
             .allow_scroll(true)
             .allow_boxed_zoom(true)
             .allow_axis_zoom_drag(true);
-        if std::mem::take(&mut self.workspace.recenter_requested) {
+        if !ui.ctx().will_discard() && std::mem::take(&mut self.workspace.recenter_requested) {
             plot = plot.reset();
         }
         plot.show(ui, |plot_ui| {

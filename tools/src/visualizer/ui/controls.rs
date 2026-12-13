@@ -314,6 +314,7 @@ impl App {
                     };
                     egui::ComboBox::from_id_salt("web_real_data_select")
                         .selected_text(selected_text)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                         .show_ui(ui, |ui| {
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.workspace.dataset_search)
@@ -321,11 +322,16 @@ impl App {
                             );
                             ui.separator();
                             ui.label(egui::RichText::new("Local files").strong());
-                            ui.selectable_value(
-                                &mut self.web_real_data_source,
-                                WebRealDataSource::DroppedCsv,
-                                "Dropped CSV files",
-                            );
+                            if ui
+                                .selectable_value(
+                                    &mut self.web_real_data_source,
+                                    WebRealDataSource::DroppedCsv,
+                                    "Dropped CSV files",
+                                )
+                                .clicked()
+                            {
+                                ui.close();
+                            }
                             let groups = ["UBX/reference datasets", "iOS recordings"];
                             for group in groups {
                                 let mut showed_group = false;
@@ -354,6 +360,7 @@ impl App {
                                         self.web_real_data_source =
                                             WebRealDataSource::ManifestDataset;
                                         self.web_datasets.selected = idx;
+                                        ui.close();
                                     }
                                 }
                             }

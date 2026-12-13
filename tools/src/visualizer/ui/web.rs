@@ -23,6 +23,7 @@ use crate::visualizer::stats::map_center_from_traces;
 use crate::visualizer::theme::UiTheme;
 
 use super::App;
+use super::runtime::is_public_mapbox_token;
 use super::state::{DataOrigin, NamedText};
 
 pub(super) const WEB_MAX_POINTS_PER_TRACE: usize = 2500;
@@ -809,26 +810,29 @@ pub(super) fn js_error_string(value: JsValue) -> String {
 }
 
 pub(super) fn web_initial_mapbox_token() -> String {
-    let Some(window) = eframe::web_sys::window() else {
-        return web_query_value_raw("mapbox_token").unwrap_or_default();
-    };
-    let Ok(value) = Reflect::get(
-        window.as_ref(),
-        &JsValue::from_str("__imuGnssFusionInitialMapboxToken"),
-    ) else {
-        return web_query_value_raw("mapbox_token").unwrap_or_default();
-    };
-    let Some(function) = value.dyn_ref::<Function>() else {
-        return web_query_value_raw("mapbox_token").unwrap_or_default();
-    };
-    function
-        .call0(&JsValue::NULL)
-        .ok()
+    let token = eframe::web_sys::window()
+        .and_then(|window| {
+            Reflect::get(
+                window.as_ref(),
+                &JsValue::from_str("__imuGnssFusionInitialMapboxToken"),
+            )
+            .ok()
+        })
+        .and_then(|value| value.dyn_into::<Function>().ok())
+        .and_then(|function| function.call0(&JsValue::NULL).ok())
         .and_then(|value| value.as_string())
-        .unwrap_or_else(|| web_query_value_raw("mapbox_token").unwrap_or_default())
+        .unwrap_or_else(|| web_query_value_raw("mapbox_token").unwrap_or_default());
+    if is_public_mapbox_token(&token) {
+        token.trim().to_owned()
+    } else {
+        String::new()
+    }
 }
 
 pub(super) fn web_remember_mapbox_token(token: &str) {
+    if !token.trim().is_empty() && !is_public_mapbox_token(token) {
+        return;
+    }
     let Some(window) = eframe::web_sys::window() else {
         return;
     };

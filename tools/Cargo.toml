@@ -16,6 +16,7 @@ eframe = { version = "0.33.3", default-features = false, features = [
     "x11",
 ] }
 egui = "0.33.3"
+egui_extras = { version = "0.33.3", default-features = false, features = ["svg"] }
 egui_plot = "0.34.1"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 sensor_fusion = { path = "../sensor_fusion", default-features = false }
