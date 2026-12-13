@@ -423,7 +423,7 @@ impl App {
                     hovered_t_s = draw_analysis_sections_page(
                         ui,
                         "Diagnostics",
-                        "Alignment windows and update contributions.",
+                        "Alignment windows and corrections in vehicle-local axes.",
                         vec![
                             plot_section(
                                 "Align Internals",
@@ -440,17 +440,17 @@ impl App {
                                         true,
                                     ),
                                     plot_spec(
-                                        "Align Roll Update Contributions",
+                                        "Align Local Roll Corrections",
                                         trace_refs(&self.data.align_roll_contrib),
                                         true,
                                     ),
                                     plot_spec(
-                                        "Align Pitch Update Contributions",
+                                        "Align Local Pitch Corrections",
                                         trace_refs(&self.data.align_pitch_contrib),
                                         true,
                                     ),
                                     plot_spec(
-                                        "Align Yaw Update Contributions",
+                                        "Align Local Yaw Corrections",
                                         trace_refs(&self.data.align_yaw_contrib),
                                         true,
                                     ),
@@ -895,7 +895,7 @@ impl App {
                     for marker in markers {
                         plot_ui.points(
                             Points::new(format!("{} cursor", marker.name), vec![marker.point])
-                                .radius(5.0)
+                                .radius(5.0_f32)
                                 .color(marker.color),
                         );
                     }

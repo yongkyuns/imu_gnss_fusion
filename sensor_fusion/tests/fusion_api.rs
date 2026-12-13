@@ -33,8 +33,8 @@ fn manual_mount_initializes_ekf_from_gnss_with_live_mount_prior() {
     assert!(upd.navigation_started);
     let ekf = system.ekf().unwrap();
     let expected_var = (3.0_f32.to_radians()).powi(2);
-    for i in 15..18 {
-        assert_eq!(ekf.p[i][i], expected_var);
+    for (i, row) in ekf.p.iter().enumerate().skip(15) {
+        assert_eq!(row[i], expected_var);
     }
 }
 
@@ -390,8 +390,8 @@ fn zero_velocity_update_does_not_inject_mount_error() {
         raw.nominal.ve = -0.3;
         raw.nominal.vd = 0.2;
         raw.p = [[0.0; 18]; 18];
-        for i in 0..18 {
-            raw.p[i][i] = 0.1;
+        for (i, row) in raw.p.iter_mut().enumerate() {
+            row[i] = 0.1;
         }
         raw.p[3][15] = 0.02;
         raw.p[15][3] = 0.02;
