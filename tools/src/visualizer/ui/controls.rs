@@ -51,7 +51,16 @@ impl App {
                             self.tuning_panel = Some(TuningPanel::Initialization);
                         }
                     });
-                    ui.label("Automatic startup requires qualified stationary IMU samples and an independent initial heading. Raw and reference data remain available.");
+                    ui.label("Automatic startup needs a stationary gravity window followed by informative IMU/GNSS motion. Raw and reference data remain available.");
+                }
+                if let Some(warning) = self.workspace.navigation_health_warning(&self.data) {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.colored_label(self.ui_theme.palette().warning, "Navigation degraded");
+                        if ui.button("Measurement diagnostics").clicked() {
+                            self.page = Page::Diagnostics;
+                        }
+                    });
+                    ui.label(warning);
                 }
                 ui.add_space(3.0);
                 ui.horizontal_wrapped(|ui| {

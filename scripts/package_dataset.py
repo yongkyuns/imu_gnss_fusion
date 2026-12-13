@@ -438,6 +438,20 @@ def normalize_newline(text: str) -> str:
     return normalized if normalized.endswith("\n") else normalized + "\n"
 
 
+def valid_gnss_header(header: list[str]) -> bool:
+    required = GNSS_HEADER[:13]
+    optional = header[len(required):]
+    fields = set(optional)
+    covariance = fields.intersection(GNSS_COVARIANCE_COLUMNS)
+    return (
+        header[:len(required)] == required
+        and len(fields) == len(optional)
+        and fields <= {"heading_rad", "course_rad", "independent_heading_rad", *GNSS_COVARIANCE_COLUMNS}
+        and not {"heading_rad", "course_rad"} <= fields
+        and (not covariance or covariance == set(GNSS_COVARIANCE_COLUMNS))
+    )
+
+
 def validate_csv(text: str, expected_header: list[str], name: str) -> CsvStats:
     rows = csv.reader(text.splitlines())
     try:
@@ -445,9 +459,7 @@ def validate_csv(text: str, expected_header: list[str], name: str) -> CsvStats:
     except StopIteration as exc:
         raise ValueError(f"{name} is empty") from exc
     is_gnss = expected_header == GNSS_HEADER
-    if header != expected_header and not (
-        is_gnss and header == GNSS_HEADER + GNSS_COVARIANCE_COLUMNS
-    ):
+    if not (valid_gnss_header(header) if is_gnss else header == expected_header):
         raise ValueError(f"{name} header mismatch: expected {','.join(expected_header)}")
 
     count = 0
@@ -463,7 +475,7 @@ def validate_csv(text: str, expected_header: list[str], name: str) -> CsvStats:
         except ValueError as exc:
             raise ValueError(f"{name}:{line_number} contains a non-numeric value") from exc
         for column, value in enumerate(values):
-            optional = header[column] == "heading_rad" or (
+            optional = header[column] in ("heading_rad", "course_rad", "independent_heading_rad") or (
                 is_gnss and column in (4, 5, 6, 10, 11, 12)
             )
             if not math.isfinite(value) and not (optional and math.isnan(value)):

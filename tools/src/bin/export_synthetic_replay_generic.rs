@@ -81,7 +81,8 @@ fn main() -> Result<()> {
                 args.gnss_vel_std_mps as f64,
                 args.gnss_vel_std_mps as f64,
             ],
-            heading_rad: None,
+            course_rad: None,
+            independent_heading_rad: None,
         })
         .collect::<Vec<_>>();
     write_samples(&args.out_dir, &imu_samples, &gnss_samples)?;

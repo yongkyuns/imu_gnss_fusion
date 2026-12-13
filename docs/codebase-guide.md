@@ -10,6 +10,7 @@
 | Heun prediction and analytic derivatives | `sensor_fusion/src/navigation/prediction.rs` |
 | Measurement-specific models | `sensor_fusion/src/navigation/measurement/` |
 | Stationary prior refinement | `sensor_fusion/src/navigation/initialization.rs` |
+| Automatic gravity and motion acquisition | `sensor_fusion/src/navigation/initialization/motion.rs` and its private `geometry` module |
 | Joint noise assembly and physical epochs | `sensor_fusion/src/navigation/filter.rs` |
 | Innovation editing and full joint gain | `sensor_fusion/src/navigation/estimation.rs` |
 | UDU factors and triangular solves | `sensor_fusion/src/navigation/covariance.rs` |

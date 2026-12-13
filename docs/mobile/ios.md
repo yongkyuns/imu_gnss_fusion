@@ -34,11 +34,13 @@ for sources that provide one; see [](../api-and-conventions.md).
 
 ## Startup and lifecycle
 
-Automatic bootstrap needs current qualified stationary data and an independent
-heading or heading prior inside the local prior's convergence basin. It does
-not substitute a course derived from moving GNSS velocity. A known installation or
-an externally established prior should enter through the supplied-prior path.
-An arbitrary phone orientation is not guaranteed to initialize globally.
+Automatic bootstrap first requires qualified stationary data, then informative
+IMU/GNSS velocity changes to determine sensor yaw. It supports arbitrary fixed
+sensor orientation, including an inverted installation. The initial direction
+of vehicle travel must match the configured forward/reverse assumption. The
+receiver course at rest is not a heading observation. A trip that begins moving
+without a gravity qualification interval needs a supplied prior. Mounting must
+remain rigid during acquisition and subsequent navigation.
 
 Use the runtime's error and usability fields to decide whether to display
 navigation. A stream-end call flushes queued intervals. It does not justify

@@ -130,7 +130,8 @@ pub fn build_synthetic_replay_input(
                 vel_ned_mps,
                 pos_std_m: gps_noise.pos_std_m,
                 vel_std_mps: gps_noise.vel_std_mps,
-                heading_rad: None,
+                course_rad: None,
+                independent_heading_rad: None,
             })
         })
         .collect::<Vec<_>>();
@@ -277,7 +278,8 @@ fn build_synthetic_plot_data_impl(
                 vel_ned_mps,
                 pos_std_m: gps_noise.pos_std_m,
                 vel_std_mps: gps_noise.vel_std_mps,
-                heading_rad: None,
+                course_rad: None,
+                independent_heading_rad: None,
             })
         })
         .collect::<Vec<_>>();
@@ -740,10 +742,9 @@ mod tests {
     }
 
     #[test]
-    fn synthetic_replay_without_heading_preserves_raw_and_truth_inputs() -> Result<()> {
-        // Cover both retained stationary startup history and history cleared
-        // by subsequent motion. Neither is a completed navigation prior.
-        for motion in ["wait 3s", "wait 2s\naccelerate 1.0m/s^2 for 1s"] {
+    fn synthetic_replay_without_yaw_excitation_preserves_raw_and_truth_inputs() -> Result<()> {
+        // Rest and negligible motion do not supply an informative yaw prior.
+        for motion in ["wait 3s", "wait 2s\naccelerate 0.01m/s^2 for 1s"] {
             let mut data = build_synthetic_plot_data(
                 &short_scenario(motion),
                 VisualizerMountMode::Auto,
@@ -770,14 +771,14 @@ mod tests {
     }
 
     #[test]
-    fn synthetic_replay_with_heading_reports_an_actual_flushed_solution() -> Result<()> {
+    fn synthetic_replay_with_known_mount_and_heading_reports_a_flushed_solution() -> Result<()> {
         let mut profile = FusionTuningConfig::default();
-        // The controlled scenario declares this known initial heading. The
-        // production builder must not infer it from the reference or course.
+        // This controlled supplied-prior scenario declares both its mounting
+        // and independent heading. Automatic mounting instead waits for motion.
         profile.initialization.heading_prior_rad = Some(0.0);
         let mut data = build_synthetic_plot_data(
             &short_scenario("wait 3s"),
-            VisualizerMountMode::Auto,
+            VisualizerMountMode::Manual,
             profile,
             GnssOutageConfig::default(),
         )?;

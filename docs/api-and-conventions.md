@@ -9,7 +9,7 @@ use SI units except explicitly named latitude/longitude degree fields.
 | Entry point | Caller supplies |
 | --- | --- |
 | `SensorFusion::from_prior(config, state, prior, epoch_s)` | A characterized profile, local nominal state, joint UDU prior and exact initial epoch. This is the primary embedded initialization path. |
-| `SensorFusion::with_config(config)` | A profile for bounded streaming and the qualified stationary/heading bootstrap. Returns a validation result. |
+| `SensorFusion::with_config(config)` | A profile for bounded streaming, gravity/motion acquisition and supplied-prior startup. Returns a validation result. |
 | `NavigationFilter::new(config, state, prior, epoch_s)` | The same physical prior, with interval association and applicability already owned by the caller. |
 
 `Config` is hierarchical and immutable after creation:
@@ -174,9 +174,11 @@ continues to describe sensor attitude in ECEF.
 `navigation()` exposes read-only access to the ECEF core. The filter itself does
 not reanchor when displacement grows.
 
-`from_prior` imposes no stationary-motion assumption. Automatic bootstrap remains
-local and requires current qualified stationary data plus independent
-`GnssSample.heading_rad` or `initialization.heading_prior_rad`. GNSS course is
-not used for that bootstrap. Moving startup or an unavailable heading needs a
-supplied prior; arbitrary unknown orientation is not identified globally. See
+`from_prior` imposes no stationary-motion assumption. Automatic startup obtains
+sensor tilt from qualified stationary gravity, then sensor yaw from matched IMU
+and GNSS velocity changes. Moving rear-point velocity determines mounting yaw
+under the configured initial forward/reverse assumption, with its shared noise
+retained. A known mounting and independent `GnssSample.heading_rad` or
+`initialization.heading_prior_rad` can instead start from a local prior while
+stationary. Course at rest never supplies heading. See
 [](algorithms/initialization.md) and [](runtime-state-and-persistence.md).

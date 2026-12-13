@@ -38,6 +38,23 @@ REFERENCE_MOTION_CSV = """t_s,wx_radps,wy_radps,wz_radps,ax_mps2,ay_mps2,az_mps2
 
 
 class PackageDatasetTests(unittest.TestCase):
+    def test_named_independent_heading_columns_preserve_legacy_layouts(self) -> None:
+        base = package_dataset.GNSS_HEADER[:13]
+        values = ["0", "43", "-79", "120", "0", "0", "0", "3", "3", "5", "0.5", "0.6", "0.7"]
+        for fields, angles in [
+            ([], []),
+            (["heading_rad"], ["0"]),
+            (["course_rad"], ["NaN"]),
+            (["independent_heading_rad"], ["0"]),
+            (["independent_heading_rad", "course_rad"], ["NaN", "1.2"]),
+            (package_dataset.GNSS_COVARIANCE_COLUMNS + ["independent_heading_rad"], ["0.1", "0", "0", "NaN"]),
+        ]:
+            with self.subTest(fields=fields):
+                csv = ",".join(base + fields) + "\n" + ",".join(values + angles) + "\n"
+                self.assertEqual(package_dataset.validate_csv(csv, package_dataset.GNSS_HEADER, "gnss.csv").rows, 1)
+        for fields in [["heading_rad", "course_rad"], ["independent_heading_rad"] * 2, ["vel_cov_ne_m2ps2"]]:
+            self.assertFalse(package_dataset.valid_gnss_header(base + fields))
+
     def test_packages_partial_velocity_and_declares_actual_covariance_columns(self) -> None:
         header = package_dataset.GNSS_HEADER + package_dataset.GNSS_COVARIANCE_COLUMNS
         gnss = ",".join(header) + "\n" + (

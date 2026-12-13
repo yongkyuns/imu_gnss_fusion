@@ -101,6 +101,11 @@ pub struct PlotData {
     /// or that the solution passes the configured health limits.
     #[cfg_attr(target_arch = "wasm32", serde(default))]
     pub navigation_initialized: bool,
+    /// Final replay health, retained independently of plotted/transported points.
+    #[cfg_attr(target_arch = "wasm32", serde(default))]
+    pub navigation_degraded: bool,
+    #[cfg_attr(target_arch = "wasm32", serde(default))]
+    pub navigation_health_reason_mask: u32,
     pub speed: Vec<Trace>,
     pub vehicle_motion_gyro: Vec<Trace>,
     pub vehicle_motion_accel: Vec<Trace>,
