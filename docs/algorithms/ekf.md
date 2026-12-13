@@ -6,7 +6,7 @@ algorithm reference.
 
 ## Target Design
 
-The replacement filter is specified in the [target navigation filter formulation](../architecture.md#target-navigation-filter-formulation). The complete {download}`mathematical paper <../navigation-filter-formulation.tex>` defines the 21-coordinate ECEF error-state model and its Jacobians. The runtime reference below still describes the existing implementation.
+The replacement filter is specified in the {ref}`target navigation filter formulation <target-navigation-filter-formulation>`. The complete {download}`mathematical paper <../navigation-filter-formulation.tex>` defines the 21-coordinate ECEF error-state model and its Jacobians. The runtime reference below still describes the existing implementation.
 
 ## Core Pages
 
