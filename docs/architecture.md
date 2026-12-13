@@ -97,6 +97,7 @@ medium, or long sleep; long or unsafe gaps wait for GNSS reseed while retaining
 calibration priors. See [](runtime-state-and-persistence.md) for the public
 contract.
 
+(target-navigation-filter-formulation)=
 ## Target Navigation Filter Formulation
 
 The [current runtime EKF reference](algorithms/ekf.md) describes the existing
@@ -152,10 +153,10 @@ rearward component $\ell_R$. Remaining installation components are known
 fixed geometry; in particular, the IMU-to-axle vertical offset is not
 implicitly zero. The nominal lever vectors in car coordinates are
 
-$
+```{math}
 \mathbf r_A^c=\mathbf r_{A0}^c-\hat h_A\mathbf e_3,\qquad
 \mathbf r_R^c=\mathbf r_{R0}^c-\hat\ell_R\mathbf e_1.
-$
+```
 
 The predicted antenna position includes the rotated antenna lever, and its
 velocity includes the rotational lever velocity. Velocity NHC constrains the
