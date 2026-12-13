@@ -2,7 +2,7 @@
 
 Date: 2026-12-13
 
-## Result
+## Initial visual QA result
 
 **final result: blocked**
 
@@ -11,7 +11,7 @@ build checks. The Product Design live-browser gate remains blocked: the supporte
 local preview service returned HTTP 403 with **Site Unavailable**, including on
 one reload. Browser interactions and console errors for the rebuilt application
 could not be inspected. This is recorded as an unverified gate, not an application
-success. No deployment or merge has been performed.
+success. No deployment or merge had been performed at this initial checkpoint.
 
 ## Source and implementation evidence
 
@@ -89,7 +89,7 @@ axis labels, and covariance fill; it does not establish basemap availability.
 
 ## Verification
 
-Passed on the final source:
+Passed on the initial implementation source:
 
 - `cargo fmt --all -- --check`.
 - `cargo clippy --workspace --all-targets --locked -- -D warnings`.
@@ -118,7 +118,26 @@ were removed; the point budget no longer changes with measured idle frame rate.
       theme changes, and uncertainty toggling in that browser; inspect its console.
 - [ ] Verify geographic basemap tiles in both themes with the route overlay.
 
-The changes remain reviewable as a draft until these live-browser checks are
-completed. No other actionable native P0/P1/P2 findings remain after the recorded
-fixes. Exact mock iconography is a possible later refinement, not a functional
-substitute or a required new dependency.
+The initial implementation was opened as a draft with these live-browser checks
+outstanding. Exact mock iconography is a possible later refinement, not a
+functional substitute or a required new dependency.
+
+## Follow-up release review
+
+The user subsequently requested review, merge, and publication. The local-preview
+access limitation remains recorded above; live verification will target the
+published GitHub Pages build. Publication and subsequent browser verification are
+tracked in [PR #6](https://github.com/yongkyuns/imu_gnss_fusion/pull/6).
+
+Independent review identified three additional behavior regressions:
+
+- A local plot hover could override that plot's pinned cursor line while the map
+  and inspector retained the pinned time.
+- The first browser replay-output sampling pass could hide a short original IMU
+  gap before the transport reduction had a chance to preserve its boundary.
+- Replacing a staged CSV with different content of the same filename and size
+  could leave the changed-settings indicator unset.
+
+The release revision addresses these with shared pinned-cursor precedence,
+original-cadence gap preservation before output thinning, and a cached CSV content
+identity in the applied-input snapshot. Each has focused regression coverage.

@@ -23,16 +23,10 @@ use crate::visualizer::stats::map_center_from_traces;
 use crate::visualizer::theme::UiTheme;
 
 use super::App;
-use super::state::DataOrigin;
+use super::state::{DataOrigin, NamedText};
 
 pub(super) const WEB_MAX_POINTS_PER_TRACE: usize = 2500;
 const WEB_DATASET_MANIFEST_URL: &str = "datasets/manifest.json";
-
-#[derive(Clone)]
-pub(super) struct NamedText {
-    pub(super) name: String,
-    pub(super) text: String,
-}
 
 #[derive(Clone, Deserialize, serde::Serialize)]
 pub(super) struct WebDatasetEntry {
@@ -635,25 +629,25 @@ pub(super) async fn web_fetch_dataset(
     let label = entry.display_label();
     let imu = web_fetch_dataset_csv(&manifest_url, &entry, "imu")
         .await
-        .map(|(name, text)| NamedText { name, text })?;
+        .map(|(name, text)| NamedText::new(name, text))?;
     let gnss = web_fetch_dataset_csv(&manifest_url, &entry, "gnss")
         .await
-        .map(|(name, text)| NamedText { name, text })?;
+        .map(|(name, text)| NamedText::new(name, text))?;
     let reference_attitude =
         web_fetch_optional_dataset_csv(&manifest_url, &entry, "reference_attitude")
             .await?
-            .map(|(name, text)| NamedText { name, text });
+            .map(|(name, text)| NamedText::new(name, text));
     let reference_mount = web_fetch_optional_dataset_csv(&manifest_url, &entry, "reference_mount")
         .await?
-        .map(|(name, text)| NamedText { name, text });
+        .map(|(name, text)| NamedText::new(name, text));
     let reference_position =
         web_fetch_optional_dataset_csv(&manifest_url, &entry, "reference_position")
             .await?
-            .map(|(name, text)| NamedText { name, text });
+            .map(|(name, text)| NamedText::new(name, text));
     let reference_motion =
         web_fetch_optional_dataset_csv(&manifest_url, &entry, "reference_motion")
             .await?
-            .map(|(name, text)| NamedText { name, text });
+            .map(|(name, text)| NamedText::new(name, text));
     Ok(WebDatasetFiles {
         label,
         imu,
@@ -1180,11 +1174,7 @@ impl App {
                     "dataset": self.web_datasets.datasets.get(self.web_datasets.selected),
                 }),
                 WebRealDataSource::DroppedCsv => {
-                    let file = |input: &Option<NamedText>| {
-                        input.as_ref().map(
-                            |file| serde_json::json!({"name": file.name, "bytes": file.text.len()}),
-                        )
-                    };
+                    let file = |input: &Option<NamedText>| input.as_ref().map(NamedText::snapshot);
                     serde_json::json!({
                         "kind": "local CSV",
                         "imu": file(&self.web_imu_csv),
@@ -1771,10 +1761,7 @@ impl App {
                 }
             };
             let lower = file.name.to_ascii_lowercase();
-            let named = NamedText {
-                name: file.name.clone(),
-                text,
-            };
+            let named = NamedText::new(file.name.clone(), text);
             if lower.contains("reference_attitude") || lower.contains("ref_att") {
                 self.web_reference_attitude_csv = Some(named);
             } else if lower.contains("reference_mount") || lower.contains("ref_mount") {

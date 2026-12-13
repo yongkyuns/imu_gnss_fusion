@@ -15,15 +15,16 @@ pub struct Trace {
 /// A finite interpolation limit relative to the available sampling cadence.
 /// Explicit missing samples remain boundaries independently of this threshold.
 pub(crate) fn trace_time_gap_limit(points: &[[f64; 2]]) -> f64 {
-    let mut steps: Vec<f64> = points
-        .windows(2)
-        .filter_map(|pair| {
-            let dt = pair[1][0] - pair[0][0];
-            (pair.iter().all(|p| p[0].is_finite() && p[1].is_finite())
-                && dt.is_finite()
-                && dt > 0.0)
-                .then_some(dt)
-        })
+    time_gap_limit_from_steps(points.windows(2).filter_map(|pair| {
+        pair.iter()
+            .all(|p| p[0].is_finite() && p[1].is_finite())
+            .then_some(pair[1][0] - pair[0][0])
+    }))
+}
+
+pub(crate) fn time_gap_limit_from_steps(steps: impl Iterator<Item = f64>) -> f64 {
+    let mut steps: Vec<f64> = steps
+        .filter(|dt| dt.is_finite() && *dt > 0.0)
         .take(128)
         .collect();
     if steps.is_empty() {

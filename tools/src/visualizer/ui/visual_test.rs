@@ -218,6 +218,116 @@ fn click_at(
 }
 
 #[test]
+fn pinned_cursor_stays_fixed_while_hover_tooltip_inspects_another_time() -> Result<()> {
+    fn visit(shape: &egui::Shape, f: &mut impl FnMut(&egui::Shape)) {
+        f(shape);
+        if let egui::Shape::Vec(shapes) = shape {
+            for shape in shapes {
+                visit(shape, f);
+            }
+        }
+    }
+    fn cursor_columns(output: &egui::FullOutput, color: egui::Color32) -> Vec<(egui::Rect, f32)> {
+        let mut columns = Vec::new();
+        for clipped in &output.shapes {
+            visit(&clipped.shape, &mut |shape| {
+                if let egui::Shape::Circle(circle) = shape
+                    && circle.fill == color
+                    && circle.radius < 2.0
+                    && clipped.clip_rect.contains(circle.center)
+                    && !columns.iter().any(|(rect, x): &(egui::Rect, f32)| {
+                        *rect == clipped.clip_rect && (*x - circle.center.x).abs() < 0.1
+                    })
+                {
+                    columns.push((clipped.clip_rect, circle.center.x));
+                }
+            });
+        }
+        columns.sort_by(|a, b| a.0.center().x.total_cmp(&b.0.center().x));
+        columns
+    }
+
+    let (data, replay) = synthetic_result()?;
+    let (mut app, context) = workspace(data, replay, UiTheme::Dark, WorkspaceLayout::MapAndPlots);
+    let mut tick = 0;
+    let mut output = input_frame(&mut app, &context, &mut tick, Vec::new());
+    for _ in 0..3 {
+        output = input_frame(&mut app, &context, &mut tick, Vec::new());
+    }
+    let timeline = painted_label_center(&output, "Timeline") + egui::vec2(260.0, 0.0);
+    output = click_at(&mut app, &context, &mut tick, timeline);
+    let pinned = app.workspace.pinned_t_s.expect("timeline pinned a time");
+    let color = super::colors::shared_cursor_color(&context.style().visuals);
+    let before = cursor_columns(&output, color);
+    assert_eq!(before.len(), 2, "both selected plots paint a shared cursor");
+    let (target, pinned_x) = before[1];
+    let line_color = super::colors::trace_color("EKF mount pitch [deg]", &context.style().visuals);
+    let mut candidates = Vec::new();
+    for clipped in &output.shapes {
+        if clipped.clip_rect != target {
+            continue;
+        }
+        visit(&clipped.shape, &mut |shape| {
+            if let egui::Shape::Path(path) = shape
+                && matches!(&path.stroke.color, egui::epaint::ColorMode::Solid(color) if *color == line_color)
+            {
+                candidates.extend(path.points.iter().copied().filter(|point| {
+                    target.contains(*point) && (point.x - pinned_x).abs() > target.width() * 0.25
+                }));
+            }
+        });
+    }
+    let hover = candidates
+        .into_iter()
+        .min_by(|a, b| {
+            let desired = target.left() + target.width() * 0.8;
+            (a.x - desired).abs().total_cmp(&(b.x - desired).abs())
+        })
+        .expect("a visible trace point away from the pinned time");
+    input_frame(
+        &mut app,
+        &context,
+        &mut tick,
+        vec![egui::Event::PointerMoved(hover)],
+    );
+    // A new egui tooltip area first performs an invisible sizing pass. Keep
+    // the pointer in place for the next frame before inspecting its paint.
+    output = input_frame(&mut app, &context, &mut tick, Vec::new());
+    let after = cursor_columns(&output, color);
+    for (rect, x) in before {
+        let (_, current_x) = after
+            .iter()
+            .find(|(current_rect, _)| *current_rect == rect)
+            .expect("shared cursor remains painted");
+        assert!(
+            (current_x - x).abs() < 0.5,
+            "hover must not move a pinned shared cursor"
+        );
+    }
+    assert_eq!(app.active_cursor(), Some(pinned));
+    let mut inspected_time = None;
+    for clipped in &output.shapes {
+        visit(&clipped.shape, &mut |shape| {
+            if let egui::Shape::Text(text) = shape {
+                inspected_time = text
+                    .galley
+                    .text()
+                    .lines()
+                    .find_map(|line| {
+                        line.strip_prefix("x = ")
+                            .and_then(|time| time.parse::<f64>().ok())
+                    })
+                    .or(inspected_time);
+            }
+        });
+    }
+    assert!(
+        (inspected_time.expect("hover tooltip still reports its local time") - pinned).abs() > 1.0
+    );
+    Ok(())
+}
+
+#[test]
 fn workspace_controls_respond_to_pointer_and_keyboard_input() -> Result<()> {
     let (data, replay) = synthetic_result()?;
     let (mut app, context) = workspace(data, replay, UiTheme::Dark, WorkspaceLayout::MapAndPlots);

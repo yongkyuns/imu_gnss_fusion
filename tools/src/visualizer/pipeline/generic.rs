@@ -20,7 +20,7 @@ use crate::visualizer::math::{ecef_to_ned, lla_to_ecef, quat_rpy_deg};
 use crate::visualizer::model::{
     HeadingSample, MapCursorSample, PlotData, RoadEventKind, RoadEventSample, RoadSegmentSample,
     StateContribution, StateCorrelation, Trace, TripEventCountsSample, TripSummarySample,
-    UpdateInspectorSample, VisualizerMountMode,
+    UpdateInspectorSample, VisualizerMountMode, time_gap_limit_from_steps,
 };
 use crate::visualizer::pipeline::reference::{
     final_reference_mount_rpy, mount_series_from_legacy_samples, reference_mount_seed_q_cs,
@@ -221,34 +221,103 @@ impl<'a> GenericReplayRunContext<'a> {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct ReplayOutputSampling {
     imu_stride: usize,
+    // Original input indices and timestamps on either side of a missing interval.
+    imu_gaps: Vec<(usize, [f64; 2])>,
 }
 
 impl ReplayOutputSampling {
     fn for_replay(replay: &GenericReplayInput) -> Self {
         #[cfg(target_arch = "wasm32")]
-        {
-            let imu_stride = replay
-                .imu
-                .len()
-                .div_ceil(WEB_BUILD_MAX_POINTS_PER_TRACE)
-                .max(1);
-            Self { imu_stride }
-        }
+        let point_limit = WEB_BUILD_MAX_POINTS_PER_TRACE;
         #[cfg(not(target_arch = "wasm32"))]
-        {
-            let _ = replay;
-            Self { imu_stride: 1 }
+        let point_limit = usize::MAX;
+        Self::for_imu(&replay.imu, point_limit)
+    }
+
+    fn for_imu(imu: &[GenericImuSample], point_limit: usize) -> Self {
+        let imu_stride = imu.len().div_ceil(point_limit.max(1)).max(1);
+        let mut imu_gaps = Vec::new();
+        if imu_stride > 1 {
+            let limit =
+                time_gap_limit_from_steps(imu.windows(2).map(|pair| pair[1].t_s - pair[0].t_s));
+            if limit > 0.0 {
+                imu_gaps.extend(imu.windows(2).enumerate().filter_map(|(index, pair)| {
+                    let [before, after] = [pair[0].t_s, pair[1].t_s];
+                    (before.is_finite() && after.is_finite() && after - before > limit)
+                        .then_some((index + 1, [before, after]))
+                }));
+            }
+        }
+        Self {
+            imu_stride,
+            imu_gaps,
         }
     }
 
-    fn keep_imu(self, index: usize, total: usize) -> bool {
+    fn keep_imu(&self, index: usize, total: usize) -> bool {
         self.imu_stride <= 1
             || index == 0
             || index + 1 == total
             || index.is_multiple_of(self.imu_stride)
+            || self
+                .imu_gaps
+                .binary_search_by_key(&index, |gap| gap.0)
+                .is_ok()
+            || self
+                .imu_gaps
+                .binary_search_by_key(&(index + 1), |gap| gap.0)
+                .is_ok()
+    }
+
+    fn preserve_imu_gaps(&self, data: &mut PlotData) {
+        if self.imu_gaps.is_empty() {
+            return;
+        }
+        // The filter still receives every input sample. Only the sampled render
+        // product gains missing-data boundaries; independent reference/GNSS
+        // channels must not inherit an IMU recording gap.
+        for group in [
+            &mut data.imu_raw_gyro,
+            &mut data.imu_raw_accel,
+            &mut data.vehicle_motion_gyro,
+            &mut data.vehicle_motion_accel,
+            &mut data.ekf_cmp_pos,
+            &mut data.ekf_cmp_vel,
+            &mut data.ekf_cmp_att,
+            &mut data.ekf_correction_gyro,
+            &mut data.ekf_correction_accel,
+            &mut data.ekf_cov_correction,
+            &mut data.ekf_cov_navigation,
+            &mut data.ekf_mount_sigma,
+            &mut data.ekf_misalignment,
+        ] {
+            for trace in group {
+                if trace.points.is_empty()
+                    || !(trace.name.starts_with("EKF ") || trace.name.starts_with("Raw IMU "))
+                {
+                    continue;
+                }
+                let points = std::mem::take(&mut trace.points);
+                trace.points.reserve(points.len() + self.imu_gaps.len());
+                let mut gaps = self.imu_gaps.iter().peekable();
+                for point in points {
+                    while let Some((_, [before, after])) = gaps.peek()
+                        && *after <= point[0]
+                    {
+                        if trace.points.last().is_some_and(|previous| {
+                            previous[0] <= *before && previous[1].is_finite()
+                        }) {
+                            trace.points.push([0.5 * before + 0.5 * after, f64::NAN]);
+                        }
+                        gaps.next();
+                    }
+                    trace.points.push(point);
+                }
+            }
+        }
     }
 }
 
@@ -1133,6 +1202,7 @@ fn build_generic_replay_plot_data_impl(
     );
     populate_ekf_road_event_motion(&mut data, &road_event_motion);
     add_auxiliary_generic_traces_impl(&mut data, &ctx, None, None, &mut progress);
+    output_sampling.preserve_imu_gaps(&mut data);
     progress.complete();
     data
 }
@@ -2937,6 +3007,78 @@ impl Lcg64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wasm_output_sampling_preserves_original_imu_holes_before_transport() {
+        use crate::visualizer::model::trace_time_gap_limit;
+        use crate::visualizer::replay_job::{
+            WEB_TRANSPORT_MAX_POINTS_PER_TRACE, decimate_for_transport,
+        };
+
+        let count: usize = 72_000;
+        let gap_index: usize = 36_007;
+        let imu: Vec<_> = (0..count)
+            .map(|index| GenericImuSample {
+                t_s: index as f64 * 0.01 + if index >= gap_index { 0.2 } else { 0.0 },
+                gyro_radps: [0.0; 3],
+                accel_mps2: [0.0; 3],
+            })
+            .collect();
+        // This is the constructor and budget used by the WASM replay path.
+        let sampling = ReplayOutputSampling::for_imu(&imu, WEB_TRANSPORT_MAX_POINTS_PER_TRACE);
+        assert_eq!(sampling.imu_stride, 12);
+        assert_eq!(sampling.imu_gaps.len(), 1);
+        assert!(!(gap_index - 1).is_multiple_of(sampling.imu_stride));
+        assert!(!gap_index.is_multiple_of(sampling.imu_stride));
+        assert!(sampling.keep_imu(gap_index - 1, count));
+        assert!(sampling.keep_imu(gap_index, count));
+        let points: Vec<_> = imu
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| sampling.keep_imu(*index, count))
+            .map(|(_, sample)| [sample.t_s, 1.0])
+            .collect();
+        let before = imu[gap_index - 1].t_s;
+        let after = imu[gap_index].t_s;
+        // Retained cadence alone cannot recognize this original 0.21s hole.
+        assert!(after - before < trace_time_gap_limit(&points));
+        let trace = |name: &str| Trace {
+            name: name.to_owned(),
+            points: points.clone(),
+        };
+        let mut data = PlotData {
+            imu_raw_gyro: vec![trace("Raw IMU gyro X [deg/s]")],
+            ekf_cmp_att: vec![trace("EKF roll [deg]"), trace("Reference roll [deg]")],
+            ekf_cov_navigation: vec![trace("EKF car attitude roll sigma [deg]")],
+            ..Default::default()
+        };
+        sampling.preserve_imu_gaps(&mut data);
+        decimate_for_transport(&mut data, WEB_TRANSPORT_MAX_POINTS_PER_TRACE);
+        for trace in [
+            &data.imu_raw_gyro[0],
+            &data.ekf_cmp_att[0],
+            &data.ekf_cov_navigation[0],
+        ] {
+            let breaks: Vec<_> = trace
+                .points
+                .iter()
+                .enumerate()
+                .filter(|(_, point)| !point[1].is_finite())
+                .map(|(index, _)| index)
+                .collect();
+            assert_eq!(breaks.len(), 1, "{}", trace.name);
+            let gap = breaks[0];
+            assert_eq!(trace.points[gap - 1][0], before, "{}", trace.name);
+            assert_eq!(trace.points[gap + 1][0], after, "{}", trace.name);
+            assert!(trace.points.windows(2).all(|pair| pair[0][0] < pair[1][0]));
+        }
+        assert!(
+            data.ekf_cmp_att[1]
+                .points
+                .iter()
+                .all(|point| point[1].is_finite())
+        );
+    }
 
     #[test]
     fn euler_sigma_propagation_matches_quaternion_finite_differences() {

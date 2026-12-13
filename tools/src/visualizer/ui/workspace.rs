@@ -15,6 +15,7 @@ impl App {
             time_range: self.workspace.time_range,
             time_range_revision: self.workspace.range_revision,
             data_revision: self.workspace.data_revision,
+            pinned_cursor_t_s: self.workspace.pinned_t_s,
             plot_height: None,
         }
     }

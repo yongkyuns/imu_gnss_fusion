@@ -29,10 +29,12 @@ mod workspace;
 mod workspace_state;
 
 use runtime::create_app;
+#[cfg(target_arch = "wasm32")]
+use state::NamedText;
 use state::{DataOrigin, TuningPanel};
 #[cfg(target_arch = "wasm32")]
 use web::{
-    NamedText, WebDatasetState, WebInputMode, WebPerf, WebRealDataSource, WebSyntheticNoise,
+    WebDatasetState, WebInputMode, WebPerf, WebRealDataSource, WebSyntheticNoise,
     WebSyntheticScenario,
 };
 

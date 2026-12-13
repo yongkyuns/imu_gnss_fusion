@@ -32,6 +32,7 @@ const TIME_SERIES_PLOT_FRAME_PADDING: f32 = 26.0;
 pub(super) struct PlotRenderOptions<'a> {
     pub(super) max_points_per_trace: usize,
     pub(super) data_revision: u64,
+    pub(super) pinned_cursor_t_s: Option<f64>,
     pub(super) uncertainty_data: Option<&'a PlotData>,
     pub(super) time_range: Option<[f64; 2]>,
     pub(super) time_range_revision: u64,
@@ -1128,7 +1129,9 @@ where
                         .then(|| plot_ui.pointer_coordinate().map(|p| p.x))
                         .flatten()
                         .filter(|t| time_in_range(*t, data_time_range));
-                    if let Some(cursor_t_s) = hover_t_s
+                    if let Some(cursor_t_s) = render
+                        .pinned_cursor_t_s
+                        .or(hover_t_s)
                         .or(cursor_t_s)
                         .filter(|t| time_in_range(*t, data_time_range))
                     {
