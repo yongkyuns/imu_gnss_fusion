@@ -56,9 +56,10 @@ It refines one joint startup distribution, including correction uncertainty.
 Moving startup requires a supplied prior; an old gravity window is not reused
 after detected motion while waiting for course.
 
-Coarse alignment uses the same state and covariance as navigation. Only qualified
-gyro-turn rows correct mounting tilt until the configured turn excitation and
-tilt uncertainty criteria are met. `mount_ready` identifies that phase change.
+Coarse alignment uses the same state, covariance and full accepted joint gain
+as navigation. The configured turn excitation and tilt uncertainty criteria
+control the lifecycle designation; they do not select which states may receive
+an observation's information. `mount_ready` identifies that phase change.
 It is not a global orientation guarantee or evidence that bank has been separated
 from mounting.
 

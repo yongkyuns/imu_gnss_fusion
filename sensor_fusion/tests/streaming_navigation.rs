@@ -507,8 +507,9 @@ fn gravity_is_a_once_only_mount_prior_with_exact_delayed_start_epoch() {
         (position[0] - 6_378_137.).abs() < 0.01,
         "IMU origin {position:?}"
     );
-    // This accelerometer history is deliberately no longer stationary. Without
-    // a qualified turn, gravity must not be reused to refine mounting tilt.
+    // This accelerometer history is deliberately no longer stationary. With no
+    // further observations, propagation must not reuse the initial gravity
+    // likelihood to refine mounting tilt.
     let dynamic = ImuInput {
         specific_force: [2., -1., -9.4],
         angular_rate: [0.01, 0.02, 0.2],

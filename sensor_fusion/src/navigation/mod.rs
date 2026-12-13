@@ -18,9 +18,8 @@ pub use config::{
     CalibrationPolicy, FilterConfig, InnovationGates, MeasurementCovariance, NoiseModel,
     SpectralDensity,
 };
-pub use estimation::Phase;
 pub use filter::{
     ConstraintValidity, FilterError, GnssObservation, ImuInterval, NavigationFilter, Observations,
-    StepReport, VelocityProjection,
+    Phase, StepReport, VelocityProjection,
 };
 pub use state::{ERROR_DIM, NominalState};

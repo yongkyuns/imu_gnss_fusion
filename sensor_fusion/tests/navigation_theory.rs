@@ -360,6 +360,59 @@ fn udu_preserves_small_directions_beside_large_single_precision_variances() {
     }
 }
 
+#[test]
+fn full_conditioning_updates_correlated_unobserved_coordinates_and_retains_independent_uncertainty()
+{
+    use sensor_fusion::navigation::estimation::{JointFactor, MeasurementKind, condition};
+
+    fn example(correlated: bool) -> JointFactor<4> {
+        let mut joint = JointFactor::zero();
+        // x has variance1; tilt has variance1 and optional Cov(x,tilt)=0.8.
+        // The independent height coordinate has variance2. The only physical
+        // observation is y=tilt+noise, with noise variance0.25: H_x is zero.
+        joint.error[0][0] = 1.;
+        joint.error[15][0] = if correlated { 0.8 } else { 0. };
+        joint.error[15][1] = if correlated { 0.6 } else { 1. };
+        joint.error[19][2] = 2_f32.sqrt();
+        joint.observation[0] = joint.error[15];
+        joint.observation[0][3] = 0.5;
+        joint.residual[0] = 1.;
+        joint.kinds[0] = MeasurementKind::GyroTurn;
+        joint.rows = 1;
+        joint.columns = 4;
+        joint
+    }
+
+    let full = condition(&mut example(true), [None; 4], &[false; 21]).unwrap();
+    assert!((full.gain[0][0] - 0.64).abs() < 2e-7);
+    assert!((full.delta[0] - 0.64).abs() < 2e-7);
+    assert!((full.delta[15] - 0.8).abs() < 2e-7);
+    let covariance = full.covariance.to_covariance();
+    for (row, column, expected) in [(0, 0, 0.488), (0, 15, 0.16), (15, 15, 0.2)] {
+        assert!((covariance[row][column] - expected).abs() < 3e-7);
+    }
+    assert_eq!(full.delta[19], 0.);
+    assert!((covariance[19][19] - 2.).abs() < 5e-7);
+
+    // Freezing a parameter is an explicit configuration choice, never inferred
+    // from the observation's name. Its mean freezes but uncertainty remains.
+    let mut considered = [false; 21];
+    considered[0] = true;
+    let held = condition(&mut example(true), [None; 4], &considered).unwrap();
+    assert_eq!(held.delta[0], 0.);
+    assert!((held.delta[15] - 0.8).abs() < 2e-7);
+    let covariance = held.covariance.to_covariance();
+    assert!((covariance[0][0] - 1.).abs() < 2e-7);
+    assert!((covariance[0][15] - 0.16).abs() < 3e-7);
+    assert!((covariance[15][15] - 0.2).abs() < 3e-7);
+
+    let independent = condition(&mut example(false), [None; 4], &[false; 21]).unwrap();
+    assert_eq!(independent.delta[0], 0.);
+    assert_eq!(independent.covariance.variances()[0], 1.);
+    assert_eq!(independent.delta[19], 0.);
+    assert!((independent.covariance.variances()[19] - 2.).abs() < 5e-7);
+}
+
 mod scenarios {
     use super::*;
     use sensor_fusion::navigation::covariance::Udu;
@@ -469,7 +522,7 @@ mod scenarios {
     }
 
     #[test]
-    fn turn_only_converges_mount_tilt_and_cannot_correct_other_state_means() {
+    fn turn_constraints_refine_tilt_and_condition_correlated_sensor_states() {
         let (mut state, mut raw) = stationary();
         state.q_cs = Rotation::<Car, Sensor>::new([1., 0.04, -0.03, 0.]).unwrap();
         state.height_m = 0.8;
@@ -482,9 +535,10 @@ mod scenarios {
         };
         let initial_tilt =
             (state.q_cs.matrix()[2][0].powi(2) + state.q_cs.matrix()[2][1].powi(2)).sqrt();
+        let mut sensor_attitude_corrected = false;
+        let mut gyro_correction_updated = false;
         for _ in 0..150 {
             let event = interval(&filter, raw, 0.02);
-            let predicted = Prediction::new(filter.state(), raw, 0.02).unwrap();
             let report = filter
                 .step(
                     event,
@@ -495,19 +549,15 @@ mod scenarios {
                 )
                 .unwrap();
             assert!(report.diagnostics.blocks[3].accepted);
-            for (row, correction) in report.correction.iter().enumerate() {
-                if row != 15 && row != 16 {
-                    assert_eq!(*correction, 0.);
-                }
-            }
-            assert_eq!(filter.state().x_e, predicted.end.x_e);
-            assert_eq!(filter.state().v_e, predicted.end.v_e);
-            assert_eq!(filter.state().q_es, predicted.end.q_es);
-            assert_eq!(filter.state().b_f, predicted.end.b_f);
-            assert_eq!(filter.state().b_omega, predicted.end.b_omega);
+            sensor_attitude_corrected |= report.correction[6..9].iter().any(|x| *x != 0.);
+            gyro_correction_updated |= report.correction[12..15].iter().any(|x| *x != 0.);
+            // These length priors have neither a direct sensitivity nor a
+            // covariance connection to this isolated turn-only experiment.
             assert_eq!(filter.state().height_m, 0.8);
             assert_eq!(filter.state().rear_distance_m, 1.7);
         }
+        assert!(sensor_attitude_corrected);
+        assert!(gyro_correction_updated);
         let mount = filter.state().q_cs.matrix();
         let final_tilt = (mount[2][0].powi(2) + mount[2][1].powi(2)).sqrt();
         assert!(
@@ -724,10 +774,8 @@ mod scenarios {
             covariance: MeasurementCovariance::correlated(matrix6("joint_receiver_covariance"))
                 .unwrap(),
         };
-        for (phase, prefix) in [
-            (Phase::CoarseAlignment, "joint_coarse"),
-            (Phase::Navigation, "joint_navigation"),
-        ] {
+        let mut other_phase = None;
+        for phase in [Phase::CoarseAlignment, Phase::Navigation] {
             let mut filter =
                 NavigationFilter::new(cfg, state, Udu::from_diagonal(prior_variances).unwrap(), 0.)
                     .unwrap();
@@ -746,16 +794,16 @@ mod scenarios {
                 .unwrap();
             assert_eq!(report.diagnostics.accepted_rows, 10);
             assert!(!report.timing_rejected);
-            let expected_delta = get(&format!("{prefix}_correction"));
+            let expected_delta = get("joint_full_correction");
             for i in 0..21 {
                 let error = (f64::from(report.correction[i]) - expected_delta[i]).abs();
                 let limit = 3e-5 * f64::from(prior_variances[i]).sqrt() + 1e-8;
                 assert!(
                     error <= limit,
-                    "{prefix} correction[{i}] error={error}, limit={limit}"
+                    "{phase:?} correction[{i}] error={error}, limit={limit}"
                 );
             }
-            let expected = get(&format!("{prefix}_covariance"));
+            let expected = get("joint_full_covariance");
             let actual = filter.covariance().to_covariance();
             for i in 0..21 {
                 for j in 0..21 {
@@ -763,10 +811,15 @@ mod scenarios {
                     let error = (f64::from(actual[i][j]) - expected[i * 21 + j]).abs();
                     assert!(
                         error <= 5e-5 * scale + 1e-12,
-                        "{prefix} covariance[{i},{j}] error={error}, scale={scale}"
+                        "{phase:?} covariance[{i},{j}] error={error}, scale={scale}"
                     );
                 }
             }
+            let outcome = (*filter.state(), actual, report.correction);
+            if let Some(previous) = other_phase {
+                assert_eq!(outcome, previous, "phase must not alter conditioning");
+            }
+            other_phase = Some(outcome);
         }
     }
 

@@ -11,7 +11,7 @@
 | Measurement-specific models | `sensor_fusion/src/navigation/measurement/` |
 | Stationary prior refinement | `sensor_fusion/src/navigation/initialization.rs` |
 | Joint noise assembly and physical epochs | `sensor_fusion/src/navigation/filter.rs` |
-| Innovation editing and permitted gains | `sensor_fusion/src/navigation/estimation.rs` |
+| Innovation editing and full joint gain | `sensor_fusion/src/navigation/estimation.rs` |
 | UDU factors and triangular solves | `sensor_fusion/src/navigation/covariance.rs` |
 | Physical intensities and immutable profile | `sensor_fusion/src/navigation/config.rs` |
 | Health and presentation diagnostics | `sensor_fusion/src/diagnostics.rs` |

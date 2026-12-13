@@ -2,7 +2,7 @@
 
 use super::config::{ConfigError, FilterConfig, MeasurementCovariance};
 use super::covariance::{NumericalError, Udu};
-use super::estimation::{self, JointFactor, MeasurementKind, Phase, UpdateDiagnostics};
+use super::estimation::{self, JointFactor, MeasurementKind, UpdateDiagnostics};
 use super::math::{Ecef, IDENTITY3, Ned, Rotation};
 use super::measurement::{self, Model};
 use super::prediction::{ImuInput, Prediction, continuous_transition, latent_injection};
@@ -11,6 +11,14 @@ use super::state::{ModelError, NominalState, reset_jacobian};
 /// Maximum common factor: prior21 + IMU6 + four Gauss nodes*latent7 + receiver6
 /// + constraint4. None of these temporary noise coordinates are filter states.
 pub const FACTOR_COLUMNS: usize = 65;
+
+/// Initialization lifecycle status. Both phases condition the same complete
+/// joint state on all accepted observations; phase never masks gain entries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    CoarseAlignment,
+    Navigation,
+}
 
 /// One nonoverlapping physical IMU aperture. The input is its measured mean.
 #[derive(Clone, Copy, Debug)]
@@ -182,7 +190,7 @@ impl NavigationFilter {
         self.phase
     }
 
-    /// Phase changes the allowed observation subsets, never state or covariance.
+    /// Updates lifecycle status without changing state, covariance or conditioning.
     pub fn set_phase(&mut self, phase: Phase) {
         self.phase = phase;
     }
@@ -434,7 +442,6 @@ impl NavigationFilter {
         }
         Ok(estimation::condition(
             &mut joint,
-            self.phase,
             gates.map(Some),
             &self.config.calibration.considered(),
         )?)

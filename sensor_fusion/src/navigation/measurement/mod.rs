@@ -1,5 +1,6 @@
 //! Observation models. Each type owns its prediction and full physical Jacobian.
-//! Mean-correction permissions and covariance conditioning belong to estimation.
+//! Joint covariance conditioning belongs to estimation; direct Jacobian support
+//! does not restrict which correlated state coordinates can be corrected.
 
 pub mod gnss_position;
 pub mod gnss_velocity;

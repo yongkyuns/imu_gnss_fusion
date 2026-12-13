@@ -79,7 +79,7 @@ def expected_values(model):
 
 
 def joint_reference(model, step, geometry, epoch):
-    """Independent complete-aperture common factor and constrained posterior.
+    """Independent complete-aperture common factor and full joint posterior.
 
     The delay is a considered parameter in this algebra case, so the deliberately
     general constraint residual cannot change its aperture association. Its prior,
@@ -142,18 +142,14 @@ def joint_reference(model, step, geometry, epoch):
                   joint_receiver_covariance=receiver_factor @ receiver_factor.T,
                   joint_nhc_intensity=nhc_intensity, joint_turn_intensity=turn_intensity,
                   joint_receiver_value=observed)
-    ordinary, turn = np.array([0, 1, 4, 5, 6, 7, 8, 9]), np.array([2, 3])
-    for name in ("coarse", "navigation"):
-        gain = np.zeros((ERROR, 10))
-        for row in range(ERROR):
-            if row == 18:
-                continue
-            columns = turn if row in (15, 16) and name == "coarse" else np.arange(10) if row in (15, 16) else ordinary
-            gain[row, columns] = np.linalg.solve(covariance[np.ix_(columns, columns)], cross[row, columns])
-        correction = gain @ residual
-        posterior_factor = model.reset(correction) @ (le - gain @ ly)
-        result[f"joint_{name}_correction"] = correction
-        result[f"joint_{name}_covariance"] = posterior_factor @ posterior_factor.T
+    gain = np.linalg.solve(covariance, cross.T).T
+    # This explicit considered-coordinate policy is separate from the physical
+    # observation: every other row uses every accepted residual, in both phases.
+    gain[18] = 0.
+    correction = gain @ residual
+    posterior_factor = model.reset(correction) @ (le - gain @ ly)
+    result["joint_full_correction"] = correction
+    result["joint_full_covariance"] = posterior_factor @ posterior_factor.T
     return result
 
 
@@ -282,36 +278,43 @@ def rate_and_aperture():
             "held_aperture_variance_remainder": "q*T*dt^2/12"}
 
 
-def common_noise_and_restricted_gain():
+def common_noise_and_joint_conditioning():
     rng = np.random.default_rng(1213)
     # One physical source produces correlated prediction and observation noise.
     joint = rng.normal(size=(ERROR + 10, 43))
     le, ly = joint[:ERROR], joint[ERROR:]
     s, c = ly @ ly.T, le @ ly.T
     residual = rng.normal(size=10)
-    ordinary, turn, tilt = np.arange(8), np.arange(8, 10), np.array([15, 16])
-
-    def gain(ordinary, turn, c, s, coarse):
-        result = np.zeros((ERROR, 10))
-        for row in range(ERROR):
-            selected = turn if row in tilt and coarse else np.arange(10) if row in tilt else ordinary
-            result[row, selected] = np.linalg.solve(s[np.ix_(selected, selected)], c[row, selected])
-        return result
-
-    for coarse in (True, False):
-        k = gain(ordinary, turn, c, s, coarse)
-        assert np.max(np.abs(k[np.ix_(np.setdiff1d(np.arange(ERROR), tilt), turn)])) == 0.
-        if coarse:
-            assert np.max(np.abs(k[np.ix_(tilt, ordinary)])) == 0.
+    k = np.linalg.solve(s, c.T).T
+    for considered in (False, True):
+        if considered:
+            k = k.copy()
+            k[18] = 0.
         posterior = (le - k @ ly) @ (le - k @ ly).T
         expanded = le @ le.T - k @ c.T - c @ k.T + k @ s @ k.T
         np.testing.assert_allclose(posterior, expanded, rtol=2e-13, atol=1e-13)
         permutation = rng.permutation(10)
-        ordinary_p = np.flatnonzero(permutation < 8)
-        turn_p = np.flatnonzero(permutation >= 8)
-        kp = gain(ordinary_p, turn_p, c[:, permutation], s[np.ix_(permutation, permutation)], coarse)
+        kp = np.linalg.solve(s[np.ix_(permutation, permutation)], c[:, permutation].T).T
+        if considered:
+            kp[18] = 0.
+            np.testing.assert_allclose(posterior[18, 18], (le @ le.T)[18, 18], rtol=1e-13)
+        else:
+            np.testing.assert_allclose(posterior, le @ le.T - k @ c.T, rtol=2e-13, atol=1e-13)
         np.testing.assert_allclose(k @ residual, kp @ residual[permutation], rtol=1e-13, atol=1e-13)
         assert np.linalg.eigvalsh(posterior)[0] > 0.
+    # H has no direct x sensitivity, but Cov(x, tilt)=0.8 carries information.
+    # A third, uncorrelated coordinate must retain both its mean and variance.
+    p = np.array([[1., .8, 0.], [.8, 1., 0.], [0., 0., 2.]])
+    h = np.array([[0., 1., 0.]])
+    s_small = h @ p @ h.T + .25
+    k_small = np.linalg.solve(s_small, h @ p).T
+    np.testing.assert_allclose(k_small[:, 0], [.64, .8, 0.], rtol=1e-15, atol=1e-15)
+    posterior = p - k_small @ h @ p
+    np.testing.assert_allclose(posterior, [[.488, .16, 0.], [.16, .2, 0.], [0., 0., 2.]], rtol=1e-15, atol=1e-15)
+    k_considered = k_small.copy()
+    k_considered[0] = 0.
+    posterior_considered = p - k_considered @ h @ p - p @ h.T @ k_considered.T + k_considered @ s_small @ k_considered.T
+    np.testing.assert_allclose(posterior_considered, [[1., .16, 0.], [.16, .2, 0.], [0., 0., 2.]], rtol=1e-15, atol=1e-15)
     # A transparent one-source case catches accidental independent copies.
     prior, shared, receiver = 1., 4., 1.
     correct_cross = prior + shared
@@ -321,7 +324,11 @@ def common_noise_and_restricted_gain():
     assert abs(correct_posterior - independent_posterior) > 3.9
     return {"shared_source_posterior": correct_posterior,
             "incorrect_independent_copy_posterior": independent_posterior,
-            "semantic_permutation_invariant": True, "turn_non_tilt_gain": 0.}
+            "residual_permutation_invariant": True,
+            "correlated_unobserved_coordinate_gain": float(k_small[0, 0]),
+            "correlated_coordinate_posterior_variance": float(posterior[0, 0]),
+            "explicit_considered_coordinate_variance": float(posterior_considered[0, 0]),
+            "uncorrelated_coordinate_variance": float(posterior[2, 2])}
 
 
 def clock_drift_epoch():
@@ -355,7 +362,7 @@ def main():
     model = SymbolicNavigation()
     report = dict(symbolic=fixtures(model, options.write), gravity_grid=gravity_world_grid(model, options.write), rk2=rk2_convergence(model),
                   geometry=geometry_observability(model), rate=rate_and_aperture(),
-                  restricted_gain=common_noise_and_restricted_gain(), clock=clock_drift_epoch())
+                  joint_conditioning=common_noise_and_joint_conditioning(), clock=clock_drift_epoch())
     if options.report:
         options.report.parent.mkdir(parents=True, exist_ok=True)
         options.report.write_text(json.dumps(report, indent=2) + "\n")

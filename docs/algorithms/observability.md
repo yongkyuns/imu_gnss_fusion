@@ -18,10 +18,24 @@ mounting error. Deployments must qualify the supported motion conditions and
 constraint-error intensity. Unsupported intervals omit the corresponding rows;
 they are not made valid by arbitrary variance inflation.
 
-The turn gain can correct only mounting tilt. Navigation attitude, gyro
-correction, timing and geometry can contribute uncertainty to the residual but
-cannot receive a turn-derived mean correction. Mount twist is not directly
-measured by an ideal vertical-axis turn.
+An ideal vertical-axis turn has direct mounting sensitivity to the two tilt
+coordinates. Its full physical Jacobian also contains gyro-correction and
+Earth-rate sensor-attitude terms. Mount twist is not directly measured in that
+ideal motion, but no gain row is frozen because of the measurement type.
+
+For any estimated coordinate $i$, the gain row is
+
+$$
+K_i=\operatorname{Cov}(\delta z_i,\Delta y)S^{-1}.
+$$
+
+Thus a turn observation can correct navigation attitude, gyro calibration,
+mounting twist, timing or geometry when the joint covariance supports that
+update. Direct Jacobian sensitivity describes the local measurement map;
+gain support describes conditional estimation using the joint prior;
+observability describes whether distinct states can be distinguished over the
+available motion. These are different properties. A covariance-mediated update
+does not create an independent measurement of a previously ambiguous direction.
 
 ## Rear-axle distance
 
@@ -63,10 +77,11 @@ road bank, suspension motion and receiver smoothing do not become white when a
 variance is divided by an interval. Characterize the physical residual process
 with an independent reference before selecting a supported profile.
 
-Restricted gains are not unrestricted minimum-variance gains. Their innovations
-can be correlated even when physical noises are white. Assess model consistency
-against the actual restricted update, not an optimal-filter whiteness criterion
-that the implemented permission policy does not satisfy.
+The full joint gain uses all accepted information. Innovation consistency must
+still be assessed against the complete dynamics, observation assumptions,
+initial prior, linearization and statistical editing. An explicit
+considered-parameter policy also changes the mean update. Innovation correlation
+alone does not identify which physical noise model is incorrect.
 
 The synthetic suite checks informative and uninformative limiting cases. Those
 checks do not establish global convergence or field applicability; see

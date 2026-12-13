@@ -1,7 +1,7 @@
 # Navigation filter implementation
 
 The runtime estimates one joint inertial/GNSS navigation state. The
-{download}`mathematical paper <../navigation-filter-formulation.tex>` provides
+{download}`mathematical paper <../navigation-filter-formulation.pdf>` provides
 the complete derivations. This page describes the baseline implemented in
 `sensor_fusion::navigation`.
 
@@ -57,12 +57,14 @@ time derivative. No numerical derivative or symbolic package is used at runtime.
 | `measurement::antenna_position` | $x^e+C_{ec}r_A^c$ | Mounting and antenna-height sensitivity. |
 | `measurement::antenna_velocity` | $v^e+C_{ec}(\omega_{ec}^c\times r_A^c)$ | Earth-relative gyro rate and shared gyro noise. |
 | `measurement::rear_axle_velocity` | Lateral/vertical components of $C_{ce}v^e+\omega_{ec}^c\times r_R^c$ | Constraint at the rear axle, including longitudinal distance. |
-| `measurement::gyro_turn` | Forward/right components of $\omega_{ec}^c$ | Small transverse body-rate assumption; mean correction restricted to mounting tilt. |
+| `measurement::gyro_turn` | Forward/right components of $\omega_{ec}^c$ | Small transverse body-rate assumption; direct mounting-tilt sensitivity in an ideal vertical-axis turn. |
 | `measurement::gravity_initialization` | $g^e+C_{es}(\bar f_s+b_f)$ | One validated stationary likelihood at startup. |
 
 Each model supplies its value, full 21-column state Jacobian and six-column
-sample-noise Jacobian. Full nuisance-state sensitivity remains present even when
-a measurement is not allowed to correct a particular state mean.
+sample-noise Jacobian. The physical gyro-turn model includes gyro-correction
+sensitivity and the Earth-rate sensor-attitude term. It is not truncated to
+mounting columns. All accepted observations can update correlated estimated
+states through the joint covariance.
 
 ### Partial GNSS velocity
 
@@ -121,35 +123,38 @@ Noise after that epoch cannot affect that observation, including clock drift.
 GNSS timing sensitivity includes the time derivative of the actual antenna
 prediction on the dense trajectory, not a colocated velocity approximation.
 
-## Permissions and correction
+## Joint correction
 
-Let $O$ contain accepted GNSS and rear-axle velocity rows and $T$ contain accepted
-gyro-turn rows. The allowed residual subset for each state group is:
+Physical observation blocks are edited by their squared Mahalanobis innovation.
+After rejected blocks are removed, every estimated state coordinate uses the
+same complete set of accepted residuals:
 
-| Phase | Mount tilt, indices 15–16 | All other estimated coordinates |
-| --- | --- | --- |
-| Coarse alignment | $T$ | $O$ |
-| Navigation | $O\cup T$ | $O$ |
+$$
+C_{ey}=L_eL_y^T,\qquad S=L_yL_y^T,\qquad K=C_{ey}S^{-1}.
+$$
 
-A deliberately considered calibration coordinate has no mean correction and
-retains its uncertainty and cross-covariances. Mount twist, both lever lengths,
-time offset, sensor attitude and IMU corrections never receive a turn-derived
-mean correction.
+Factor-based triangular solves evaluate the gain without forming an inverse.
+There are no measurement-type or alignment-phase gain masks. A gyro-turn
+observation can update any estimated state whose cross-covariance with that
+residual is nonzero. A zero direct Jacobian column does not imply a zero gain
+row, and neither a nonzero gain nor reduced covariance establishes separate
+physical observability. See [](observability.md).
 
-Each gain row uses the marginal innovation covariance of its allowed original
-semantic rows. Physical observation blocks are edited by their squared
-Mahalanobis innovation before gains are recomputed. Whitening or row permutation
-must not change measurement permissions.
+An explicit considered-parameter policy can hold a selected calibration mean
+fixed. This zeros that complete gain row for every observation while retaining
+its uncertainty, cross-covariances and physical measurement sensitivities.
+Estimated coordinates continue to use the full accepted joint gain. Coarse
+alignment is lifecycle metadata and does not alter these equations.
 
-After applying the selected gain, the posterior error factor is
+Using the gain actually applied to the mean, the posterior error factor is
 
 $$
 L_{\mathrm{err}}=L_e-KL_y.
 $$
 
 Both quaternion corrections are injected on the left. The full reset matrix
-$J$ transforms this factor, including all mounting coordinates after a two-axis
-tilt correction. The stored covariance is a unit-upper/diagonal factorization
+$J$ transforms this factor, including both complete three-dimensional rotation
+blocks. The stored covariance is a unit-upper/diagonal factorization
 of $JL_{\mathrm{err}}L_{\mathrm{err}}^TJ^T$.
 
 `Udu` obtains nonnegative pivots from positive sums in the rectangular factor.

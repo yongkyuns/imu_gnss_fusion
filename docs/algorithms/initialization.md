@@ -70,20 +70,22 @@ values do not establish stationarity.
 
 ## One state through alignment and navigation
 
-Coarse alignment uses the same navigation state, prediction and joint covariance
-as subsequent navigation. It changes observation permissions only. After the
-startup gravity likelihood, qualified gyro-turn observations are the only
-observations allowed to refine mounting tilt during coarse alignment.
+Coarse alignment uses the same navigation state, prediction, joint covariance
+and full accepted gain as subsequent navigation. It is a lifecycle/readiness
+designation. GNSS, rear-axle and qualified gyro-turn observations can update
+any correlated estimated coordinate in either phase.
 
 The turn model observes the two transverse car body rates. It does not impose
-zero roll. Its full gyro-correction and sensor-attitude uncertainty is retained
-while its mean gain is restricted to the two mounting-tilt tangent coordinates.
-At zero turn rate, the ideal model supplies no tilt information.
+zero roll. Its physical Jacobian retains gyro-correction and Earth-rate
+sensor-attitude sensitivity. In an ideal vertical-axis turn, its direct
+mounting sensitivity is to tilt; the joint gain is not restricted to those two
+coordinates. At zero turn rate, the ideal model supplies no direct mounting
+information, even though prior correlations may mediate state updates.
 
 The facade's construction profile specifies stationary qualification, heading
 availability, initial covariance, required turn excitation and tilt uncertainty
-criteria. A phase transition retains all calibration uncertainty and
-cross-covariances. A shrinking diagonal covariance alone is not proof of physical
+criteria. A phase transition changes neither the gain nor the likelihoods and
+retains all calibration uncertainty and cross-covariances. A shrinking diagonal covariance alone is not proof of physical
 observability or a correct mounting estimate.
 
 See [](observability.md) and [](../api-and-conventions.md).

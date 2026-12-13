@@ -168,7 +168,7 @@ impl NominalState {
     }
 }
 
-/// Full rotation-chart reset, including mount twist after a tilt-only correction.
+/// Full rotation-chart reset for both attitude and mounting corrections.
 pub fn reset_jacobian(correction: &ErrorState) -> ErrorMatrix {
     let mut j = core::array::from_fn(|r| core::array::from_fn(|c| if r == c { 1. } else { 0. }));
     for base in [6, 15] {

@@ -34,10 +34,19 @@ metre error bound; an Earth-sized relative tolerance would conceal local error.
 Small gravity-gradient entries have a separate dimensioned tolerance.
 
 Complete joint-update cases include correlated accelerometer/gyro noise,
-receiver position/velocity correlation, bias/clock drift correlation, both
-permission phases and a GNSS epoch inside an aperture. The reference solves the
-allowed marginal systems in double precision and compares the correction and
-reset covariance against the production UDU path.
+receiver position/velocity correlation, bias/clock drift correlation and a
+GNSS epoch inside an aperture. The reference solves the full accepted innovation
+system in double precision and compares the joint correction and reset
+covariance against the production UDU path. Explicit considered parameters keep
+whole mean rows fixed while retaining their uncertainty and cross-covariances.
+Both lifecycle phases produce the same correction and covariance bit for bit.
+
+A closed-form conditional example checks indirect information: two coordinates
+have unit prior variances and cross-covariance 0.8. Observing only the second
+with independent noise variance 0.25 gives the first coordinate gain 0.64 and
+posterior variance 0.488, despite its zero direct observation sensitivity.
+Explicitly considering the first coordinate instead preserves its unit marginal
+variance. An independent third coordinate keeps its variance of 2.
 
 ## Theoretical comparisons
 
@@ -45,8 +54,10 @@ The suite checks the following expectations:
 
 - Heun order two against an independent high-accuracy continuous solution,
   above the single-precision roundoff limit.
-- Qualified turn information for mounting tilt, with exactly zero forbidden
-  correction coordinates.
+- Direct mounting-tilt sensitivity and covariance-mediated correction of other
+  estimated coordinates by qualified turn observations.
+- Identical numerical updates across lifecycle phases, with no measurement-type
+  gain masks; explicitly considered means remain fixed.
 - No rear-distance information in straight motion and no antenna-height
   velocity sensitivity in a pure yaw turn with a vertical lever.
 - Physical-duration scaling of white constraint information.
@@ -84,37 +95,37 @@ velocity also come from the reference. The diagonal prior uses the configured
 standard deviations, with the two mounting-tilt standard deviations set to
 10 degrees. The noise intensities and innovation gates are unchanged.
 
-The test keeps the coarse-alignment measurement permissions throughout:
-GNSS aids navigation, and qualified gyro-turn observations alone correct the
-two mounting-tilt coordinates. Rear-axle constraints are disabled. Delay,
-antenna height and rear-axle distance have fixed zero means for this experiment;
-their prior uncertainty remains in the model. Their estimation is tested
-separately by the mathematical suite.
+The test uses the full accepted joint gain: GNSS and qualified gyro-turn
+observations can correct every correlated estimated coordinate. The coarse
+alignment designation is lifecycle metadata. Rear-axle constraints are disabled.
+Delay, antenna height and rear-axle distance are explicitly considered parameters
+with fixed zero means for this experiment; their prior uncertainty remains in
+the model. Their estimation is tested separately by the mathematical suite.
 
 Turn applicability is an offline label from each GNSS window. It requires
 mean horizontal speed above 3 km/h, absolute course rate above 2 degrees/s,
 and time-mean raw gyro magnitude above 2 degrees/s; windows longer than one
-second are excluded. Every raw IMU aperture is retained. Turn-only apertures
-must give exactly zero correction outside the two mounting-tilt coordinates,
-and ordinary GNSS apertures without a qualified turn must leave those two
-coordinates unchanged.
+second are excluded. Every raw IMU aperture is retained. Observation
+applicability selects valid likelihoods; it does not mask their state updates.
 
-Across 748,435 raw apertures, all nine recordings passed. Each recording
-contains 60 reference comparisons over its final 30 seconds, at least one
-accepted turn, a final tilt discrepancy smaller than the initial 5 degrees,
-and a maximum final-window tilt discrepancy below the 3-degree limit:
+Across 748,435 raw apertures, all nine recordings passed the same 3-degree
+final-window tilt limit. Each recording contains 60 reference comparisons over
+its final 30 seconds, at least one accepted turn and a final tilt discrepancy
+smaller than the initial 5 degrees. All nine also produce turn-derived
+corrections outside mounting tilt. The phase-invariance and explicit
+considered-parameter checks pass.
 
 | Recording | Maximum final-window tilt discrepancy, degrees |
 | --- | ---: |
-| `urban-short-turn-loop-nominal-001` | 0.984 |
-| `urban-short-turn-loop-nominal-002` | 0.446 |
-| `urban-long-turn-loop-nominal-001` | 2.317 |
-| `urban-mixed-turns-nominal-001` | 1.360 |
-| `parking-lot-figure8-nominal-001` | 0.308 |
-| `urban-stop-go-large-mount-001` | 1.620 |
-| `mixed-road-long-drive-large-mount-001` | 1.867 |
-| `mixed-road-long-drive-large-mount-002` | 2.024 |
-| `covered-parking-urban-drive-gnss-outage-001` | 0.533 |
+| `urban-short-turn-loop-nominal-001` | 1.037 |
+| `urban-short-turn-loop-nominal-002` | 0.451 |
+| `urban-long-turn-loop-nominal-001` | 2.341 |
+| `urban-mixed-turns-nominal-001` | 1.394 |
+| `parking-lot-figure8-nominal-001` | 0.341 |
+| `urban-stop-go-large-mount-001` | 1.793 |
+| `mixed-road-long-drive-large-mount-001` | 1.832 |
+| `mixed-road-long-drive-large-mount-002` | 0.992 |
+| `covered-parking-urban-drive-gnss-outage-001` | 0.612 |
 
 The reference outputs are estimates from another system, rather than
 independent field ground truth. The retrospective installation prior makes

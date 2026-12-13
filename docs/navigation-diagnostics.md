@@ -8,7 +8,7 @@ status. These are estimator observations, not additional aiding measurements.
 | --- | --- |
 | Block present / accepted | Whether GNSS position, GNSS velocity, rear-axle velocity or gyro-turn contributed. |
 | Block dimension and normalized innovation squared | The original semantic block's marginal statistical test. |
-| Applied correction | The actual 21-coordinate correction after permissions and considered-parameter policy. |
+| Applied correction | The actual 21-coordinate joint correction after any explicit considered-parameter policy. |
 | `timing_rejected` | The receiver block would change aperture association and was omitted from a fixed-prior retry. |
 | Covariance variances | Marginal uncertainty, computed from the stored UDU factor. |
 | UDU pivots | Diagonal factor entries; these are not marginal state variances. |

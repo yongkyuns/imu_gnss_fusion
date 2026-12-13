@@ -15,12 +15,11 @@ use std::time::Instant;
 use flate2::read::GzDecoder;
 use sensor_fusion::Config;
 use sensor_fusion::navigation::covariance::Udu;
-use sensor_fusion::navigation::estimation::Phase;
 use sensor_fusion::navigation::math::{self, Car, Ned, Rotation, Sensor, Vector3};
 use sensor_fusion::navigation::prediction::ImuInput;
 use sensor_fusion::navigation::{
     ConstraintValidity, GnssObservation, ImuInterval, MeasurementCovariance, NavigationFilter,
-    NominalState, Observations, VelocityProjection,
+    NominalState, Observations, Phase, VelocityProjection,
 };
 
 const DATASETS: [&str; 9] = [
@@ -80,6 +79,7 @@ struct Metrics {
     raw_apertures: usize,
     accepted_gnss_blocks: usize,
     accepted_turn_apertures: usize,
+    non_tilt_turn_apertures: usize,
     tail_samples: usize,
     initial_tilt_deg: f64,
     final_tilt_deg: f64,
@@ -105,6 +105,7 @@ fn known_installation_prior_converges_on_recorded_turns() {
                 println!("{dataset}: {metrics:?}");
                 if metrics.tail_samples < 50
                     || metrics.accepted_turn_apertures == 0
+                    || metrics.non_tilt_turn_apertures == 0
                     || metrics.maximum_tail_tilt_deg > 3.
                     || metrics.final_tilt_deg >= metrics.initial_tilt_deg
                 {
@@ -182,6 +183,7 @@ fn run_recording(dataset: &str) -> Result<Metrics> {
         raw_apertures: 0,
         accepted_gnss_blocks: 0,
         accepted_turn_apertures: 0,
+        non_tilt_turn_apertures: 0,
         tail_samples: 0,
         initial_tilt_deg: initial_tilt,
         final_tilt_deg: initial_tilt,
@@ -191,6 +193,8 @@ fn run_recording(dataset: &str) -> Result<Metrics> {
     };
     let mut receiver_index = first_gnss + 1;
     let mut integrated_duration = 0.;
+    let mut phase_turn_checked = false;
+    let mut phase_gnss_checked = false;
     for pair in recording.imu[first_imu..].windows(2) {
         let [previous, current] = [pair[0], pair[1]];
         if current.time > last_time {
@@ -215,47 +219,68 @@ fn run_recording(dataset: &str) -> Result<Metrics> {
         // window; it does not add a second likelihood or change raw apertures.
         let window = recording.gnss.partition_point(|g| g.time < current.time);
         let turn = window > 0 && window < recording.gnss.len() && qualified_turns[window - 1];
-        let report = filter
-            .step(
-                ImuInterval {
-                    start_s: previous.time,
-                    end_s: current.time,
-                    input: current.input,
-                },
-                Observations {
-                    gnss: observation,
-                    constraints: ConstraintValidity {
-                        rear_axle: false,
-                        gyro_turn: turn,
-                    },
-                },
+        let interval = ImuInterval {
+            start_s: previous.time,
+            end_s: current.time,
+            input: current.input,
+        };
+        let observations = Observations {
+            gnss: observation,
+            constraints: ConstraintValidity {
+                rear_axle: false,
+                gyro_turn: turn,
+            },
+        };
+        let mut other_phase = ((!phase_turn_checked && turn)
+            || (!phase_gnss_checked && observation.is_some()))
+        .then(|| {
+            let mut other = filter.clone();
+            other.set_phase(Phase::Navigation);
+            other
+        });
+        let report = filter.step(interval, observations).map_err(|e| {
+            format!(
+                "at {}s after {} apertures: {e:?}",
+                current.time, metrics.raw_apertures
             )
-            .map_err(|e| {
-                format!(
-                    "at {}s after {} apertures: {e:?}",
-                    current.time, metrics.raw_apertures
-                )
-            })?;
-        if observation.is_none() {
-            for (axis, value) in report.correction.iter().enumerate() {
-                if axis != 15 && axis != 16 && *value != 0. {
-                    return Err(format!(
-                        "turn corrected forbidden coordinate {axis} at {}",
-                        current.time
-                    ));
-                }
+        })?;
+        if let Some(other) = &mut other_phase {
+            let comparison = other.step(interval, observations).map_err(debug)?;
+            if comparison.correction != report.correction
+                || other.state() != filter.state()
+                || other.covariance().to_covariance() != filter.covariance().to_covariance()
+            {
+                return Err(format!(
+                    "phase changed joint conditioning at {}",
+                    current.time
+                ));
             }
+            phase_turn_checked |= turn;
+            phase_gnss_checked |= observation.is_some();
         }
-        if !turn && (report.correction[15] != 0. || report.correction[16] != 0.) {
-            return Err(format!(
-                "ordinary observation corrected coarse mounting tilt at {}",
-                current.time
-            ));
+        for axis in [18, 19, 20] {
+            if report.correction[axis] != 0. {
+                return Err(format!(
+                    "explicitly considered coordinate {axis} changed at {}",
+                    current.time
+                ));
+            }
         }
         metrics.raw_apertures += 1;
         integrated_duration += current.time - previous.time;
         metrics.end_s = current.time;
         metrics.accepted_turn_apertures += usize::from(report.diagnostics.blocks[3].accepted);
+        // Includes both direct gyro-correction sensitivity and covariance coupling.
+        // The analytic zero-H test separately establishes purely indirect updates.
+        metrics.non_tilt_turn_apertures += usize::from(
+            observation.is_none()
+                && report.diagnostics.blocks[3].accepted
+                && report
+                    .correction
+                    .iter()
+                    .enumerate()
+                    .any(|(axis, value)| axis != 15 && axis != 16 && *value != 0.),
+        );
         metrics.accepted_gnss_blocks += report.diagnostics.blocks[..2]
             .iter()
             .filter(|b| b.accepted)
@@ -282,6 +307,9 @@ fn run_recording(dataset: &str) -> Result<Metrics> {
     }
     if (integrated_duration - (metrics.end_s - metrics.start_s)).abs() > 1e-8 {
         return Err("raw aperture coverage mismatch".into());
+    }
+    if !phase_turn_checked || !phase_gnss_checked {
+        return Err("phase invariance did not cover both turn and receiver observations".into());
     }
     metrics.elapsed_s = start.elapsed().as_secs_f64();
     Ok(metrics)

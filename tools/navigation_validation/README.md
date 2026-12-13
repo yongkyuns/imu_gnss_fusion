@@ -56,7 +56,7 @@ observation. Its primitive Jacobians come from symbolic differentiation. The
 Rust implementation evaluates hand-derived directional derivatives and sparse
 observation blocks. The reference does not import or execute those derivatives.
 
-`symbolic_reference.csv` contains six cases with 17,996 scalar input/reference
+`symbolic_reference.csv` contains six cases with 17,534 scalar input/reference
 entries. They cover distinct ECEF locations, nontrivial sensor and mount
 orientations, nonzero additive corrections, positive/negative/zero installed
 lengths, fixed lateral and vertical lever components, and interior/start/end
@@ -76,15 +76,16 @@ observation epochs. Each case includes:
 | Continuous error dynamics and rotation reset | 21 × 21 each |
 | Independent DOP853 solution at one second | 23 |
 
-The first case additionally supplies a complete joint-update reference for both
-coarse alignment and navigation permissions. It includes correlated
+The first case additionally supplies a complete joint-update reference used in
+both coarse alignment and navigation. It includes correlated
 accelerometer/gyro noise, correlated receiver position/velocity error,
 bias/clock drift correlations, and quadrature split at the interior GNSS epoch.
-The Python reference forms the common factor and solves the allowed marginal
-systems in double precision. The Rust test compares the correction and every
+The Python reference forms the common factor and solves the complete accepted
+innovation system in double precision. The Rust test compares the correction and every
 entry of the reset posterior covariance from the production UDU path. The
 delay is considered in this algebra case, retaining its uncertainty while
-preventing a large general residual from changing aperture association.
+preventing a large general residual from changing aperture association. Phase
+changes must leave the correction and covariance exactly unchanged.
 
 The Rust test compares the actual production values and matrices to these
 fixtures with bounds appropriate to single precision. ECEF position is checked
@@ -110,7 +111,10 @@ tests exercise the same expectations through `NavigationFilter` where relevant:
 | Smooth fixed-input mechanization | RK2 has order two before single-precision roundoff dominates. |
 | Straight, unexcited motion | No direct rear-axle-distance information; its retained prior does not collapse. |
 | Pure yaw with vertical antenna lever | No antenna-height velocity sensitivity; position and height remain ambiguous without another constraint. |
-| Qualified gyro turn | Mount tilt converges; every forbidden mean-correction coordinate is exactly zero. |
+| Qualified gyro turn | Mount tilt converges while gyro correction and correlated sensor-attitude errors receive valid updates. |
+| Unmeasured coordinate correlated with observed tilt | Its mean and covariance update according to the full joint Gaussian conditional. |
+| Unmeasured, uncorrelated coordinate | Its mean and uncertainty remain unchanged. |
+| Explicitly considered coordinate | Its configured mean stays fixed while uncertainty and cross-covariances remain represented. |
 | Different physical sample rates at fixed duration | White turn-constraint information is proportional to elapsed duration. |
 | GNSS outage and reacquisition | Covariance grows during outage and accepted GNSS restores information. |
 | Known trajectory with delayed GNSS | Positive timestamp delay is estimated with the specified sign. |
@@ -120,7 +124,15 @@ tests exercise the same expectations through `NavigationFilter` where relevant:
 | Duplicate or unsupported GNSS epoch | No second conditioning or silent reassociation; the prior is preserved on error. |
 | Delay correction leaves the retained aperture | Reject that receiver block and recompute from the unchanged prior. |
 | Large and small uncertainty directions in `f32` | Direct UDU factorization retains positive directions without diagonal loading. |
-| Shared IMU source and restricted gains | Common-factor covariance differs from an incorrectly independent copy; residual permutations preserve the semantic result. |
+| Shared IMU source and full joint conditioning | Common-factor covariance differs from an incorrectly independent copy; residual permutations preserve the result. |
+
+A closed-form example makes the distinction explicit: unit-variance position
+and tilt with cross-covariance 0.8, measured tilt noise variance 0.25, and unit
+innovation give position gain 0.64 and posterior position variance 0.488 even
+though the observation has no direct position sensitivity. Deliberately marking
+position as considered instead preserves its mean and unit variance. An
+independent third coordinate retains variance 2 in both cases. The Python
+reference and production UDU test both check these values.
 
 The rate comparison explicitly retains the finite-aperture limitation. For
 white acceleration and held interval means, velocity variance is exactly
@@ -155,13 +167,18 @@ It reads nine committed gzip CSV recordings without downloading or generating
 data. The experiment declares a known installation from the mature recorded
 reference and applies the same five-degree car-roll perturbation in every case.
 The first supported recorded pose supplies the navigation prior. Subsequent
-observations use raw IMU/GNSS data, with qualified turns as the sole source of
-coarse mounting-tilt correction. Every physical IMU aperture is retained.
+observations use raw IMU/GNSS data and qualified gyro-turn constraints. All
+accepted observations condition the complete correlated state in both phases.
+Every physical IMU aperture is retained.
 
-The gate checks exact forbidden-correction zeros and the unchanged three-degree
-maximum tilt discrepancy over time-matched final-window reference samples.
-All nine cases passed the first profile run, with maxima from 0.308 to 2.317
-degrees. The retrospective installation prior makes this a controlled local
+The gate checks phase invariance, turn corrections beyond mount tilt, explicit
+considered parameters, and the unchanged three-degree maximum tilt discrepancy
+over time-matched final-window reference samples. The non-tilt correction count
+includes directly observed gyro corrections and covariance coupling; the analytic
+zero-Jacobian-coordinate test separately demonstrates purely indirect updates.
+All nine cases pass with full joint conditioning; maximum tail tilt discrepancies
+range from 0.341 to 2.341 degrees under the unchanged profile.
+The retrospective installation prior makes this a controlled local
 convergence check. It does not demonstrate arbitrary-installation capture, and
 the recorded reference estimates are not independent field ground truth.
 

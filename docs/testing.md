@@ -22,8 +22,8 @@ cargo test -p sensor_fusion --locked
 The independent reference differentiates the equations with SymPy. Rust tests
 compare the production single-precision prediction, measurement, dense timing
 and reset Jacobians, then compare complete correlated joint updates. Synthetic
-scenarios check observable and unobservable directions, restricted corrections,
-rate scaling and finite-aperture error, clock drift chronology, outage/recovery,
+scenarios check observable and unobservable directions, joint correlated
+corrections, rate scaling and finite-aperture error, clock drift chronology, outage/recovery,
 rejection and transactional failures.
 
 These are independent model and behavioral checks, not tests that merely compare
@@ -40,7 +40,7 @@ cargo test -p fusion_tools --release --test navigation_recorded --locked \
 
 It replays every raw IMU aperture in nine recordings using a mature reference
 installation with the same 5-degree roll perturbation. Its scope is local
-mounting-tilt convergence with explicit measurement permissions; the supplied
+mounting-tilt behavior under the full joint gain; the supplied
 prior and system-estimate references do not support a cold-start or absolute
 field-accuracy claim. The experiment and measured limits are described in
 [](development/symbolic-validation.md).

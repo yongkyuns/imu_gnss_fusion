@@ -56,8 +56,8 @@ estimate.
 | `Prediction` | 3,120 | Temporary RK2 states and derivatives. |
 | `JointFactor<65>` | 8,128 | Temporary common error/observation factor. |
 
-Across 2,000 physical apertures, mean host time was 71.305 microseconds per
-prediction-only aperture and 111.399 microseconds with 100 Hz constraints and
+Across 2,000 physical apertures, mean host time was 72.357 microseconds per
+prediction-only aperture and 123.310 microseconds with 100 Hz constraints and
 10 Hz GNSS. These are observed mean host timings, not worst-case execution
 times. Temporary object sizes do not measure peak stack: compiler allocation,
 inlining, simultaneous live values and other call frames affect that quantity.
@@ -72,11 +72,11 @@ following stack space explicitly in individual functions:
 
 | Function | Explicit frame reservation, bytes |
 | --- | ---: |
-| `estimation::finish<65>` | 2,948 |
+| `estimation::condition_selected<65>` | 4,908 |
 | `estimation::marginal<65>` | 3,180 |
 | `Udu::from_factor_in_place<21, 33>` | 1,900 |
-| `refine_gravity_prior` | 16,476 |
-| `NavigationFilter::condition` | 21,524 |
+| `refine_gravity_prior` | 16,212 |
+| `NavigationFilter::condition` | 21,300 |
 | `NavigationFilter::step_with_aperture` | 15,964 |
 | `SensorFusion::try_initialize` | 27,932 |
 

@@ -160,7 +160,7 @@ impl<To, From> Rotation<To, From> {
     }
     pub(crate) fn corrected(&self, angle: [f32; 3]) -> Self {
         if angle == [0.; 3] {
-            // Exp(0) is exactly identity; leave a forbidden mean untouched.
+            // Exp(0) is exactly identity; preserve an uncorrected rotation exactly.
             return Self {
                 quaternion: self.quaternion,
                 frames: PhantomData,

@@ -29,7 +29,9 @@ The filter follows OAN sensor/car conventions and uses 21 local error coordinate
 ECEF position/velocity, sensor attitude, additive IMU corrections, mounting,
 GNSS/IMU delay, antenna height and rear-axle distance. Prediction uses Heun RK2;
 observations share the physical IMU noise they reuse. A positive UDU factor stores
-covariance, and gyro-turn observations correct mounting tilt only.
+covariance. The full joint gain propagates accepted observation information to
+all correlated estimated states; gyro-turn's ideal direct mounting sensitivity
+is to tilt.
 
 The runtime is `no_std`, allocation-free and uses fixed-size storage. Global
 position and epochs retain double precision; local state and covariance use
@@ -38,7 +40,7 @@ parameters are not characterized production tuning.
 
 See [architecture](docs/architecture.md), the
 [navigation reference](docs/algorithms/navigation-filter.md), and the
-[complete formulation](docs/navigation-filter-formulation.tex). Symbolic and
+[complete formulation](docs/navigation-filter-formulation.pdf). Symbolic and
 synthetic checks are independent of production code generation:
 
 ```bash

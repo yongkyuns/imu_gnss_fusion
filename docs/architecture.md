@@ -18,7 +18,7 @@ directly. Both paths use the same navigation equations and covariance update.
 | `navigation/measurement/` | Separate antenna position, antenna velocity, rear-axle velocity, gyro-turn and startup gravity models. Each owns its prediction and complete Jacobians. |
 | `navigation/initialization.rs` | One stationary gravity likelihood applied to the supplied joint prior. |
 | `navigation/filter.rs` | One joint physical-interval factor, process/measurement noise correlation, acquisition epochs and atomic state commits. |
-| `navigation/estimation.rs` | Statistical editing, semantic correction permissions and covariance of the actual restricted correction. |
+| `navigation/estimation.rs` | Statistical editing, the full accepted joint gain, explicit considered parameters and covariance of the applied correction. |
 | `navigation/covariance.rs` | Fixed-size unit-upper/diagonal covariance factors and triangular solves. |
 | `diagnostics.rs` | Lifecycle and uncertainty reporting; no separate estimation equations. |
 
@@ -30,7 +30,7 @@ the state to a fixed local NED reporting frame on demand; it is not a second
 persistent navigation state.
 
 Configuration is supplied at creation. Continuous intensities, receiver
-covariance, installed geometry, initial uncertainty, correction permissions and
+covariance, installed geometry, initial uncertainty, considered parameters and
 motion applicability have explicit owners. The facade's example configuration
 is illustrative; it is not a characterized sensor profile. There are no hidden
 per-observation tuning multipliers or repeated input smoothing inside the core.
@@ -38,7 +38,8 @@ per-observation tuning multipliers or repeated input smoothing inside the core.
 (target-navigation-filter-formulation)=
 ## Navigation filter formulation
 
-{download}`Complete mathematical formulation <navigation-filter-formulation.tex>`
+{download}`Mathematical formulation PDF <navigation-filter-formulation.pdf>` ·
+{download}`LaTeX source <navigation-filter-formulation.tex>`
 
 The paper is the self-contained mathematical specification. It defines the
 state, notation, mechanization, prediction and observation Jacobians, timing,
@@ -72,11 +73,12 @@ The geodetic facade accepts an optional full NED velocity covariance; the core
 also preserves supplied position/velocity cross-covariance in the selected
 observation coordinates.
 
-The gyro-turn likelihood can correct only the two mounting-tilt tangent
-coordinates. During coarse alignment, ordinary observations cannot correct
-those two coordinates; navigation permits them. These permissions change the
-gain, and the covariance uses that actual gain. The phase transition retains the
-same state and covariance.
+Every estimated coordinate uses the full accepted joint gain. Gyro-turn has
+direct mounting-tilt sensitivity in an ideal vertical-axis turn, while its full
+physical Jacobian and state cross-covariances can update other estimated
+coordinates. Coarse alignment is lifecycle metadata and does not change the
+gain. An explicit considered-parameter policy may hold selected means fixed;
+the covariance uses the gain actually applied and retains their uncertainty.
 
 The covariance is stored as $P=UDU^T$. The runtime factors the positive residual
 factor directly using reverse modified Gram–Schmidt with reorthogonalization.

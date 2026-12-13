@@ -21,7 +21,7 @@ specified by this repository's paper.
 The repository's model choices are explicit: no online IMU scale states;
 constant installed mounting and lengths; random-walk correction and clock
 models; two-stage prediction; antenna and rear-axle lever geometry; physical
-acquisition epochs; shared noise; and restricted gyro-turn mean corrections.
+acquisition epochs; shared noise; and a full accepted joint observation gain.
 The runtime uses positive UDU factors and independently checks its analytic
 Jacobians with SymPy.
 
