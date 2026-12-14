@@ -145,18 +145,36 @@ by themselves establish whole-application execution time or peak stack usage.
 
 ## Compact prediction and observation work
 
-The deterministic prediction stores the computed 9-by-15 error Jacobian.
-The other twelve state rows are identity; the sampled IMU-input Jacobian
-is the six accelerometer/gyro correction columns of the same computed
-block. `Prediction::transition()` and `input_jacobian()` (also on
-`DensePrediction`) materialize the full matrices for reference tests
-and inspection. These replace the previous public dense fields. Runtime
-covariance propagation uses the compact block directly and preserves all
-prior factor columns, including correlations with the calibration states.
+The deterministic prediction stores three fixed-size blocks of the Heun RK2
+error Jacobian: position (3 by 12), velocity (3 by 15), and attitude (3 by 6,
+packed attitude and gyro-correction columns). Position has no gyro-correction
+sensitivity in this two-stage integration; attitude has no position, velocity,
+or accelerometer-correction sensitivity. The remaining twelve state rows are
+identity. These are structural zeros, not a magnitude threshold. The sampled
+IMU-input Jacobian reuses the correction columns.
 
-The stored Jacobian coefficients decrease from 2,268 to 540 bytes per
-prediction or dense prediction (1,728 bytes of coefficient storage).
-This arithmetic comparison is not a measured peak stack or cycle reduction.
+`Prediction::transition()` and `input_jacobian()` (also on
+`DensePrediction`) materialize the full matrices for reference tests and
+inspection. Runtime products skip absent blocks and preserve all prior factor
+columns, including correlations with calibration states. The stored Jacobian
+coefficients decrease from 2,268 to 396 bytes (99 single-precision values);
+the intermediate dense 9-by-15 representation would use 540 bytes. This
+arithmetic comparison is not a measured peak stack or cycle reduction.
+
+The covariance update already conditions one scalar innovation at a time,
+orthogonalizing all remaining accepted rows in the shared noise-source
+coordinates before consuming them. Each physical gate needs at most three
+rows (GNSS position or velocity). The common joint workspace needs up to ten
+rows (three position, three velocity, two rear-axle and two gyro-turn).
+Independently updating each block without its remaining cross-correlations
+would change the estimator. Gravity initialization uses three rows; IMU-only
+intervals use at most four constraint rows and 45 common-source columns.
+Intervals with a receiver fix retain the ten-row, 65-column capacity.
+The raw factor coefficients on the IMU-only path decrease from
+`(21 + 10) * 65 * 4 = 8,060` to `(21 + 4) * 45 * 4 = 4,500` bytes.
+The three-row physical gate uses bounded marginal storage independently of
+the joint workspace. No observation is dropped to achieve these savings.
+
 GNSS observation transport uses one product for both the dynamic error and
 shared sample-noise derivatives. Process-noise quadrature retains one source
 response at a time and preserves the original node-major output column order.
