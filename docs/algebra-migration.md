@@ -1,7 +1,10 @@
 # Algebra dependency and typed API
 
 `sensor_fusion` uses `stack-algebra` with `default-features = false` and the
-optional `robotics` feature. The dependency owns reusable numerical operations;
+optional `robotics` feature. The navigation crate forwards its default `std`
+feature or explicitly selected `portable-math` feature to that dependency, so
+both use the same math implementation. The dependency owns reusable numerical
+operations;
 the navigation crate owns physical models, sensor conventions, timing, and
 estimator policy. Both use fixed storage and support builds without an allocator.
 

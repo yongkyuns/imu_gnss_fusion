@@ -31,9 +31,16 @@ factors use `f32`. WGS84 coordinate conversion retains double precision; effecti
 gravity uses single-precision normalized-radius and unit-vector expressions.
 `motion()` provides nominal quantities in a fixed local NED reporting frame;
 `solution()` additionally transforms the complete covariance on demand. Neither
-creates a second persistent navigation state. Host, browser and mobile callers
-enable `std` to use target square-root instructions; the embedded default remains
-`no_std` with portable math.
+creates a second persistent navigation state. The default `std` feature selects
+the standard target math implementation through `stack-algebra::Float`, including
+on NXRS/NuttX. Square roots, norms and trigonometry share this selection with the
+algebra dependency. Bare-metal consumers must explicitly select `portable-math`
+when disabling `std`; a build with neither feature is rejected. If dependency
+feature unification enables both, `std` takes precedence. Bare WebAssembly also
+requires `portable-math` to permit its runtime software transcendentals while
+retaining standard square-root instructions. This choice selects a math
+implementation; available instructions still depend on the target and toolchain.
+See [](development/embedded-performance.md).
 
 The [algebra dependency guide](algebra-migration.md) describes typed public
 quantities, frame checks, constant-coordinate access and array boundaries.
