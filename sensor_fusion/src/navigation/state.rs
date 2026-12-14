@@ -132,21 +132,21 @@ impl NominalState {
             return Err(ModelError::InvalidState);
         }
         let mut s = *self;
-        s.x_e += Vector3::from_vector(dx.segment_at::<3, 0>().cast());
-        s.v_e += Vector3::from_vector(*dx.segment_at::<3, 3>());
-        s.b_f += Vector3::from_vector(*dx.segment_at::<3, 9>());
-        s.b_omega += Vector3::from_vector(*dx.segment_at::<3, 12>());
+        s.x_e += Vector3::from_vector(dx.segment_at::<3, { ErrorIndex::POSITION }>().cast());
+        s.v_e += Vector3::from_vector(*dx.segment_at::<3, { ErrorIndex::VELOCITY }>());
+        s.b_f += Vector3::from_vector(*dx.segment_at::<3, { ErrorIndex::ACCEL_CORRECTION }>());
+        s.b_omega += Vector3::from_vector(*dx.segment_at::<3, { ErrorIndex::GYRO_CORRECTION }>());
         s.q_es = self
             .q_es
-            .corrected(Vector3::from_vector(*dx.segment_at::<3, 6>()))
+            .corrected(Vector3::from_vector(*dx.segment_at::<3, { ErrorIndex::ATTITUDE }>()))
             .ok_or(ModelError::InvalidState)?;
         s.q_cs = self
             .q_cs
-            .corrected(Vector3::from_vector(*dx.segment_at::<3, 15>()))
+            .corrected(Vector3::from_vector(*dx.segment_at::<3, { ErrorIndex::MOUNT }>()))
             .ok_or(ModelError::InvalidState)?;
-        s.delay_s += *dx.at::<18, 0>();
-        s.height_m += *dx.at::<19, 0>();
-        s.rear_distance_m += *dx.at::<20, 0>();
+        s.delay_s += *dx.at::<{ ErrorIndex::DELAY }, 0>();
+        s.height_m += *dx.at::<{ ErrorIndex::HEIGHT }, 0>();
+        s.rear_distance_m += *dx.at::<{ ErrorIndex::REAR_DISTANCE }, 0>();
         s.validate()?;
         Ok(s)
     }
@@ -178,11 +178,11 @@ impl NominalState {
 pub fn reset_jacobian(correction: &ErrorState) -> ErrorMatrix {
     let mut reset = Matrix::eye();
     reset
-        .block_mut_at::<3, 3, 6, 6>()
-        .copy_from(&left_jacobian(correction.segment_at::<3, 6>()));
+        .block_mut_at::<3, 3, { ErrorIndex::ATTITUDE }, { ErrorIndex::ATTITUDE }>()
+        .copy_from(&left_jacobian(correction.segment_at::<3, { ErrorIndex::ATTITUDE }>()));
     reset
-        .block_mut_at::<3, 3, 15, 15>()
-        .copy_from(&left_jacobian(correction.segment_at::<3, 15>()));
+        .block_mut_at::<3, 3, { ErrorIndex::MOUNT }, { ErrorIndex::MOUNT }>()
+        .copy_from(&left_jacobian(correction.segment_at::<3, { ErrorIndex::MOUNT }>()));
     reset
 }
 
