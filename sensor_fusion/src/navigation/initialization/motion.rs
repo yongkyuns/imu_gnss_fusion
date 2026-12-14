@@ -472,19 +472,13 @@ impl MotionAlignment {
             // have dynamics, so unchanged rows retain their amplitudes exactly.
             for column in 0..OUT - 7 {
                 let original = Vector::<21>::from_fn(|r, _| factor[r][column]);
+                let mut transported = prediction.propagate_error(&original);
+                if (N..C).contains(&column) {
+                    let input = Vector::<6>::from_fn(|k, _| white[(k, column - N)]);
+                    transported += prediction.propagate_input(&input) * mean_scale;
+                }
                 for r in 0..9 {
-                    factor[r][column] = (0..15)
-                        .map(|k| prediction.dynamic_transition()[(r, k)] * original[k])
-                        .sum();
-                    if (N..C).contains(&column) {
-                        factor[r][column] += (0..6)
-                            .map(|k| {
-                                prediction.dynamic_transition()[(r, 9 + k)]
-                                    * white[(k, column - N)]
-                            })
-                            .sum::<f32>()
-                            * mean_scale;
-                    }
+                    factor[r][column] = transported[r];
                 }
             }
             // sqrt(dt) (B + dt/2 A B), using the two nonzero rotation blocks.
