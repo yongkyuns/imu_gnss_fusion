@@ -1,5 +1,6 @@
 //! Transverse Earth-relative car angular rate. No zero-roll observation.
 use super::*;
+use crate::navigation::state::ErrorIndex as E;
 
 pub fn gyro_turn(state: &NominalState, input: ImuInput, _geometry: &Geometry) -> Model<2> {
     angular_rate_components::<2, 0>(state, input)
@@ -26,15 +27,15 @@ pub(super) fn angular_rate_with_kinematics<const N: usize, const FIRST: usize>(
     result.value = k.rate_c.as_vector().segment_at::<N, FIRST>().map(f64::from);
     result
         .h
-        .block_mut_at::<N, 3, 0, 6>()
+        .block_mut_at::<N, 3, 0, { E::ATTITUDE }>()
         .copy_from(&attitude.block_at::<N, 3, FIRST, 0>());
     result
         .h
-        .block_mut_at::<N, 3, 0, 12>()
+        .block_mut_at::<N, 3, 0, { E::GYRO_CORRECTION }>()
         .copy_from(&k.c_cs.as_matrix().block_at::<N, 3, FIRST, 0>());
     result
         .h
-        .block_mut_at::<N, 3, 0, 15>()
+        .block_mut_at::<N, 3, 0, { E::MOUNT }>()
         .copy_from(&mounting.block_at::<N, 3, FIRST, 0>());
     result
         .d
