@@ -420,7 +420,7 @@ impl<const C: usize> ScalarConditioner<C> {
         Ok(())
     }
 
-    pub fn finish(mut self) -> Result<Correction<0>, NumericalError> {
+    pub fn finish(&mut self) -> Result<Correction<0>, NumericalError> {
         reset_factor(&mut self.error, self.columns, &self.delta);
         let mut estimate = Conditioned::zero();
         estimate.delta = self.delta;
@@ -589,7 +589,9 @@ mod tests {
         result
     }
 
-    fn prior_covariance<const C: usize, const M: usize>(joint: &JointFactor<C, M>) -> [[f64; ERROR_DIM]; ERROR_DIM] {
+    fn prior_covariance<const C: usize, const M: usize>(
+        joint: &JointFactor<C, M>,
+    ) -> [[f64; ERROR_DIM]; ERROR_DIM] {
         core::array::from_fn(|i| {
             core::array::from_fn(|j| {
                 (0..joint.columns)
@@ -834,6 +836,98 @@ mod tests {
             for j in 0..ERROR_DIM {
                 assert!((f64::from(posterior[(i, j)]) - prior[i][j]).abs() < 2e-7);
             }
+        }
+    }
+
+    #[test]
+    fn streamed_scalar_blocks_match_correlated_batch_reference() {
+        const C: usize = 31;
+        fn block<const M: usize>(
+            joint: &JointFactor<C, 10>,
+            first: usize,
+        ) -> ObservationBlock<C, M> {
+            let mut result = ObservationBlock::zero(M);
+            for i in 0..M {
+                result.factor[i] = joint.observation[first + i];
+                result.residual[i] = joint.residual[first + i];
+            }
+            result
+        }
+
+        for reject_velocity in [false, true] {
+            let mut joint = JointFactor::<C, 10>::zero();
+            joint.rows = 10;
+            joint.columns = C;
+            for r in 0..ERROR_DIM {
+                joint.error[r][r] = 0.2 + 0.01 * r as f32;
+                joint.error[r][21] = 0.03 * (r + 1) as f32;
+            }
+            joint.kinds = [
+                MeasurementKind::RearAxleVelocity,
+                MeasurementKind::RearAxleVelocity,
+                MeasurementKind::GyroTurn,
+                MeasurementKind::GyroTurn,
+                MeasurementKind::GnssPosition,
+                MeasurementKind::GnssPosition,
+                MeasurementKind::GnssPosition,
+                MeasurementKind::GnssVelocity,
+                MeasurementKind::GnssVelocity,
+                MeasurementKind::GnssVelocity,
+            ];
+            for r in 0..10 {
+                for c in 0..C {
+                    joint.observation[r][c] = joint.error[r][c]
+                        + 0.1 * joint.error[(r + 3) % ERROR_DIM][c];
+                }
+                joint.observation[r][21 + r] += 0.1;
+                joint.residual[r] = 0.02 * (r + 1) as f32;
+            }
+            if reject_velocity {
+                joint.residual[7] = 100.;
+            }
+            let mut considered = [false; ERROR_DIM];
+            considered[15] = true;
+            let gates = [100., 100., 100., 100.];
+            let mut streamed = ScalarConditioner::new(considered);
+            streamed.error = joint.error;
+            streamed.columns = C;
+            let mut velocity = block::<3>(&joint, 7);
+            streamed
+                .update(&mut velocity, MeasurementKind::GnssVelocity, gates[1], &())
+                .unwrap();
+            let mut position = block::<3>(&joint, 4);
+            streamed
+                .update(&mut position, MeasurementKind::GnssPosition, gates[0], &velocity)
+                .unwrap();
+            let history = (&velocity, &position);
+            let mut turn = block::<2>(&joint, 2);
+            streamed
+                .update(&mut turn, MeasurementKind::GyroTurn, gates[3], &history)
+                .unwrap();
+            let mut rear = block::<2>(&joint, 0);
+            streamed
+                .update(
+                    &mut rear,
+                    MeasurementKind::RearAxleVelocity,
+                    gates[2],
+                    &(&history, &turn),
+                )
+                .unwrap();
+            let actual = streamed.finish().unwrap();
+            let expected = condition_navigation(&mut joint, gates.map(Some), &considered).unwrap();
+            assert_eq!(
+                actual.diagnostics.accepted_mask(),
+                expected.diagnostics.accepted_mask()
+            );
+            assert_eq!(
+                actual.diagnostics.accepted_rows,
+                expected.diagnostics.accepted_rows
+            );
+            assert_eq!(actual.estimate.delta, expected.estimate.delta);
+            assert_eq!(
+                actual.estimate.covariance.to_covariance(),
+                expected.estimate.covariance.to_covariance()
+            );
         }
     }
 
