@@ -254,8 +254,7 @@ impl MotionAlignment {
             for r in 0..3 {
                 for j in 0..3 {
                     aperture[r] += gamma[(r, j)] * white[(3 + j, k)];
-                    aperture[3 + r] +=
-                        vf[(r, j)] * white[(j, k)] + vg[(r, j)] * white[(3 + j, k)];
+                    aperture[3 + r] += vf[(r, j)] * white[(j, k)] + vg[(r, j)] * white[(3 + j, k)];
                 }
                 aperture[r] *= scale;
                 aperture[3 + r] *= scale;

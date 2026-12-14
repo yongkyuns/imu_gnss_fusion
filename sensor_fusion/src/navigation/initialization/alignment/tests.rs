@@ -87,8 +87,7 @@ impl StraightMotion {
     fn new() -> Self {
         let position = geodetic_to_ecef(0.7, -1.4, 100.).unwrap();
         let q_en = ned_to_ecef(0.7, -1.4).unwrap();
-        let q_nc =
-            Rotation::<Ned, Car>::from_rotation_vector(Vector3::new(0., 0., -2.3)).unwrap();
+        let q_nc = Rotation::<Ned, Car>::from_rotation_vector(Vector3::new(0., 0., -2.3)).unwrap();
         let q_cs = Rotation::<Car, Sensor>::from_quaternion(
             rotation_vector_quaternion(&vector![0.; 0.; 1.5])
                 * (rotation_vector_quaternion(&vector![0.; 0.04; 0.])
@@ -201,9 +200,8 @@ fn propagated_sources_match_dense_covariance_with_shared_apertures() {
         let dt = (interval.end_s - interval.start_s) as f32;
         let angle = (input.angular_rate + a.gyro_correction) * dt;
         let r0 = a.relative.matrix();
-        let r1 = (a.relative
-            * Rotation::<Sensor, Sensor>::from_rotation_vector(angle).unwrap())
-        .matrix();
+        let r1 = (a.relative * Rotation::<Sensor, Sensor>::from_rotation_vector(angle).unwrap())
+            .matrix();
         let gamma = (r0 * left_jacobian(angle.as_vector())) * dt;
         let force1 = r1 * input.specific_force.as_vector();
         let va = skew(&(r0 * input.specific_force.as_vector() + force1)) * (-0.5 * dt);
@@ -307,8 +305,7 @@ fn remainder_with_correlated_driving_noise_matches_dense_covariance() {
                                 * f64::from(duration)
                                 * (0..21)
                                     .map(|k| {
-                                        f64::from(dynamics[(r, k)])
-                                            * f64::from(injection[(k, j)])
+                                        f64::from(dynamics[(r, k)]) * f64::from(injection[(k, j)])
                                     })
                                     .sum::<f64>();
                         transported * f64::from(driving[(j, c)])
@@ -465,8 +462,7 @@ fn partial_boundary_and_remainder_share_the_same_gyro_mean() {
     config.initialization.prior_std = Vector::zeros();
     config.initialization.gravity_residual_std_mps2 = 0.;
     config.filter.noise.imu =
-        crate::navigation::SpectralDensity::diagonal(vector![0.; 0.; 0.; 0.01; 0.; 0.])
-            .unwrap();
+        crate::navigation::SpectralDensity::diagonal(vector![0.; 0.; 0.; 0.01; 0.; 0.]).unwrap();
     config.filter.noise.bias_clock =
         crate::navigation::SpectralDensity::diagonal(Vector::zeros()).unwrap();
     let mut alignment = motion.alignment(&config);
@@ -482,7 +478,10 @@ fn partial_boundary_and_remainder_share_the_same_gyro_mean() {
     let mut receiver = motion.receiver(2.005);
     receiver.stamp_s = boundary.end_s;
     receiver.covariance = MeasurementCovariance::diagonal(Vector::zeros()).unwrap();
-    let (_, covariance) = alignment.finish(receiver, 0.35, 12.01, &config).unwrap().unwrap();
+    let (_, covariance) = alignment
+        .finish(receiver, 0.35, 12.01, &config)
+        .unwrap()
+        .unwrap();
     let sensor_axis = motion.q_es * Vector3::new(1., 0., 0.);
     let (g, _) = gravity(motion.position);
     let up = (-g).normalized().unwrap();
@@ -533,8 +532,7 @@ fn rebase_keeps_boundary_noise_and_its_baseline_correlation() {
     config.initialization.prior_std = Vector::zeros();
     config.initialization.gravity_residual_std_mps2 = 0.;
     config.filter.noise.imu =
-        crate::navigation::SpectralDensity::diagonal(vector![0.; 0.; 0.; 0.01; 0.; 0.])
-            .unwrap();
+        crate::navigation::SpectralDensity::diagonal(vector![0.; 0.; 0.; 0.01; 0.; 0.]).unwrap();
     config.filter.noise.bias_clock =
         crate::navigation::SpectralDensity::diagonal(Vector::zeros()).unwrap();
     let mut alignment = truth.alignment(&config);
@@ -703,8 +701,7 @@ fn turning_start_resolves_nonzero_antenna_and_rear_axle_geometry() {
         .unwrap();
         let q_ec = truth.q_en * q_nc;
         let q_es = q_ec * truth.q_cs;
-        let rate_c =
-            Vector3::<Car>::new(roll_rate, yaw_rate * roll.sin(), yaw_rate * roll.cos());
+        let rate_c = Vector3::<Car>::new(roll_rate, yaw_rate * roll.sin(), yaw_rate * roll.cos());
         let rate_derivative = Vector3::<Car>::new(
             roll_acceleration,
             0.12 * roll.sin() + yaw_rate * roll.cos() * roll_rate,
@@ -727,8 +724,7 @@ fn turning_start_resolves_nonzero_antenna_and_rear_axle_geometry() {
     first.position_e += initial_lever.cast::<f64>();
     let quiet = truth.quiet();
     let mut alignment =
-        MotionAlignment::new(first, quiet.specific_force, quiet.angular_rate, 1., &config)
-            .unwrap();
+        MotionAlignment::new(first, quiet.specific_force, quiet.angular_rate, 1., &config).unwrap();
     let mut position = truth.position;
     let mut rebased: Option<MotionAlignment> = None;
     for step in 0..200 {
@@ -739,8 +735,7 @@ fn turning_start_resolves_nonzero_antenna_and_rear_axle_geometry() {
         let (_, q_es, velocity, acceleration, rate) = kinematics(0.5 * (t0 + t1));
         let (g, _) = gravity(position);
         let input = ImuInput {
-            specific_force: q_es.inverse()
-                * (acceleration - g + EARTH_RATE.cross(&velocity) * 2.),
+            specific_force: q_es.inverse() * (acceleration - g + EARTH_RATE.cross(&velocity) * 2.),
             angular_rate: q_es.inverse() * (rate + EARTH_RATE) - truth.correction,
         };
         let start_s = alignment.epoch_s();

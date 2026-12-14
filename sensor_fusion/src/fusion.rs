@@ -592,8 +592,7 @@ impl SensorFusion {
         let had_gravity = self.gravity_len > 0;
         if let Some(previous) = previous {
             let duration = (sample.t_s - previous.t_s) as f32;
-            if duration > self.config.filter.max_interval_s
-                && self.estimator.navigation().is_some()
+            if duration > self.config.filter.max_interval_s && self.estimator.navigation().is_some()
             {
                 return Err(RuntimeError::ImuGap);
             }
