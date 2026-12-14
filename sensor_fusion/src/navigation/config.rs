@@ -150,6 +150,9 @@ pub struct FilterConfig {
     pub geometry: Geometry,
     pub gates: InnovationGates,
     pub calibration: CalibrationPolicy,
+    /// Apply eligible pseudo constraints once every N consumed IMU intervals.
+    /// Their independent covariance uses the represented eligible duration.
+    pub pseudo_measurement_stride: core::num::NonZeroU16,
     /// Largest qualified physical aperture; samples beyond it are rejected.
     pub max_interval_s: f32,
 }
