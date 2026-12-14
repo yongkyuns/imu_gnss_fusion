@@ -13,6 +13,6 @@ path = "src/lib.rs"
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]
-stack-algebra = { git = "https://github.com/yongkyuns/stack-algebra", rev = "e9be74b67cc7fb8aa85668369a8fd437e067ccc8", default-features = false, features = ["robotics"] }
+stack-algebra = { git = "https://github.com/yongkyuns/stack-algebra", rev = "e8ceae54de9e4a10abc0fc30b16108a591cd5b38", default-features = false, features = ["robotics"] }
 sensor_fusion = { path = "../../../sensor_fusion", default-features = false, features = ["std"] }
 road_events = { path = "../../../road_events" }

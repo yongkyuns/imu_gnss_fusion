@@ -11,7 +11,7 @@ default-run = "visualizer"
 portable-math = ["sensor_fusion/portable-math"]
 
 [dependencies]
-stack-algebra = { git = "https://github.com/yongkyuns/stack-algebra", rev = "e9be74b67cc7fb8aa85668369a8fd437e067ccc8", default-features = false, features = ["robotics"] }
+stack-algebra = { git = "https://github.com/yongkyuns/stack-algebra", rev = "e8ceae54de9e4a10abc0fc30b16108a591cd5b38", default-features = false, features = ["robotics"] }
 anyhow = "1"
 clap = { version = "4.5", features = ["derive"] }
 eframe = { version = "0.33.3", default-features = false, features = [
@@ -55,9 +55,17 @@ serde-wasm-bindgen = "0.6"
 wasm-bindgen = "=0.2.118"
 wasm-bindgen-futures = "=0.4.68"
 web-sys = { version = "=0.3.95", features = [
+    "Blob",
+    "BlobPropertyBag",
+    "Document",
+    "Element",
     "ErrorEvent",
+    "HtmlAnchorElement",
+    "HtmlElement",
     "MessageEvent",
+    "Node",
     "Response",
+    "Url",
     "Worker",
     "WorkerOptions",
     "WorkerType",

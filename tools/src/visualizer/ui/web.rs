@@ -318,10 +318,6 @@ pub(super) fn web_query_flag(key: &str) -> bool {
     )
 }
 
-pub(super) fn web_now_s() -> f64 {
-    Date::now() * 0.001
-}
-
 pub(super) fn web_replay_worker_request(
     job_id: u64,
     job: &WebReplayWorkerJob,
@@ -1454,9 +1450,6 @@ impl App {
             settings: self.current_settings_snapshot(),
         });
         self.finish_web_replay_worker();
-        if self.current_run_key.as_ref() != Some(&run_key) {
-            self.ghost_data = None;
-        }
         self.pending_run_key = Some(run_key);
         *self.web_datasets.pending_replay.borrow_mut() = None;
         self.web_datasets.replay_job_id = self.web_datasets.replay_job_id.wrapping_add(1);
