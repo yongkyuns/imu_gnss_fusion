@@ -29,6 +29,11 @@ python tools/navigation_validation/algebra_migration_probes/build_thumb.py \
   --out /tmp/algebra-migration-probes
 ```
 
+Both dependencies disable default features. For the current core, add
+`--migrated-features portable-math` (and `--baseline-features portable-math` if
+the baseline also requires explicit math selection). Leave these options empty
+when reproducing the older revisions above, which predate that feature.
+
 An optional `--target-dir` reuses a Cargo cache. The builder accepts ordinary
 package manifests or standalone source-linked manifests and creates isolated
 consumers. Both use release opt-level 3, 16 codegen units, no LTO, panic aborts,

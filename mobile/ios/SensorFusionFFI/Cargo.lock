@@ -18,19 +18,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
-name = "libm"
-version = "0.2.16"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
-
-[[package]]
 name = "num-traits"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
- "libm",
 ]
 
 [[package]]
@@ -59,7 +52,6 @@ version = "0.1.0"
 name = "sensor_fusion"
 version = "0.1.0"
 dependencies = [
- "libm",
  "stack-algebra",
 ]
 
@@ -75,7 +67,7 @@ dependencies = [
 [[package]]
 name = "stack-algebra"
 version = "0.4.0"
-source = "git+https://github.com/yongkyuns/stack-algebra?rev=e667e0bf9aabc60d5960dea2e7173f55ced5fb58#e667e0bf9aabc60d5960dea2e7173f55ced5fb58"
+source = "git+https://github.com/yongkyuns/stack-algebra?rev=721d9ada3a2d850531cb06109c7a6a353d650653#721d9ada3a2d850531cb06109c7a6a353d650653"
 dependencies = [
  "approx",
  "num-traits",

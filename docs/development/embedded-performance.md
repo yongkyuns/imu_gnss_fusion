@@ -1,6 +1,9 @@
 # Embedded resource qualification
 
-The production navigation crate defaults to `no_std` and uses fixed-size storage.
+The production navigation crate uses fixed-size storage and defaults to the
+standard target math implementation through its `std` feature. NXRS/NuttX can
+use this same path. Builds without `std` must explicitly enable `portable-math`;
+there is no automatic switch to the portable Rust `libm` crate.
 SymPy, Python, high-accuracy integration and scenario generation remain in host
 tools. They add no runtime dependency.
 
@@ -52,7 +55,7 @@ work without discarding small nonzero uncertainty directions.
 Generic conditioning, factor projection, triangular products and normalization
 derivatives live in `stack-algebra`; navigation owns physical observation gates,
 state mappings and reset blocks. All consumers pin the tested shared-library
-revision `e667e0bf9aabc60d5960dea2e7173f55ced5fb58`.
+revision `721d9ada3a2d850531cb06109c7a6a353d650653`.
 
 UDU, observation and state-gain projections retain direct division. Replacing
 division with a rounded reciprocal left false positive variance for exactly
@@ -81,8 +84,10 @@ disabled incremental compilation. The published baseline is
 `97a82901187b2be75c3025cdab1dcc155522e341`. The frozen standalone baseline
 harness and final component example use the same numerical fixtures and loop
 counts, with type-level adapters for the shared matrix API. Both use
-`--edition=2024 -C opt-level=3 -C debuginfo=0` and the default math backend, with
-`std` disabled. No target-CPU, LTO or fast-math flags were supplied. Values are medians of five runs of 5,000 calls
+`--edition=2024 -C opt-level=3 -C debuginfo=0` and the then-default portable math
+backend, with `std` disabled. Current builds select that backend explicitly with
+`--no-default-features --features portable-math`. No target-CPU, LTO or fast-math
+flags were supplied. Values are medians of five runs of 5,000 calls
 after warmup, in microseconds per call.
 
 | Operation | Baseline | Updated | Speedup |
@@ -126,10 +131,38 @@ algebra revision. Nominal values and physical inputs match the frozen baseline;
 only the type-level API adapters differ. Startup acquisition is outside this
 fixture.
 
-Host, browser and mobile callers already link `std`; enabling the core's optional
-`std` feature selects standard square-root intrinsics. Default embedded builds keep
-portable `libm::sqrtf`; stable portable `no_std` Rust does not expose the same
-standard square-root intrinsic. No unqualified FPU assembly path is installed.
+These historical measurements predate the default math selection change and
+combine several algorithm changes with the square-root backend change. They do
+not measure the effect of math selection alone.
+
+### Explicit math selection
+
+The default `std` feature selects standard target square-root and trigonometric
+operations in navigation and `stack-algebra`. The scaled single-precision norm
+uses those operations inside its existing algorithm. There are no direct `libm`
+calls in the navigation crate. Host, mobile and NXRS/NuttX consumers
+can use this default or request `features = ["std"]` explicitly.
+
+A runtime without `std` uses the explicit fallback:
+
+```toml
+sensor_fusion = { path = "../sensor_fusion", default-features = false, features = ["portable-math"] }
+```
+
+Disabling the defaults without selecting a backend is a build error. When Cargo
+unifies `std` and `portable-math`, standard target math takes precedence. Bare
+WebAssembly also requires `portable-math`: that runtime has no system C math
+library. With both features enabled it retains standard square-root instructions
+while explicitly permitting software transcendentals. Browser build commands
+therefore enable the tools' `portable-math` feature; host and mobile builds do not.
+
+Standard target math can use compiler intrinsics and the platform's C math
+library. This does not guarantee that every operation is one hardware instruction:
+transcendental functions and `f64` operations on a single-precision FPU may still
+require library routines. Check the final target instructions, linked symbols,
+resource use and recorded-data accuracy before making performance claims. The
+estimator retains its fixed storage when `std` is enabled; the selected platform
+math library's resource behavior must be verified with the firmware build.
 
 The startup Givens norm uses an exponent-scaled `f32` calculation. It replaces
 `libm::hypotf`'s internal double arithmetic while handling zero, subnormal,
@@ -194,6 +227,7 @@ CARGO_PROFILE_RELEASE_PANIC=abort CARGO_PROFILE_RELEASE_DEBUG=0 \
 CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=false \
 CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=false RUSTFLAGS='' \
 CARGO_ENCODED_RUSTFLAGS='' cargo rustc -p sensor_fusion --lib --release \
+  --no-default-features --features portable-math \
   --target thumbv7em-none-eabihf --locked -- --emit=asm
 ```
 

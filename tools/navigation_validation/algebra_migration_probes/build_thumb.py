@@ -17,6 +17,8 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--target-dir", type=Path)
     parser.add_argument("--fat-lto", action="store_true", help="Use fat LTO and one codegen unit")
+    parser.add_argument("--baseline-features", default="", help="Comma-separated baseline features")
+    parser.add_argument("--migrated-features", default="", help="Comma-separated migrated features")
     args = parser.parse_args()
     output = args.out.resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -36,6 +38,7 @@ def main():
     for label in ("baseline", "migrated"):
         manifest = getattr(args, label).resolve()
         package = tomllib.loads(manifest.read_text())["package"]["name"]
+        features = [f.strip() for f in getattr(args, label + "_features").split(",") if f.strip()]
         folder = output / label
         folder.mkdir(exist_ok=True)
         fixture = Path(__file__).with_name(label + ".rs").resolve()
@@ -46,6 +49,7 @@ def main():
             f'[[bin]]\nname="{label}-fusion-thumb-probe"\npath={json.dumps(str(fixture))}\n'
             '[dependencies.sensor_fusion]\n'
             f'package={json.dumps(package)}\npath={json.dumps(str(manifest.parent))}\n'
+            f'default-features=false\nfeatures={json.dumps(features)}\n'
         )
         result = subprocess.run(
             ["cargo", "rustc", "--offline", "--manifest-path", str(generated),

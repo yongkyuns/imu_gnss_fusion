@@ -33,18 +33,31 @@ jobs:
         run: python tools/navigation_validation/verify.py --check --report target/navigation-validation.json
       - name: Compare single-precision runtime to the symbolic reference
         run: cargo test -p sensor_fusion --test navigation_theory --locked
-      - name: Build allocation-free core on a single-precision Cortex-M target
-        run: cargo build -p sensor_fusion --lib --release --no-default-features --target thumbv7em-none-eabihf --locked
+      - name: Require explicit math selection
+        run: |
+          if cargo check -p sensor_fusion --no-default-features --locked > target/navigation-no-math.log 2>&1; then
+            echo "A build without a math backend must fail"
+            exit 1
+          fi
+          grep -q 'select a math implementation' target/navigation-no-math.log
+          cargo tree -p sensor_fusion --edges normal --locked > target/navigation-math-dependencies.txt
+          if grep -q 'libm v' target/navigation-math-dependencies.txt; then
+            echo "Default platform math must not pull in the portable libm crate"
+            exit 1
+          fi
+      - name: Build the explicit portable fallback on Cortex-M
+        run: cargo build -p sensor_fusion --lib --release --no-default-features --features portable-math --target thumbv7em-none-eabihf --locked
       - name: Exercise numerical and navigation behavior
         run: |
-          cargo test -p sensor_fusion --no-default-features --locked
-          cargo test -p sensor_fusion --features std --locked
+          cargo test -p sensor_fusion --no-default-features --features portable-math --locked
+          cargo test -p sensor_fusion --locked
+          cargo test -p sensor_fusion --all-features --locked
       - name: Record native and WebAssembly release profiles
         run: |
           mkdir -p target/navigation-performance
           cargo run -p sensor_fusion --release --features std --example navigation_kernel_profile --locked > target/navigation-performance/native-kernels.csv
           cargo run -p sensor_fusion --release --features std --example navigation_output_profile --locked > target/navigation-performance/native-output.csv
-          cargo build -p sensor_fusion --release --features std --example navigation_wasm_profile --target wasm32-unknown-unknown --locked
+          cargo build -p sensor_fusion --release --features std,portable-math --example navigation_wasm_profile --target wasm32-unknown-unknown --locked
           node tools/navigation_validation/profile_wasm.mjs target/wasm32-unknown-unknown/release/examples/navigation_wasm_profile.wasm > target/navigation-performance/wasm.csv
       - name: Retain mathematical results
         uses: actions/upload-artifact@v4
@@ -52,4 +65,5 @@ jobs:
           name: navigation-mathematical-validation
           path: |
             target/navigation-validation.json
+            target/navigation-math-dependencies.txt
             target/navigation-performance/*.csv
