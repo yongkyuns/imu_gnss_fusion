@@ -596,8 +596,7 @@ fn rebase_retains_original_gravity_position_uncertainty() {
 
 #[test]
 fn full_angle_alignment_matches_independent_symbolic_references() {
-    let csv =
-        include_str!(concat!(
+    let csv = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../tools/navigation_validation/motion_alignment_reference.csv"
     ));
