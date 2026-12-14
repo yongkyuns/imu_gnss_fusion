@@ -359,7 +359,7 @@ fn full_conditioning_updates_correlated_unobserved_coordinates_and_retains_indep
 {
     use sensor_fusion::navigation::estimation::{JointFactor, MeasurementKind, condition};
 
-    fn example(correlated: bool) -> JointFactor<4> {
+    fn example(correlated: bool) -> JointFactor<4, 1> {
         let mut joint = JointFactor::zero();
         // x has variance1; tilt has variance1 and optional Cov(x,tilt)=0.8.
         // The independent height coordinate has variance2. The only physical
@@ -1125,7 +1125,7 @@ mod scenarios {
         println!("Udu21,{}", size_of::<Udu<21>>());
         println!("FilterConfig,{}", size_of::<FilterConfig>());
         println!("Prediction,{}", size_of::<Prediction>());
-        println!("JointFactor65,{}", size_of::<JointFactor<65>>());
+        println!("JointFactor65,{}", size_of::<JointFactor<65, 10>>());
         let (mut state, raw) = stationary();
         state.delay_s = 0.005;
         let receiver =
