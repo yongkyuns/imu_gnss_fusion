@@ -51,8 +51,10 @@ work without discarding small nonzero uncertainty directions.
 
 Generic conditioning, factor projection, triangular products and normalization
 derivatives live in `stack-algebra`; navigation owns physical observation gates,
-state mappings and reset blocks. All consumers pin the tested shared-library
-revision `e667e0bf9aabc60d5960dea2e7173f55ced5fb58`.
+state mappings and reset blocks. The measurements below used shared-library
+revision `e667e0bf9aabc60d5960dea2e7173f55ced5fb58`. The later
+[API ergonomics comparison](../algebra-migration-performance.md#api-ergonomics-follow-up)
+records the subsequent library revision and its matched linked footprint.
 
 UDU, observation and state-gain projections retain direct division. Replacing
 division with a rounded reciprocal left false positive variance for exactly
