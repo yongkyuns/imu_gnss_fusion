@@ -765,7 +765,7 @@ impl LatentQuadrature {
                 };
                 for row in 0..block.rows {
                     let observation = h.block::<1, 21>(first + row, 0).expect("observation axis");
-                    block.factor[(row, column)] = scale * (observation * &direction)[0];
+                    block.factor[(row, column)] = scale * (observation * direction)[0];
                 }
             }
         }
