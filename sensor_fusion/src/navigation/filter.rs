@@ -3,7 +3,8 @@
 use super::config::{ConfigError, FilterConfig, MeasurementCovariance};
 use super::covariance::{NumericalError, Udu};
 use super::estimation::{
-    self, InnovationHistory, MeasurementKind, ObservationBlock, ScalarConditioner, UpdateDiagnostics,
+    self, InnovationHistory, MeasurementKind, ObservationBlock, ScalarConditioner,
+    UpdateDiagnostics,
 };
 use super::math::{EARTH_RATE, Ecef, IDENTITY3, Mat3, Ned, Position, Rotation, Vector3};
 use super::measurement::{self, Model};
@@ -365,8 +366,18 @@ impl NavigationFilter {
         let latent = LatentQuadrature::new(prediction, &midpoint, &self.config, gnss_offset);
         latent.fill_error(prediction.dt, &mut update);
         let rear_column = 27 + latent.columns();
-        let turn_column = rear_column + if observations.constraints.rear_axle { 2 } else { 0 };
-        let receiver_column = turn_column + if observations.constraints.gyro_turn { 2 } else { 0 };
+        let turn_column = rear_column
+            + if observations.constraints.rear_axle {
+                2
+            } else {
+                0
+            };
+        let receiver_column = turn_column
+            + if observations.constraints.gyro_turn {
+                2
+            } else {
+                0
+            };
         update.columns = receiver_column + if observations.gnss.is_some() { 6 } else { 0 };
         debug_assert!(update.columns <= C);
         let sources = ApertureSources {
@@ -781,8 +792,7 @@ mod tests {
         let prior = Udu::from_diagonal(Vector::from_array([0.1; 21])).unwrap();
         let filter = NavigationFilter::new(config, state, prior, 0.).unwrap();
         let prediction = Prediction::new(&state, input, 0.01).unwrap();
-        for (rear_axle, gyro_turn) in [(false, false), (true, false), (false, true), (true, true)]
-        {
+        for (rear_axle, gyro_turn) in [(false, false), (true, false), (false, true), (true, true)] {
             let observations = Observations {
                 gnss: None,
                 constraints: ConstraintValidity {
@@ -794,12 +804,7 @@ mod tests {
                 .condition(&prediction, observations, None, 0.01)
                 .unwrap();
             let full = filter
-                .condition_with_capacity::<FACTOR_COLUMNS>(
-                    &prediction,
-                    observations,
-                    None,
-                    0.01,
-                )
+                .condition_with_capacity::<FACTOR_COLUMNS>(&prediction, observations, None, 0.01)
                 .unwrap();
             assert_eq!(small.estimate.delta, full.estimate.delta);
             assert_eq!(
