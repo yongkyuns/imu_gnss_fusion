@@ -298,7 +298,10 @@ impl NavigationFilter {
                 0.
             }
         });
-        if !valid_duration.iter().all(|duration: &f32| duration.is_finite()) {
+        if !valid_duration
+            .iter()
+            .all(|duration: &f32| duration.is_finite())
+        {
             return Err(NumericalError::NonFinite.into());
         }
         if !pseudo_due {
