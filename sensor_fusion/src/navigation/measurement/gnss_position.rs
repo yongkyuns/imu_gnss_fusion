@@ -22,8 +22,14 @@ pub(super) fn antenna_position_with_kinematics(
         .h
         .block_mut_at::<3, 3, 0, { E::POSITION }>()
         .copy_from(&Mat3::eye());
-    result.h.block_mut_at::<3, 3, 0, { E::ATTITUDE }>().copy_from(&attitude);
-    result.h.block_mut_at::<3, 3, 0, { E::MOUNT }>().copy_from(&mounting);
+    result
+        .h
+        .block_mut_at::<3, 3, 0, { E::ATTITUDE }>()
+        .copy_from(&attitude);
+    result
+        .h
+        .block_mut_at::<3, 3, 0, { E::MOUNT }>()
+        .copy_from(&mounting);
     result
         .h
         .block_mut_at::<3, 1, 0, { E::HEIGHT }>()
