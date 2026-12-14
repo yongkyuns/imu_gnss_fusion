@@ -9,7 +9,7 @@
 use super::covariance::{Factor, NumericalError};
 use super::state::{ERROR_DIM, ErrorState};
 use stack_algebra::Vector;
-use stack_algebra::covariance::{self, Conditioned, ScalarInnovation};
+use stack_algebra::covariance::{self, Conditioned};
 use stack_algebra::robotics::left_jacobian;
 
 /// Largest individual physical observation (GNSS position or velocity).
@@ -287,13 +287,11 @@ fn condition_selected<const C: usize, const M: usize, const GAIN_COLUMNS: usize>
     Ok(result)
 }
 
-/// A single physical observation block. Only the gated raw rows are stored;
-/// after conditioning they contain orthogonal scalar innovation directions.
+/// A physical observation block with rows in the common state and noise coordinates.
 pub(crate) struct ObservationBlock<const C: usize, const M: usize> {
     pub factor: Factor<M, C>,
     pub residual: Vector<M>,
     pub rows: usize,
-    prepared: [Option<ScalarInnovation>; M],
 }
 
 impl<const C: usize, const M: usize> ObservationBlock<C, M> {
@@ -306,137 +304,7 @@ impl<const C: usize, const M: usize> ObservationBlock<C, M> {
             factor: Factor::zero(),
             residual: Vector::zeros(),
             rows,
-            prepared: [None; M],
         }
-    }
-}
-
-/// Earlier scalar innovations are retained only to condition later correlated
-/// measurements. They are not a jointly gated measurement or a dense gain.
-pub(crate) trait InnovationHistory {
-    fn project(&self, row: &mut [f32], residual: &mut f32) -> Result<(), NumericalError>;
-}
-
-impl InnovationHistory for () {
-    #[inline]
-    fn project(&self, _: &mut [f32], _: &mut f32) -> Result<(), NumericalError> {
-        Ok(())
-    }
-}
-
-impl<A: InnovationHistory, B: InnovationHistory> InnovationHistory for (&A, &B) {
-    #[inline]
-    fn project(&self, row: &mut [f32], residual: &mut f32) -> Result<(), NumericalError> {
-        self.0.project(row, residual)?;
-        self.1.project(row, residual)
-    }
-}
-
-impl<const C: usize, const M: usize> InnovationHistory for ObservationBlock<C, M> {
-    fn project(&self, row: &mut [f32], residual: &mut f32) -> Result<(), NumericalError> {
-        for i in (0..self.rows).rev() {
-            if let Some(innovation) = self.prepared[i] {
-                innovation.orthogonalize(&self.factor[i][..row.len()], row, residual)?;
-            }
-        }
-        Ok(())
-    }
-}
-
-/// All observations use the same independent source columns for this aperture.
-/// The error factor is updated in place and compressed only once at the end.
-pub(crate) struct ScalarConditioner<const C: usize> {
-    pub error: Factor<ERROR_DIM, C>,
-    pub columns: usize,
-    considered: [bool; ERROR_DIM],
-    delta: ErrorState,
-    diagnostics: UpdateDiagnostics,
-    support: [bool; C],
-}
-
-impl<const C: usize> ScalarConditioner<C> {
-    pub fn new(considered: [bool; ERROR_DIM]) -> Self {
-        Self {
-            error: Factor::zero(),
-            columns: 0,
-            considered,
-            delta: ErrorState::zeros(),
-            diagnostics: UpdateDiagnostics::default(),
-            support: [false; C],
-        }
-    }
-
-    pub fn update<const M: usize>(
-        &mut self,
-        block: &mut ObservationBlock<C, M>,
-        kind: MeasurementKind,
-        gate_limit: f32,
-        history: &impl InnovationHistory,
-    ) -> Result<(), ConditionError> {
-        if block.rows == 0 {
-            return Ok(());
-        }
-        if !gate_limit.is_finite() || gate_limit < 0.0 {
-            return Err(ConditionError::InvalidGate);
-        }
-        let columns = self.columns;
-        // Gate the complete physical observation in the original common-noise
-        // coordinates, before applying earlier scalar innovations.
-        let marginal = covariance::marginal(&block.factor, block.rows, columns, &[true; M])?;
-        let nis = marginal.mahalanobis_squared(&block.residual)?;
-        let accepted = nis <= gate_limit;
-        self.diagnostics.blocks[kind.index()] = BlockDiagnostic {
-            present: true,
-            accepted,
-            dimension: block.rows as u8,
-            normalized_innovation_squared: nis,
-        };
-        if !accepted {
-            return Ok(());
-        }
-
-        self.diagnostics.accepted_rows += block.rows as u8;
-        for row in block.factor.rows().take(block.rows) {
-            for (seen, &value) in self.support[..columns].iter_mut().zip(row) {
-                *seen |= value != 0.0;
-            }
-        }
-        if self.support[..columns].iter().filter(|&&seen| seen).count()
-            < usize::from(self.diagnostics.accepted_rows)
-        {
-            return Err(NumericalError::Singular.into());
-        }
-
-        for i in (0..block.rows).rev() {
-            let mut rows = block.factor.rows_mut();
-            let row = &mut rows.nth(i).expect("active scalar row")[..columns];
-            let residual = &mut block.residual[i];
-            history.project(row, residual)?;
-            for (j, previous_row) in rows.take(block.rows - i - 1).enumerate().rev() {
-                if let Some(previous) = block.prepared[i + 1 + j] {
-                    previous.orthogonalize(&previous_row[..columns], row, residual)?;
-                }
-            }
-            let innovation = ScalarInnovation::prepare(row, *residual)?;
-            innovation.condition(row, &mut self.error, &self.considered, &mut self.delta)?;
-            block.prepared[i] = Some(innovation);
-        }
-        Ok(())
-    }
-
-    pub fn finish(&mut self) -> Result<Correction<0>, NumericalError> {
-        reset_factor(&mut self.error, self.columns, &self.delta);
-        let mut estimate = Conditioned::zero();
-        estimate.delta = self.delta;
-        super::covariance::Udu::factor_into(
-            &mut self.error,
-            self.columns,
-            &mut estimate.covariance,
-        )?;
-        Ok(Correction {
-            estimate,
-            diagnostics: self.diagnostics,
-        })
     }
 }
 
@@ -873,7 +741,9 @@ mod tests {
     }
 
     #[test]
-    fn streamed_scalar_blocks_match_correlated_batch_reference() {
+    fn dense_blocks_match_correlated_factor_reference() {
+        use crate::navigation::dense::{DenseConditioner, DenseCovariance};
+        use stack_algebra::Matrix;
         const C: usize = 31;
         fn block<const M: usize>(
             joint: &JointFactor<C, 10>,
@@ -882,6 +752,11 @@ mod tests {
             let mut result = ObservationBlock::zero(M);
             for i in 0..M {
                 result.factor[i] = joint.observation[first + i];
+                // The reference uses independent prior-factor columns. The
+                // dense kernel expects derivatives with respect to the state.
+                for c in 0..ERROR_DIM {
+                    result.factor[i][c] /= joint.error[c][c];
+                }
                 result.residual[i] = joint.residual[first + i];
             }
             result
@@ -921,37 +796,44 @@ mod tests {
             let mut considered = [false; ERROR_DIM];
             considered[15] = true;
             let gates = [100., 100., 100., 100.];
-            let mut streamed = ScalarConditioner::<C>::new(considered);
-            streamed.error = joint.error;
-            streamed.columns = C;
-            let mut velocity = block::<3>(&joint, 7);
-            streamed
-                .update(&mut velocity, MeasurementKind::GnssVelocity, gates[1], &())
-                .unwrap();
-            let mut position = block::<3>(&joint, 4);
-            streamed
+            let prior = DenseCovariance(Matrix::from_fn(|r, c| {
+                if r == c {
+                    joint.error[r][r] * joint.error[r][r]
+                } else {
+                    0.0
+                }
+            }));
+            let mut dense = DenseConditioner::<C>::new(considered, &prior);
+            dense.error = joint.error;
+            dense.columns = C;
+            for axis in 0..ERROR_DIM {
+                dense.error[axis][axis] = 1.0;
+            }
+            dense
                 .update(
-                    &mut position,
+                    &block::<3>(&joint, 7),
+                    MeasurementKind::GnssVelocity,
+                    gates[1],
+                )
+                .unwrap();
+            dense
+                .update(
+                    &block::<3>(&joint, 4),
                     MeasurementKind::GnssPosition,
                     gates[0],
-                    &velocity,
                 )
                 .unwrap();
-            let history = (&velocity, &position);
-            let mut turn = block::<2>(&joint, 2);
-            streamed
-                .update(&mut turn, MeasurementKind::GyroTurn, gates[3], &history)
+            dense
+                .update(&block::<2>(&joint, 2), MeasurementKind::GyroTurn, gates[3])
                 .unwrap();
-            let mut rear = block::<2>(&joint, 0);
-            streamed
+            dense
                 .update(
-                    &mut rear,
+                    &block::<2>(&joint, 0),
                     MeasurementKind::RearAxleVelocity,
                     gates[2],
-                    &(&history, &turn),
                 )
                 .unwrap();
-            let actual = streamed.finish().unwrap();
+            let actual = dense.finish().unwrap();
             let expected = condition_navigation(&mut joint, gates.map(Some), &considered).unwrap();
             assert_eq!(
                 actual.diagnostics.accepted_mask(),
@@ -961,11 +843,11 @@ mod tests {
                 actual.diagnostics.accepted_rows,
                 expected.diagnostics.accepted_rows
             );
-            assert_eq!(actual.estimate.delta, expected.estimate.delta);
-            assert_eq!(
-                actual.estimate.covariance.to_covariance(),
-                expected.estimate.covariance.to_covariance()
-            );
+            let correction_error = actual.estimate.delta - expected.estimate.delta;
+            assert!(correction_error.iter().all(|error| error.abs() <= 1e-6));
+            let covariance_error = actual.estimate.covariance.to_covariance()
+                - expected.estimate.covariance.to_covariance();
+            assert!(covariance_error.iter().all(|error| error.abs() <= 1e-6));
         }
     }
 

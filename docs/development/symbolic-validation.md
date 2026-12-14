@@ -37,7 +37,7 @@ Complete joint-update cases include correlated accelerometer/gyro noise,
 receiver position/velocity correlation, bias/clock drift correlation and a
 GNSS epoch inside an aperture. The reference solves the full accepted innovation
 system in double precision and compares the joint correction and reset
-covariance against the production UDU path. Explicit considered parameters keep
+covariance against the production joint update. Explicit considered parameters keep
 whole mean rows fixed while retaining their uncertainty and cross-covariances.
 Both lifecycle phases produce the same correction and covariance bit for bit.
 

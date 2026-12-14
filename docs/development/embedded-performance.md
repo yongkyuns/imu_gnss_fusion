@@ -49,8 +49,8 @@ MCU. Host synthetic timing does not substitute for that qualification.
 
 Record the target, toolchain, optimization profile, input rate, buffering
 latency, enabled observation families, memory measurements and timing
-percentiles with each benchmark. Include `pseudo_measurement_stride`: prediction
-processes every interval, while that setting controls constraint opportunities.
+percentiles with each benchmark. Include the covariance batch length and `pseudo_measurement_stride`, which
+controls constraint opportunities independently of nominal prediction.
 See [](../testing.md) for mathematical and
 build checks that can run before target measurement.
 
@@ -68,7 +68,10 @@ stride-ten workload. Record hardware and compiler context with the output, and
 compare matched profiles. No target-MCU timing claim follows from this host
 result.
 
-## Runtime changes
+## Earlier square-root runtime measurements
+
+The measurements below record the previous square-root streaming path.
+The current filter uses [sparse covariance and prediction batching](../algorithms/navigation-filter.md#prediction-only-batching).
 
 The update retains its shared-noise positive factor but conditions accepted
 scalar innovations sequentially. Physical-block gates run before conditioning;

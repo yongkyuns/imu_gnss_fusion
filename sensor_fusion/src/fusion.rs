@@ -350,20 +350,12 @@ impl SensorFusion {
         let filter = self.estimator.navigation()?;
         let c_ne = self.anchor?.q_en.inverse().matrix();
         let c_nc = motion.q_nc.matrix();
-        let mut factor = Factor::<21, 21>::zero();
-        factor.copy_square_root_at::<0>(filter.covariance());
-        factor
-            .block_mut_at::<3, 21, 0, 0>()
-            .left_mul_in_place(&c_ne);
-        factor
-            .block_mut_at::<3, 21, 3, 0>()
-            .left_mul_in_place(&c_ne);
-        let projected = c_ne * factor.block_at::<3, 21, 6, 0>();
-        let mount = c_nc * factor.block_at::<3, 21, 15, 0>();
-        factor
-            .block_mut_at::<3, 21, 6, 0>()
-            .copy_from(&(projected - mount));
-        let covariance = factor.covariance(21).ok()?;
+        let mut map = Matrix::<21, 21>::eye();
+        map.block_mut_at::<3, 3, 0, 0>().copy_from(&c_ne);
+        map.block_mut_at::<3, 3, 3, 3>().copy_from(&c_ne);
+        map.block_mut_at::<3, 3, 6, 6>().copy_from(&c_ne);
+        map.block_mut_at::<3, 3, 6, 15>().copy_from(&(-c_nc));
+        let covariance = filter.covariance().transform(&map).ok()?;
         Some(NavigationSolution {
             epoch_s: motion.epoch_s,
             position_ned_m: motion.position_ned_m,

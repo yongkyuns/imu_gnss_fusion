@@ -153,6 +153,9 @@ pub struct FilterConfig {
     /// Apply eligible pseudo constraints once every N consumed IMU intervals.
     /// Their independent covariance uses the represented eligible duration.
     pub pseudo_measurement_stride: core::num::NonZeroU16,
+    /// Maximum number of full, prediction-only apertures after the last committed covariance.
+    /// A prediction or aided update clears the batch without changing the pseudo cadence.
+    pub covariance_stride: core::num::NonZeroU16,
     /// Largest qualified physical aperture; samples beyond it are rejected.
     pub max_interval_s: f32,
 }

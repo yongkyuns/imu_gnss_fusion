@@ -438,6 +438,7 @@ mod scenarios {
             gates: InnovationGates::probability_999(),
             calibration: CalibrationPolicy::estimate_all(),
             pseudo_measurement_stride: core::num::NonZeroU16::new(1).unwrap(),
+            covariance_stride: core::num::NonZeroU16::MIN,
             max_interval_s: 0.2,
         }
     }
@@ -883,6 +884,7 @@ mod scenarios {
             },
             calibration,
             pseudo_measurement_stride: core::num::NonZeroU16::new(1).unwrap(),
+            covariance_stride: core::num::NonZeroU16::MIN,
             max_interval_s: 0.2,
         };
         let prior_variances = core::array::from_fn(|i| get("joint_prior_variances")[i] as f32);
