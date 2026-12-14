@@ -30,6 +30,12 @@ absence of allocation do not establish a target stack bound or execution time.
 Measure the complete facade path, including initialization, GNSS-containing
 apertures, rejected blocks and diagnostic snapshot construction.
 
+The facade stores the startup alignment workspace and the navigation filter
+in mutually exclusive inline enum variants. No heap allocation is required,
+and the inactive estimator does not reserve separate RAM. Alignment propagation
+commits the compressed factor in place, retaining only a single temporary
+aperture-noise column rather than a second full alignment factor.
+
 The previous filter's ESP32-S3 timing and type-size measurements are not evidence
 for this replacement. Target flash, static RAM, maximum stack and worst-case
 latency must be measured with matched compiler/profile settings on the intended

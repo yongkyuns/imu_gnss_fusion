@@ -10,7 +10,7 @@ use sensor_fusion::Config;
 use sensor_fusion::navigation::covariance::{Factor, Udu};
 use sensor_fusion::navigation::estimation::{self, JointFactor, MeasurementKind};
 use sensor_fusion::navigation::geodetic::{Position, Vector, Vector3};
-use sensor_fusion::navigation::initialization::motion::MotionAlignment;
+use sensor_fusion::navigation::initialization::alignment::MotionAlignment;
 use sensor_fusion::navigation::measurement::Geometry;
 use sensor_fusion::navigation::prediction::{ImuInput, Prediction};
 use sensor_fusion::navigation::state::{NominalState, reset_jacobian};

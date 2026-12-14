@@ -1127,7 +1127,7 @@ mod scenarios {
         println!("SensorFusion,{}", size_of::<sensor_fusion::SensorFusion>());
         println!(
             "MotionAlignment,{}",
-            size_of::<sensor_fusion::navigation::initialization::motion::MotionAlignment>()
+            size_of::<sensor_fusion::navigation::initialization::alignment::MotionAlignment>()
         );
         println!("NominalState,{}", size_of::<NominalState>());
         println!("Udu21,{}", size_of::<Udu<21>>());
