@@ -331,18 +331,7 @@ impl NavigationFilter {
         // Only position, velocity and attitude evolve in the deterministic
         // transition. Preserve every prior column, including correlations with
         // calibration states, while copying the twelve identity rows directly.
-        prior.upper_triangular().premul_prefix_into(
-            prediction.dynamic_transition(),
-            &mut joint.error.block_mut_at::<9, 21, 0, 0>(),
-        );
-        joint
-            .error
-            .block_mut_at::<12, 21, 9, 0>()
-            .copy_from(&prior.block_at::<12, 21, 9, 0>());
-        white.upper_triangular().premul_into(
-            &prediction.dynamic_input(),
-            &mut joint.error.block_mut_at::<9, 6, 0, 21>(),
-        );
+        prediction.propagate_factors(&prior, &white, &mut joint.error);
         // JointFactor starts at zero; the remaining IMU-input rows stay zero.
         for row in joint.error.rows_mut().take(9) {
             for value in &mut row[21..27] {
