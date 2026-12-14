@@ -17,7 +17,7 @@ use crate::navigation::prediction::{ImuInput, Prediction, gravity};
 use crate::navigation::{GnssObservation, ImuInterval, NominalState, VelocityProjection};
 use crate::{Config, InitialTravelDirection, MountMode};
 use stack_algebra::robotics::{triad_rotation, triad_rotation_direction};
-use stack_algebra::{Factor, matmul_view_into};
+use stack_algebra::Factor;
 
 // [relative attitude, force integral, accelerometer correction, gyro correction,
 //  quiet corrected-force error, current clock, baseline clock,
@@ -517,8 +517,7 @@ fn receiver_factor(g: GnssObservation) -> Matrix<6, 6> {
     let raw = g.covariance.factor();
     let mut factor = raw;
     if !matches!(g.velocity_projection, VelocityProjection::Ecef) {
-        matmul_view_into(
-            &g.velocity_projection.matrix().T(),
+        g.velocity_projection.matrix().T().mul_into(
             &raw.block_at::<3, 6, 3, 0>(),
             &mut factor.block_mut_at::<3, 6, 3, 0>(),
         );
