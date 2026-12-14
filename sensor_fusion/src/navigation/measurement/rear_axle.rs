@@ -5,18 +5,18 @@ pub fn rear_axle_velocity(state: &NominalState, input: ImuInput, geometry: &Geom
     let k = kinematics(state, input);
     let r = rear_lever(state, geometry);
     let value = k.velocity_c + k.rate_c.cross(&r);
-    let attitude = k.c_ce * skew(state.v_e.as_vector())
-        + skew(r.as_vector()) * k.c_ce * skew(EARTH_RATE.as_vector());
+    let attitude = *k.c_ce.as_matrix() * skew(state.v_e.as_vector())
+        + skew(r.as_vector()) * *k.c_ce.as_matrix() * skew(EARTH_RATE.as_vector());
     let mounting =
         -skew(k.velocity_c.as_vector()) + skew(r.as_vector()) * skew(k.rate_c.as_vector());
-    let gyro = -(skew(r.as_vector()) * k.c_cs);
+    let gyro = -(skew(r.as_vector()) * *k.c_cs.as_matrix());
     let length = k.rate_c.cross(&Vector3::new(-1., 0., 0.));
     let mut result = Model::zero();
     result.value = vector![value.y as f64; value.z as f64];
     result
         .h
         .block_mut_at::<2, 3, 0, 3>()
-        .copy_from(&k.c_ce.block_at::<2, 3, 1, 0>());
+        .copy_from(&k.c_ce.as_matrix().block_at::<2, 3, 1, 0>());
     result
         .h
         .block_mut_at::<2, 3, 0, 6>()

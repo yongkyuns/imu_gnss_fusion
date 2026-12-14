@@ -291,18 +291,19 @@ pub fn gravity(position: Position<Ecef>) -> (Vector3<Ecef>, Mat3) {
 /// The continuous 21-coordinate error dynamics A, excluding sampled white noise.
 pub fn continuous_transition(state: &NominalState, input: ImuInput) -> ErrorMatrix {
     let mut a = ErrorMatrix::zeros();
-    let c = state.q_es.matrix();
+    let c = state.q_es.to_rotation_matrix();
     let (_, gamma) = gravity(state.x_e);
-    let force_e = c * (input.specific_force + state.b_f).into_vector();
+    let force_e = c * (input.specific_force + state.b_f);
     let omega = skew(EARTH_RATE.as_vector());
     a.block_mut_at::<3, 3, 0, 3>()
         .copy_from(&Matrix::<3, 3>::eye());
     a.block_mut_at::<3, 3, 3, 0>().copy_from(&gamma);
     a.block_mut_at::<3, 3, 3, 3>().copy_from(&(omega * -2.));
-    a.block_mut_at::<3, 3, 3, 6>().copy_from(&(-skew(&force_e)));
-    a.block_mut_at::<3, 3, 3, 9>().copy_from(&c);
+    a.block_mut_at::<3, 3, 3, 6>()
+        .copy_from(&(-skew(force_e.as_vector())));
+    a.block_mut_at::<3, 3, 3, 9>().copy_from(c.as_matrix());
     a.block_mut_at::<3, 3, 6, 6>().copy_from(&(-omega));
-    a.block_mut_at::<3, 3, 6, 12>().copy_from(&c);
+    a.block_mut_at::<3, 3, 6, 12>().copy_from(c.as_matrix());
     a
 }
 

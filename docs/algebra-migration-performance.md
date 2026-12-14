@@ -424,3 +424,57 @@ gates were checked against that revision, and
 the source and input snapshots remained unchanged throughout validation.
 These checks establish compliance with the existing regression tolerances;
 they do not assert bitwise equality across library revisions.
+
+## Checked algebra and cached rotation matrices
+
+The next API pass keeps frame types on cached observation matrices and moves
+the initialization Jacobian's inverse validation into shared algebra. It adds
+no persistent filter state. GNSS input conversion reuses its existing matrix
+for the velocity transformation as well as uncertainty propagation.
+
+The comparison uses fusion main `4b878302271e39047e89d5a06eedbd0ffc77514a`
+and library main `e0ec4e5f5a1c61416786f31045e636c294c9a323` as its baseline.
+The baseline library runtime source matches the previously pinned `3f7ab1b`.
+Both consumers use the same `migrated.rs` entrypoint and cached registry
+dependencies. Rust 1.100.1 (`20ddd0171`, LLVM 23.1.5),
+`thumbv7em-none-eabihf`, optimization level 3, fat LTO, one code generation unit,
+and panic aborts match across the pair.
+
+| Linked section | Baseline bytes | Checked/frame API bytes | Difference |
+| --- | ---: | ---: | ---: |
+| `.text` | 204,798 | 204,726 | −72 |
+| `.rodata` | 828 | 828 | 0 |
+| `.ARM.exidx` | 16 | 16 | 0 |
+| Read-only total | 205,642 | 205,570 | −72 |
+| `.data` / `.bss` | 0 / 0 | 0 / 0 | 0 |
+
+The first port grew `.text` by 2,240 bytes. Keeping the shared normalization
+algorithm expressed with fixed-size arrays preserved the previous quaternion
+code generation. Raw Jacobian products retain small owned matrices, avoiding
+an extra outlined reference-product instantiation. Checked LU solves validate
+finite, nonzero pivots and the final solution; nonfinite off-diagonal factors
+propagate through substitution. This avoids redundant full-factor scans and a
+large intermediate factor result while retaining the numerical failure checks.
+Zero-column right-hand sides still validate all factors explicitly because no
+substitution runs.
+
+The framed matrix stores exactly nine scalars and its frame markers occupy no
+storage. Its conversion and inverse codegen probes are exact aliases of the
+raw expressions on x86-64 and Cortex-M4. Vector rotation, matrix composition,
+and reuse probes have the same arithmetic and instruction counts, with some
+scheduling or register differences. The library's access-codegen consumer
+contains the reproducible pairs.
+
+Numerical checks are explicit work: these results do not make checked inversion
+or normalization free. They show that the integrated API changes did not grow
+this matched linked workload. The probe keeps the filter on its stack; zero
+static RAM does not imply zero runtime RAM use. Physical MCU execution time and
+peak stack have not been measured in this pass.
+
+The shared-library source passed 234 unit/integration tests and 103 doctests,
+including compile-fail frame and immutable-coefficient examples. The navigation
+source passed its 84 tests in both `std` and `no_std` configurations. Strict
+Clippy passed for the exercised library targets and all navigation targets,
+including profiling examples. All four existing recorded release gates passed
+with their original expectations and tolerances; dataset files were verified
+against fusion main before replay.

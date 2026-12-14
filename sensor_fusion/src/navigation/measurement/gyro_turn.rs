@@ -15,7 +15,7 @@ fn angular_rate_components<const N: usize, const FIRST: usize>(
     input: ImuInput,
 ) -> Model<N> {
     let k = kinematics(state, input);
-    let attitude = -(k.c_ce * skew(EARTH_RATE.as_vector()));
+    let attitude = -(*k.c_ce.as_matrix() * skew(EARTH_RATE.as_vector()));
     let mounting = -skew(k.rate_c.as_vector());
     let mut result = Model::zero();
     result.value = k.rate_c.as_vector().segment_at::<N, FIRST>().map(f64::from);
@@ -26,7 +26,7 @@ fn angular_rate_components<const N: usize, const FIRST: usize>(
     result
         .h
         .block_mut_at::<N, 3, 0, 12>()
-        .copy_from(&k.c_cs.block_at::<N, 3, FIRST, 0>());
+        .copy_from(&k.c_cs.as_matrix().block_at::<N, 3, FIRST, 0>());
     result
         .h
         .block_mut_at::<N, 3, 0, 15>()
@@ -34,6 +34,6 @@ fn angular_rate_components<const N: usize, const FIRST: usize>(
     result
         .d
         .block_mut_at::<N, 3, 0, 3>()
-        .copy_from(&k.c_cs.block_at::<N, 3, FIRST, 0>());
+        .copy_from(&k.c_cs.as_matrix().block_at::<N, 3, FIRST, 0>());
     result
 }

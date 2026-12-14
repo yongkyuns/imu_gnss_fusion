@@ -1233,9 +1233,9 @@ fn to_ecef(g: GnssSample) -> Result<GnssObservation, RuntimeError> {
         .ok_or(RuntimeError::InvalidInput)?;
     let q_en = math::ned_to_ecef(g.lat_deg.to_radians(), g.lon_deg.to_radians())
         .ok_or(RuntimeError::InvalidInput)?;
-    let c = q_en.matrix();
+    let c = q_en.to_rotation_matrix();
     let mut factor = Factor::<6, 6>::zero();
-    let position_factor = c * Matrix::from_diagonal(g.pos_std_m.into_array());
+    let position_factor = *c.as_matrix() * Matrix::from_diagonal(g.pos_std_m.into_array());
     factor
         .block_mut_at::<3, 3, 0, 0>()
         .copy_from(&position_factor);
@@ -1273,7 +1273,7 @@ fn to_ecef(g: GnssSample) -> Result<GnssObservation, RuntimeError> {
             .map_err(numeric)?
             .square_root();
         let velocity_factor = if dimensions == 3 {
-            c * velocity_factor
+            *c.as_matrix() * velocity_factor
         } else {
             velocity_factor
         };
@@ -1289,7 +1289,7 @@ fn to_ecef(g: GnssSample) -> Result<GnssObservation, RuntimeError> {
     Ok(GnssObservation {
         stamp_s: g.t_s,
         position_e: p,
-        velocity_e: q_en * velocity_ned,
+        velocity_e: c * velocity_ned,
         velocity_projection,
         covariance: MeasurementCovariance::from_factor(factor).map_err(numeric)?,
     })

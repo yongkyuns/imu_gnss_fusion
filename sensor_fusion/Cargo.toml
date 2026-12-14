@@ -19,4 +19,4 @@ crate-type = ["cdylib"]
 
 [dependencies]
 libm = "0.2"
-stack-algebra = { git = "https://github.com/yongkyuns/stack-algebra", rev = "3f7ab1b0c764a4299e584d6b0f544a4fb9a9206f", default-features = false, features = ["robotics"] }
+stack-algebra = { git = "https://github.com/yongkyuns/stack-algebra", rev = "f9de2ffaa8f671121fa08add58fd27c27222a109", default-features = false, features = ["robotics"] }

@@ -10,6 +10,7 @@ estimator policy. Both use fixed storage and support builds without an allocator
 | Operation | Owner |
 | --- | --- |
 | Fixed matrices/vectors, operators, named components, constant-coordinate and block access | `stack-algebra` core |
+| Checked normalization, square-system solves and inversion, including numerical failure detection | `stack-algebra` core |
 | Common-noise factor storage and compression, UDU factorization, triangular solves, semidefinite distances, marginalization, projected covariance, numerical conditioning | `stack-algebra::covariance` |
 | Quaternion algebra, unit rotations, frame-aware vectors/points, skew, Euler conversion/Jacobians, rotation derivatives, two-vector attitude alignment | `stack-algebra::robotics` and geometry exports |
 | Meaning of ECEF, NED, sensor and car frames; WGS84 conversion and gravity initialization seed | `navigation::math` |
@@ -37,6 +38,12 @@ let turn_rate = angular_rate_c.z;
 `q_es` and `q_cs` keep their existing meanings. Points and vectors carry their
 frame in the type, and ordinary addition/multiplication checks that frames
 match. A point plus a displacement is a point; adding two points is rejected.
+
+Cached observation rotations use `RotationMatrix<To, From>` as well. For
+example, `c_ce = c_cs * c_es.inverse()` retains the ECEF-to-car frame relation,
+and `velocity_c = c_ce * velocity_e` checks the input frame. The matrices store
+the same nine scalars as before. Jacobian assembly uses `as_matrix()` at the
+explicit boundary between framed physical quantities and error coordinates.
 
 IMU values and corrections are sensor-frame vectors. Receiver velocity is NED
 at the facade and ECEF in the core. Installed lever arms use car-frame vectors.
@@ -71,6 +78,12 @@ Quaternion arrays are `[w, x, y, z]`. A core four-component vector is
 Rotation coefficients are read-only to preserve the unit invariant; raw
 quaternion and vector coefficients remain writable.
 
+`to_rotation_matrix()` preserves the rotation's frames and computes only its
+matrix coefficients. Lever-arm and gravity observations retain those types
+through physical arithmetic. GNSS input conversion reuses its NED-to-ECEF
+matrix for both velocity and uncertainty, without rebuilding it from the
+quaternion for the velocity operation.
+
 ## Compile-time and runtime checks
 
 Fixed matrix multiplication dimensions, incompatible frames, missing vector
@@ -84,6 +97,11 @@ validation. Numerical kernels borrow validated active slices and iterate them
 where possible, avoiding repeated coefficient checks without exposing unsafe
 dynamic indexing. Valid shapes cannot prove that a covariance is positive
 semidefinite or a quaternion is finite; those numerical checks remain explicit.
+
+The initialization fixed-point Jacobian calls `Matrix::try_inverse()`. Shared
+algebra checks finite input, factorization and result, and rejects exact zero
+pivots. Initialization still treats a failed inverse as an unavailable
+candidate. No conditioning threshold, regularization, or gate was added.
 
 Fixed vector slices now use `segment_at::<LEN, START>()` and
 `segment_mut_at`, which borrow the existing `Vector` storage directly. Prediction,
