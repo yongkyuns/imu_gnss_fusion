@@ -151,21 +151,21 @@ pub fn condition<const C: usize>(
 }
 
 /// Runtime correction with the rotation reset folded into its final factor.
-pub(crate) fn condition_navigation<const C: usize>(
-    joint: &mut JointFactor<C>,
+pub(crate) fn condition_navigation<const C: usize, const M: usize>(
+    joint: &mut JointFactor<C, M>,
     gate_limits: [Option<f32>; 4],
     considered: &[bool; ERROR_DIM],
 ) -> Result<Correction<0>, ConditionError> {
     condition_impl(joint, gate_limits, considered, true)
 }
 
-fn condition_impl<const C: usize, const GAIN_COLUMNS: usize>(
-    joint: &mut JointFactor<C>,
+fn condition_impl<const C: usize, const M: usize, const GAIN_COLUMNS: usize>(
+    joint: &mut JointFactor<C, M>,
     gate_limits: [Option<f32>; 4],
     considered: &[bool; ERROR_DIM],
     reset: bool,
 ) -> Result<Correction<GAIN_COLUMNS>, ConditionError> {
-    if joint.rows > MAX_OBSERVATIONS || joint.columns > C {
+    if joint.rows > M || joint.columns > C {
         return Err(NumericalError::InvalidDimension.into());
     }
     for limit in gate_limits.iter().flatten() {
@@ -174,16 +174,16 @@ fn condition_impl<const C: usize, const GAIN_COLUMNS: usize>(
         }
     }
     let mut diagnostics = UpdateDiagnostics::default();
-    let mut accepted = [false; MAX_OBSERVATIONS];
+    let mut accepted = [false; M];
     for kind in MeasurementKind::ALL {
-        let mut selection = [false; MAX_OBSERVATIONS];
+        let mut selection = [false; M];
         for row in 0..joint.rows {
             selection[row] = joint.kinds[row] == kind;
         }
         if !selection[..joint.rows].iter().any(|selected| *selected) {
             continue;
         }
-        let marginal = covariance::marginal_bounded::<MAX_JOINT_ROWS, C, MAX_BLOCK_ROWS>(
+        let marginal = covariance::marginal_bounded::<M, C, MAX_BLOCK_ROWS>(
             &joint.observation,
             joint.rows,
             joint.columns,
