@@ -1,5 +1,7 @@
 //! Reference mount and attitude helpers shared by replay pipelines.
 
+use stack_algebra::robotics::UnitQuaternion;
+
 use crate::datasets::generic_replay::GenericReferenceRpySample;
 use crate::eval::gnss_ins::{quat_conj, quat_from_rpy_alg_deg, quat_mul};
 use crate::visualizer::model::VisualizerMountMode;
@@ -96,23 +98,18 @@ pub(super) fn rpy_series_from_samples(
 }
 
 fn quat_rpy_alg_deg(q: [f64; 4]) -> (f64, f64, f64) {
-    let n = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
-    let (w, x, y, z) = if n > 1.0e-12 {
-        (q[0] / n, q[1] / n, q[2] / n, q[3] / n)
+    let rotation = if q == [0.0; 4] {
+        UnitQuaternion::<f64>::identity()
     } else {
-        (1.0, 0.0, 0.0, 0.0)
+        let Some(rotation) = UnitQuaternion::<f64>::new(q) else {
+            return (f64::NAN, f64::NAN, f64::NAN);
+        };
+        rotation
     };
-    let r00 = 1.0 - 2.0 * (y * y + z * z);
-    let r10 = 2.0 * (x * y + w * z);
-    let r20 = 2.0 * (x * z - w * y);
-    let r21 = 2.0 * (y * z + w * x);
-    let r22 = 1.0 - 2.0 * (x * x + y * y);
-    let pitch = (-r20).clamp(-1.0, 1.0).asin();
-    let roll = r21.atan2(r22);
-    let yaw = r10.atan2(r00);
+    let rpy = rotation.euler_zyx();
     (
-        roll.to_degrees(),
-        pitch.to_degrees(),
-        crate::visualizer::math::normalize_heading_deg(yaw.to_degrees()),
+        rpy.x.to_degrees(),
+        rpy.y.to_degrees(),
+        crate::visualizer::math::normalize_heading_deg(rpy.z.to_degrees()),
     )
 }

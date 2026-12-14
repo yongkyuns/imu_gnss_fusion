@@ -1,9 +1,12 @@
 //! Typed streaming inputs, configuration and public navigation outputs.
 use crate::diagnostics::FusionState;
+use crate::navigation::math::{Car, Ned, Rotation, Sensor, Vector3};
 use crate::navigation::measurement::Geometry;
 use crate::navigation::{
     self, CalibrationPolicy, FilterConfig, InnovationGates, NoiseModel, SpectralDensity,
 };
+use stack_algebra::robotics::Point3;
+use stack_algebra::{Matrix, Vector, vector};
 
 pub const GNSS_EVENT_POSITION_REJECTED: u32 = 1;
 pub const GNSS_EVENT_VELOCITY_REJECTED: u32 = 2;
@@ -12,8 +15,8 @@ pub const GNSS_EVENT_VELOCITY_REJECTED: u32 = 2;
 pub struct ImuSample {
     /// End of the physical interval mean, continuous seconds (not civil UTC).
     pub t_s: f64,
-    pub gyro_radps: [f32; 3],
-    pub accel_mps2: [f32; 3],
+    pub gyro_radps: Vector3<Sensor>,
+    pub accel_mps2: Vector3<Sensor>,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct GnssSample {
@@ -26,13 +29,13 @@ pub struct GnssSample {
     /// Even when the likelihood is unavailable, finite measured horizontal
     /// speed is used to qualify stationary startup. Unknown speed must be NaN,
     /// never a zero placeholder; zero means a measured stopped vehicle.
-    pub vel_ned_mps: [f32; 3],
+    pub vel_ned_mps: Vector3<Ned>,
     pub velocity_mode: VelocityMode,
-    pub pos_std_m: [f32; 3],
-    pub vel_std_mps: [f32; 3],
+    pub pos_std_m: Vector<3>,
+    pub vel_std_mps: Vector<3>,
     /// Supplied velocity covariance overrides the diagonal standard deviations.
     /// Only the selected dimensions are read; absent components may be NaN.
-    pub velocity_covariance_ned: Option<[[f32; 3]; 3]>,
+    pub velocity_covariance_ned: Option<Matrix<3, 3>>,
     /// Independent car heading, if available (for example dual-antenna heading).
     /// Ordinary GNSS course is not heading at rest and must not be supplied here.
     pub heading_rad: Option<f32>,
@@ -53,7 +56,7 @@ pub enum MountMode {
     /// determine sensor yaw before the local navigation filter is created.
     Auto,
     /// Sensor-to-car q_cs, scalar-first Hamilton; never the inverse rotation.
-    Manual([f32; 4]),
+    Manual(Rotation<Car, Sensor>),
 }
 
 /// Velocity alone leaves the car's forward direction ambiguous by 180 degrees.
@@ -78,7 +81,8 @@ pub struct InitializationConfig {
     /// This physical uncertainty is separate from the stationarity gate above.
     pub gravity_residual_std_mps2: f32,
     /// Locally valid car-heading prior at stationary initialization, radians.
-    /// A moving start instead supplies a complete prior through from_prior.
+    /// With manual mounting this permits a stationary start; otherwise the
+    /// initializer waits for a qualified motion span.
     pub heading_prior_rad: Option<f32>,
     /// Largest one-sigma yaw uncertainty admitted by motion alignment. The
     /// actual derived covariance is retained when the navigation state starts.
@@ -92,7 +96,7 @@ pub struct InitializationConfig {
     /// sensor axes and mounting entries in car axes. The initializer maps these
     /// to sensor-attitude ECEF errors and retains their induced correlations.
     /// GNSS and initialization geometry add their own induced correlations.
-    pub prior_std: [f32; 21],
+    pub prior_std: Vector<21>,
     pub delay_s: f32,
     pub antenna_height_m: f32,
     pub rear_axle_distance_m: f32,
@@ -139,14 +143,15 @@ pub struct Config {
 /// remaining priors and motion residuals require deployment characterization.
 impl Default for Config {
     fn default() -> Self {
-        let imu = SpectralDensity::diagonal([1e-4, 1e-4, 1e-4, 1e-7, 1e-7, 1e-7])
+        let imu = SpectralDensity::diagonal(vector![1e-4; 1e-4; 1e-4; 1e-7; 1e-7; 1e-7])
             .expect("positive example intensity");
-        let bias_clock = SpectralDensity::diagonal([1e-10, 1e-10, 1e-10, 1e-9, 1e-9, 1e-9, 1e-10])
-            .expect("positive example intensity");
+        let bias_clock =
+            SpectralDensity::diagonal(vector![1e-10; 1e-10; 1e-10; 1e-9; 1e-9; 1e-9; 1e-10])
+                .expect("positive example intensity");
         let rear_axle =
-            SpectralDensity::diagonal([0.05, 0.05]).expect("positive example intensity");
+            SpectralDensity::diagonal(vector![0.05; 0.05]).expect("positive example intensity");
         let gyro_turn =
-            SpectralDensity::diagonal([1e-5, 1e-5]).expect("positive example intensity");
+            SpectralDensity::diagonal(vector![1e-5; 1e-5]).expect("positive example intensity");
         Self {
             filter: FilterConfig {
                 noise: NoiseModel {
@@ -172,9 +177,9 @@ impl Default for Config {
                 motion_yaw_sigma_rad: 0.35,
                 motion_window_max_s: 10.,
                 initial_travel_direction: InitialTravelDirection::Forward,
-                prior_std: [
-                    10., 10., 15., 1., 1., 1., 0.09, 0.09, 0.18, 0.15, 0.15, 0.15, 0.002, 0.002,
-                    0.002, 0.15, 0.15, 0.18, 0.01, 0.25, 0.5,
+                prior_std: vector![
+                    10.; 10.; 15.; 1.; 1.; 1.; 0.09; 0.09; 0.18; 0.15; 0.15; 0.15; 0.002; 0.002;
+                    0.002; 0.15; 0.15; 0.18; 0.01; 0.25; 0.5
                 ],
                 delay_s: 0.,
                 antenna_height_m: 0.,
@@ -227,7 +232,7 @@ pub struct Update {
     pub mount_ready_changed: bool,
     pub navigation_usable: bool,
     pub navigation_started: bool,
-    pub mount_q_cs: Option<[f32; 4]>,
+    pub mount_q_cs: Option<Rotation<Car, Sensor>>,
     pub gnss_event_mask: u32,
     pub error: Option<RuntimeError>,
 }
@@ -238,11 +243,11 @@ pub struct Update {
 #[derive(Clone, Copy, Debug)]
 pub struct NavigationSolution {
     pub epoch_s: f64,
-    pub position_ned_m: [f32; 3],
-    pub velocity_n: [f32; 3],
-    pub q_nc: [f32; 4],
-    pub mount_q_cs: [f32; 4],
-    pub accelerometer_correction: [f32; 3],
-    pub gyro_correction: [f32; 3],
-    pub covariance: [[f32; 21]; 21],
+    pub position_ned_m: Point3<Ned>,
+    pub velocity_n: Vector3<Ned>,
+    pub q_nc: Rotation<Ned, Car>,
+    pub mount_q_cs: Rotation<Car, Sensor>,
+    pub accelerometer_correction: Vector3<Sensor>,
+    pub gyro_correction: Vector3<Sensor>,
+    pub covariance: Matrix<21, 21>,
 }

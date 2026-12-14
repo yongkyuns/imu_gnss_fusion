@@ -3,10 +3,11 @@
 use super::config::{ConfigError, FilterConfig, MeasurementCovariance};
 use super::covariance::{NumericalError, Udu};
 use super::estimation::{self, JointFactor, MeasurementKind, UpdateDiagnostics};
-use super::math::{Ecef, IDENTITY3, Ned, Rotation};
+use super::math::{Ecef, IDENTITY3, Mat3, Ned, Position, Rotation, Vector3};
 use super::measurement::{self, Model};
 use super::prediction::{ImuInput, Prediction, continuous_transition, latent_injection};
-use super::state::{ModelError, NominalState, reset_jacobian};
+use super::state::{ErrorState, ModelError, NominalState, reset_jacobian};
+use stack_algebra::{MapMut, Matrix, Vector, matmul_view_into, matvec_view};
 
 /// Maximum common factor: prior21 + IMU6 + four Gauss nodes*latent7 + receiver6
 /// + constraint4. None of these temporary noise coordinates are filter states.
@@ -32,8 +33,8 @@ pub struct ImuInterval {
 #[derive(Clone, Copy, Debug)]
 pub struct GnssObservation {
     pub stamp_s: f64,
-    pub position_e: [f64; 3],
-    pub velocity_e: [f32; 3],
+    pub position_e: Position<Ecef>,
+    pub velocity_e: Vector3<Ecef>,
     pub velocity_projection: VelocityProjection,
     /// [position ECEF(3), selected velocity coordinates(0,2,3)], including
     /// supplied correlations. Unused trailing rows carry no information.
@@ -55,36 +56,45 @@ impl VelocityProjection {
             Self::Unavailable => 0,
         }
     }
-    pub(crate) fn matrix(self) -> [[f32; 3]; 3] {
+    pub(crate) fn matrix(self) -> Mat3 {
         match self {
             Self::Ecef => IDENTITY3,
-            Self::HorizontalNed(q) => q.matrix(),
-            Self::Unavailable => [[0.; 3]; 3],
+            Self::HorizontalNed(q) => {
+                let mut projection = q.matrix();
+                projection
+                    .block_mut_at::<1, 3, 2, 0>()
+                    .copy_from(&Matrix::<1, 3>::zeros());
+                projection
+            }
+            Self::Unavailable => Matrix::zeros(),
         }
     }
     fn apply(self, model: &mut Model<6>) {
-        let original = *model;
-        let projection = self.matrix();
-        for r in 0..3 {
-            model.value[3 + r] = 0.;
-            model.h[3 + r].fill(0.);
-            model.d[3 + r].fill(0.);
-            if r < self.dimensions() {
-                model.value[3 + r] = (0..3)
-                    .map(|k| projection[r][k] * original.value[3 + k] as f32)
-                    .sum::<f32>() as f64;
-                for c in 0..21 {
-                    model.h[3 + r][c] = (0..3)
-                        .map(|k| projection[r][k] * original.h[3 + k][c])
-                        .sum();
-                }
-                for c in 0..6 {
-                    model.d[3 + r][c] = (0..3)
-                        .map(|k| projection[r][k] * original.d[3 + k][c])
-                        .sum();
-                }
-            }
+        if self.dimensions() == 0 {
+            model
+                .value
+                .block_mut_at::<3, 1, 3, 0>()
+                .copy_from(&Vector::<3, f64>::zeros());
+            model
+                .h
+                .block_mut_at::<3, 21, 3, 0>()
+                .copy_from(&Matrix::<3, 21>::zeros());
+            model
+                .d
+                .block_mut_at::<3, 6, 3, 0>()
+                .copy_from(&Matrix::<3, 6>::zeros());
+            return;
         }
+        let projection = self.matrix();
+        let velocity: Vector<3> = Matrix::from_view(&model.value.block_at::<3, 1, 3, 0>()).cast();
+        let h = Matrix::from_view(&model.h.block_at::<3, 21, 3, 0>());
+        let d = Matrix::from_view(&model.d.block_at::<3, 6, 3, 0>());
+        model
+            .value
+            .block_mut_at::<3, 1, 3, 0>()
+            .copy_from(&(projection * velocity).cast::<f64>());
+        matmul_view_into(&projection, &h, &mut model.h.block_mut_at::<3, 21, 3, 0>());
+        matmul_view_into(&projection, &d, &mut model.d.block_mut_at::<3, 6, 3, 0>());
     }
 }
 
@@ -121,6 +131,14 @@ impl From<NumericalError> for FilterError {
         Self::Numerical(e)
     }
 }
+impl From<estimation::ConditionError> for FilterError {
+    fn from(error: estimation::ConditionError) -> Self {
+        match error {
+            estimation::ConditionError::Numerical(error) => Self::Numerical(error),
+            estimation::ConditionError::InvalidGate => Self::Config(ConfigError::InvalidGate),
+        }
+    }
+}
 impl From<ModelError> for FilterError {
     fn from(e: ModelError) -> Self {
         Self::Model(e)
@@ -134,7 +152,7 @@ pub struct StepReport {
     /// The linearized delay correction would leave this input aperture. That
     /// receiver block was omitted and the same prior recomputed without it.
     pub timing_rejected: bool,
-    pub correction: [f32; 21],
+    pub correction: ErrorState,
 }
 
 /// Allocation-free navigation filter. Configuration is immutable after creation.
@@ -237,9 +255,8 @@ impl NavigationFilter {
         let prediction = Prediction::new(&self.state, interval.input, dt)?;
         let gnss_offset = if let Some(g) = observations.gnss {
             if !g.stamp_s.is_finite()
-                || !g.position_e.iter().all(|x| x.is_finite())
-                || (g.velocity_projection.dimensions() > 0
-                    && !g.velocity_e.iter().all(|x| x.is_finite()))
+                || !g.position_e.is_finite()
+                || (g.velocity_projection.dimensions() > 0 && !g.velocity_e.is_finite())
             {
                 return Err(FilterError::InvalidObservation);
             }
@@ -259,7 +276,7 @@ impl NavigationFilter {
             self.condition(&prediction, observations, gnss_offset, measured_aperture_s)?;
         let mut timing_rejected = false;
         if let Some(offset) = gnss_offset {
-            let corrected_offset = offset - correction.delta[18];
+            let corrected_offset = offset - correction.estimate.delta[18];
             let receiver_accepted = correction.diagnostics.blocks[..2]
                 .iter()
                 .any(|b| b.accepted);
@@ -277,17 +294,18 @@ impl NavigationFilter {
                 timing_rejected = true;
             }
         }
-        let candidate = prediction.end.inject(&correction.delta)?;
-        let posterior = if correction.delta[6..9]
+        let candidate = prediction.end.inject(&correction.estimate.delta)?;
+        let posterior = if correction.estimate.delta.as_slice()[6..9]
             .iter()
-            .chain(&correction.delta[15..18])
+            .chain(&correction.estimate.delta.as_slice()[15..18])
             .all(|x| *x == 0.)
         {
-            correction.covariance
+            correction.estimate.covariance
         } else {
             correction
+                .estimate
                 .covariance
-                .transform(&reset_jacobian(&correction.delta))?
+                .transform(&reset_jacobian(&correction.estimate.delta))?
         };
         // Commit only after all state and factor calculations succeed.
         self.state = candidate;
@@ -300,10 +318,14 @@ impl NavigationFilter {
             epoch_s: self.epoch_s,
             diagnostics: correction.diagnostics,
             timing_rejected,
-            correction: correction.delta,
+            correction: correction.estimate.delta,
         })
     }
 
+    #[expect(
+        clippy::op_ref,
+        reason = "borrow large Copy matrices to avoid transient input storage"
+    )]
     fn condition(
         &self,
         prediction: &Prediction,
@@ -315,12 +337,19 @@ impl NavigationFilter {
         let prior = self.covariance.square_root();
         let white = self.config.noise.imu.factor();
         let mean_scale = 1.0 / libm::sqrtf(measured_aperture_s);
-        for r in 0..21 {
-            for c in 0..21 {
-                joint.error[r][c] = dot(&prediction.transition[r], &prior, c);
-            }
-            for c in 0..6 {
-                joint.error[r][21 + c] = dot(&prediction.input_jacobian[r], &white, c) * mean_scale;
+        matmul_view_into(
+            &prediction.transition,
+            &prior,
+            &mut joint.error.block_mut_at::<21, 21, 0, 0>(),
+        );
+        matmul_view_into(
+            &prediction.input_jacobian,
+            &white,
+            &mut joint.error.block_mut_at::<21, 6, 0, 21>(),
+        );
+        for row in joint.error.rows_mut() {
+            for value in &mut row[21..27] {
+                *value *= mean_scale;
             }
         }
         joint.columns = 27;
@@ -360,20 +389,22 @@ impl NavigationFilter {
             }
         }
         let mut gnss_rows = [None; 6];
-        let mut gnss_local_h = [[0.0; 21]; 6];
+        let mut gnss_local_h = Matrix::<6, 21>::zeros();
         if let (Some(gnss), Some(offset)) = (observations.gnss, gnss_offset) {
             let dense = prediction.dense(offset)?;
             let mut model = prediction.gnss_from_dense(&dense, &self.config.geometry);
             gnss.velocity_projection.apply(&mut model);
             let projection = gnss.velocity_projection.matrix();
+            let projected_velocity = if gnss.velocity_projection.dimensions() > 0 {
+                projection * gnss.velocity_e.as_vector()
+            } else {
+                Vector::zeros()
+            };
             for axis in 0..3 + gnss.velocity_projection.dimensions() {
                 let residual = if axis < 3 {
                     (gnss.position_e[axis] - model.value[axis]) as f32
                 } else {
-                    (0..3)
-                        .map(|k| projection[axis - 3][k] * gnss.velocity_e[k])
-                        .sum::<f32>()
-                        - model.value[axis] as f32
+                    projected_velocity[axis - 3] - model.value[axis] as f32
                 };
                 let kind = if axis < 3 {
                     MeasurementKind::GnssPosition
@@ -388,12 +419,9 @@ impl NavigationFilter {
                 measurement::gnss(&dense.state, prediction.input, &self.config.geometry);
             gnss.velocity_projection.apply(&mut instantaneous);
             gnss_local_h = instantaneous.h;
-            for row in &mut gnss_local_h {
-                row[18] -= row
-                    .iter()
-                    .zip(dense.time_derivative)
-                    .map(|(a, b)| a * b)
-                    .sum::<f32>();
+            let timing_derivative = &gnss_local_h * &dense.time_derivative;
+            for (row, derivative) in timing_derivative.iter().enumerate() {
+                gnss_local_h[(row, 18)] -= derivative;
             }
         }
         append_latent(
@@ -415,7 +443,7 @@ impl NavigationFilter {
                     if let Some(row) = constraint_rows[first + axis] {
                         for c in 0..2 {
                             joint.observation[row][joint.columns + c] =
-                                factor[axis][c] * integral_scale;
+                                factor[(axis, c)] * integral_scale;
                         }
                     }
                 }
@@ -427,7 +455,7 @@ impl NavigationFilter {
             for axis in 0..6 {
                 if let Some(row) = gnss_rows[axis] {
                     for c in 0..6 {
-                        joint.observation[row][joint.columns + c] = factor[axis][c];
+                        joint.observation[row][joint.columns + c] = factor[(axis, c)];
                     }
                 }
             }
@@ -448,10 +476,6 @@ impl NavigationFilter {
     }
 }
 
-fn dot<const N: usize, const C: usize>(a: &[f32; N], b: &[[f32; C]; N], column: usize) -> f32 {
-    (0..N).map(|k| a[k] * b[k][column]).sum()
-}
-
 #[allow(clippy::too_many_arguments)]
 fn append_row<const M: usize>(
     joint: &mut JointFactor<FACTOR_COLUMNS>,
@@ -459,18 +483,34 @@ fn append_row<const M: usize>(
     axis: usize,
     residual: f32,
     kind: MeasurementKind,
-    prior: &[[f32; 21]; 21],
-    white: &[[f32; 6]; 6],
+    prior: &Matrix<21, 21>,
+    white: &Matrix<6, 6>,
     scale: f32,
 ) -> usize {
     let row = joint.rows;
     joint.kinds[row] = kind;
     joint.residual[row] = residual;
-    for c in 0..21 {
-        joint.observation[row][c] = dot(&model.h[axis], prior, c);
-    }
-    for c in 0..6 {
-        joint.observation[row][21 + c] = dot(&model.d[axis], white, c) * scale;
+    let h = model
+        .h
+        .block::<1, 21>(axis, 0)
+        .expect("observation axis is in the model");
+    let d = model
+        .d
+        .block::<1, 6>(axis, 0)
+        .expect("observation axis is in the model");
+    let destination = joint.observation.row_mut(row);
+    matmul_view_into(
+        &h,
+        prior,
+        &mut MapMut::<1, 21, _>::from_slice(&mut destination[..21]).expect("prior columns fit"),
+    );
+    matmul_view_into(
+        &d,
+        white,
+        &mut MapMut::<1, 6, _>::from_slice(&mut destination[21..27]).expect("IMU columns fit"),
+    );
+    for value in &mut destination[21..27] {
+        *value *= scale;
     }
     joint.rows += 1;
     row
@@ -478,6 +518,10 @@ fn append_row<const M: usize>(
 
 /// Positive second-order frozen-system quadrature. Partitioning at the receiver
 /// epoch preserves the clock/bias chronology and every shared latent column.
+#[expect(
+    clippy::op_ref,
+    reason = "borrow large Copy matrices to avoid transient input storage"
+)]
 fn append_latent(
     joint: &mut JointFactor<FACTOR_COLUMNS>,
     prediction: &Prediction,
@@ -485,31 +529,17 @@ fn append_latent(
     constraint_rows: [Option<usize>; 4],
     gnss_rows: [Option<usize>; 6],
     gnss_offset: Option<f32>,
-    gnss_h: [[f32; 21]; 6],
+    gnss_h: Matrix<6, 21>,
 ) -> Result<(), FilterError> {
     let midpoint = prediction.state_at(prediction.dt * 0.5)?;
     let a = continuous_transition(&midpoint, prediction.input);
     let h = measurement::constraints(&midpoint, prediction.input, &config.geometry).h;
     let intensity = config.noise.bias_clock.factor();
     let injection = latent_injection();
-    let mut b = [[0.0; 7]; 21];
-    for r in 0..21 {
-        for c in 0..7 {
-            b[r][c] = dot(&injection[r], &intensity, c);
-        }
-    }
-    let mut ab = [[0.0; 7]; 21];
-    let mut aab = [[0.0; 7]; 21];
-    for r in 0..21 {
-        for c in 0..7 {
-            ab[r][c] = dot(&a[r], &b, c);
-        }
-    }
-    for r in 0..21 {
-        for c in 0..7 {
-            aab[r][c] = dot(&a[r], &ab, c);
-        }
-    }
+    let b = &injection * &intensity;
+    let ab = &a * &b;
+    let aab = &a * &ab;
+    let has_constraints = constraint_rows.iter().any(Option::is_some);
     let split = gnss_offset.unwrap_or(prediction.dt);
     for (lo, hi) in [(0.0, split), (split, prediction.dt)] {
         if hi <= lo {
@@ -522,38 +552,37 @@ fn append_latent(
             for c in 0..7 {
                 let column = joint.columns + c;
                 for r in 0..21 {
-                    joint.error[r][column] = scale
-                        * (b[r][c]
-                            + remaining * ab[r][c]
-                            + 0.5 * remaining * remaining * aab[r][c]);
+                    joint.error[(r, column)] = scale
+                        * (b[(r, c)]
+                            + remaining * ab[(r, c)]
+                            + 0.5 * remaining * remaining * aab[(r, c)]);
                 }
-                for axis in 0..4 {
-                    if let Some(row) = constraint_rows[axis] {
-                        joint.observation[row][column] = scale
-                            * (0..21)
-                                .map(|k| {
-                                    h[axis][k]
-                                        * (remaining * b[k][c]
-                                            + 0.5 * remaining * remaining * ab[k][c])
-                                })
-                                .sum::<f32>();
+                if has_constraints {
+                    let integral = Vector::<21>::from_fn(|k, _| {
+                        remaining * b[(k, c)] + 0.5 * remaining * remaining * ab[(k, c)]
+                    });
+                    for (axis, &selected) in constraint_rows.iter().enumerate() {
+                        if let Some(row) = selected {
+                            let observation =
+                                h.block::<1, 21>(axis, 0).expect("constraint row exists");
+                            joint.observation[(row, column)] =
+                                scale * matvec_view(&observation, &integral)[0];
+                        }
                     }
                 }
                 if let Some(epoch) = gnss_offset
                     && impulse <= epoch
                 {
                     let span = epoch - impulse;
-                    for axis in 0..6 {
-                        if let Some(row) = gnss_rows[axis] {
-                            joint.observation[row][column] = scale
-                                * (0..21)
-                                    .map(|k| {
-                                        gnss_h[axis][k]
-                                            * (b[k][c]
-                                                + span * ab[k][c]
-                                                + 0.5 * span * span * aab[k][c])
-                                    })
-                                    .sum::<f32>();
+                    let at_epoch = Vector::<21>::from_fn(|k, _| {
+                        b[(k, c)] + span * ab[(k, c)] + 0.5 * span * span * aab[(k, c)]
+                    });
+                    for (axis, &selected) in gnss_rows.iter().enumerate() {
+                        if let Some(row) = selected {
+                            let observation =
+                                gnss_h.block::<1, 21>(axis, 0).expect("receiver row exists");
+                            joint.observation[(row, column)] =
+                                scale * matvec_view(&observation, &at_epoch)[0];
                         }
                     }
                 }

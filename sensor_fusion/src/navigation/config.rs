@@ -4,27 +4,28 @@
 //! variance. Receiver covariance is a per-fix quantity. Keeping these types
 //! distinct prevents accidental multiplication by the GNSS update rate.
 
-use super::covariance::{NumericalError, Udu};
+use super::covariance::{Factor, NumericalError, Udu};
 use super::measurement::Geometry;
+use stack_algebra::{Matrix, Vector};
 
 /// Continuous white-noise intensity: E[w(t) w(t')^T] = Q delta(t-t').
 #[derive(Clone, Copy, Debug)]
 pub struct SpectralDensity<const N: usize>(Udu<N>);
 
 impl<const N: usize> SpectralDensity<N> {
-    pub fn diagonal(intensities: [f32; N]) -> Result<Self, NumericalError> {
+    pub fn diagonal(intensities: Vector<N>) -> Result<Self, NumericalError> {
         Udu::from_diagonal(intensities).map(Self)
     }
 
-    pub fn correlated(intensity: [[f32; N]; N]) -> Result<Self, NumericalError> {
+    pub fn correlated(intensity: Matrix<N, N>) -> Result<Self, NumericalError> {
         Udu::from_covariance(&intensity).map(Self)
     }
 
-    pub(crate) fn factor(&self) -> [[f32; N]; N] {
+    pub(crate) fn factor(&self) -> Matrix<N, N> {
         self.0.square_root()
     }
 
-    pub fn intensity(&self) -> [[f32; N]; N] {
+    pub fn intensity(&self) -> Matrix<N, N> {
         self.0.to_covariance()
     }
 }
@@ -36,22 +37,22 @@ pub struct MeasurementCovariance<const N: usize>(Udu<N>);
 impl<const N: usize> MeasurementCovariance<N> {
     /// Construct from independent receiver-error columns without forming a
     /// potentially rank-deficient rotated covariance by subtraction.
-    pub fn from_factor<const C: usize>(mut factor: [[f32; C]; N]) -> Result<Self, NumericalError> {
+    pub fn from_factor<const C: usize>(mut factor: Factor<N, C>) -> Result<Self, NumericalError> {
         Udu::from_factor_in_place(&mut factor, C).map(Self)
     }
-    pub fn diagonal(variances: [f32; N]) -> Result<Self, NumericalError> {
+    pub fn diagonal(variances: Vector<N>) -> Result<Self, NumericalError> {
         Udu::from_diagonal(variances).map(Self)
     }
 
-    pub fn correlated(covariance: [[f32; N]; N]) -> Result<Self, NumericalError> {
+    pub fn correlated(covariance: Matrix<N, N>) -> Result<Self, NumericalError> {
         Udu::from_covariance(&covariance).map(Self)
     }
 
-    pub(crate) fn factor(&self) -> [[f32; N]; N] {
+    pub(crate) fn factor(&self) -> Matrix<N, N> {
         self.0.square_root()
     }
 
-    pub fn covariance(&self) -> [[f32; N]; N] {
+    pub fn covariance(&self) -> Matrix<N, N> {
         self.0.to_covariance()
     }
 }
@@ -177,14 +178,10 @@ impl FilterConfig {
         {
             return Err(ConfigError::InvalidGate);
         }
-        if self
-            .geometry
-            .antenna_fixed_car
-            .iter()
-            .chain(&self.geometry.rear_fixed_car)
-            .any(|x| !x.is_finite())
-            || self.geometry.antenna_fixed_car[2] != 0.0
-            || self.geometry.rear_fixed_car[0] != 0.0
+        if !self.geometry.antenna_fixed_car.is_finite()
+            || !self.geometry.rear_fixed_car.is_finite()
+            || self.geometry.antenna_fixed_car.z != 0.0
+            || self.geometry.rear_fixed_car.x != 0.0
         {
             return Err(ConfigError::InvalidGeometry);
         }

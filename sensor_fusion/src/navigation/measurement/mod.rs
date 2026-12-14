@@ -9,6 +9,7 @@ pub mod gyro_turn;
 pub mod rear_axle;
 
 use super::{math::*, prediction::ImuInput, state::NominalState};
+use stack_algebra::vector;
 
 pub use gnss_position::antenna_position;
 pub use gnss_velocity::antenna_velocity;
@@ -20,25 +21,25 @@ pub use rear_axle::rear_axle_velocity;
 /// Antenna z and rear-axle x are estimated separately, and must be zero here.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Geometry {
-    pub antenna_fixed_car: [f32; 3],
-    pub rear_fixed_car: [f32; 3],
+    pub antenna_fixed_car: Vector3<Car>,
+    pub rear_fixed_car: Vector3<Car>,
 }
 
 /// Values stay double precision only to preserve global antenna position.
 /// All observation derivatives and non-position computations are single precision.
 #[derive(Clone, Copy, Debug)]
 pub struct Model<const M: usize> {
-    pub value: [f64; M],
-    pub h: [[f32; 21]; M],
+    pub value: Vector<M, f64>,
+    pub h: Matrix<M, 21>,
     /// Derivative with respect to the SAME interval-mean accelerometer/gyro noise.
-    pub d: [[f32; 6]; M],
+    pub d: Matrix<M, 6>,
 }
 impl<const M: usize> Model<M> {
     pub fn zero() -> Self {
         Self {
-            value: [0.; M],
-            h: [[0.; 21]; M],
-            d: [[0.; 6]; M],
+            value: Vector::zeros(),
+            h: Matrix::zeros(),
+            d: Matrix::zeros(),
         }
     }
 }
@@ -46,29 +47,37 @@ impl<const M: usize> Model<M> {
 pub fn constraints(state: &NominalState, input: ImuInput, geometry: &Geometry) -> Model<4> {
     let n = rear_axle_velocity(state, input, geometry);
     let t = gyro_turn(state, input, geometry);
-    let mut result = Model::zero();
-    for i in 0..2 {
-        result.value[i] = n.value[i];
-        result.h[i] = n.h[i];
-        result.d[i] = n.d[i];
-        result.value[i + 2] = t.value[i];
-        result.h[i + 2] = t.h[i];
-        result.d[i + 2] = t.d[i];
-    }
+    let mut result = Model::<4>::zero();
+    result
+        .value
+        .block_mut_at::<2, 1, 0, 0>()
+        .copy_from(&n.value);
+    result
+        .value
+        .block_mut_at::<2, 1, 2, 0>()
+        .copy_from(&t.value);
+    result.h.block_mut_at::<2, 21, 0, 0>().copy_from(&n.h);
+    result.h.block_mut_at::<2, 21, 2, 0>().copy_from(&t.h);
+    result.d.block_mut_at::<2, 6, 0, 0>().copy_from(&n.d);
+    result.d.block_mut_at::<2, 6, 2, 0>().copy_from(&t.d);
     result
 }
 pub fn gnss(state: &NominalState, input: ImuInput, geometry: &Geometry) -> Model<6> {
     let p = antenna_position(state, input, geometry);
     let v = antenna_velocity(state, input, geometry);
-    let mut result = Model::zero();
-    for i in 0..3 {
-        result.value[i] = p.value[i];
-        result.h[i] = p.h[i];
-        result.d[i] = p.d[i];
-        result.value[i + 3] = v.value[i];
-        result.h[i + 3] = v.h[i];
-        result.d[i + 3] = v.d[i];
-    }
+    let mut result = Model::<6>::zero();
+    result
+        .value
+        .block_mut_at::<3, 1, 0, 0>()
+        .copy_from(&p.value);
+    result
+        .value
+        .block_mut_at::<3, 1, 3, 0>()
+        .copy_from(&v.value);
+    result.h.block_mut_at::<3, 21, 0, 0>().copy_from(&p.h);
+    result.h.block_mut_at::<3, 21, 3, 0>().copy_from(&v.h);
+    result.d.block_mut_at::<3, 6, 0, 0>().copy_from(&p.d);
+    result.d.block_mut_at::<3, 6, 3, 0>().copy_from(&v.d);
     result
 }
 
@@ -76,32 +85,32 @@ pub(crate) struct LeverKinematics {
     pub c_cs: Mat3,
     pub c_ec: Mat3,
     pub c_ce: Mat3,
-    pub rate_c: [f32; 3],
-    pub velocity_c: [f32; 3],
+    pub rate_c: Vector3<Car>,
+    pub velocity_c: Vector3<Car>,
 }
 pub(crate) fn kinematics(state: &NominalState, input: ImuInput) -> LeverKinematics {
     let c_cs = state.q_cs.matrix();
     let c_es = state.q_es.matrix();
-    let c_ce = mat_mul(c_cs, transpose(c_es));
-    let c_ec = transpose(c_ce);
-    let w = add(input.angular_rate, state.b_omega.components);
-    let earth_s = mat_vec(transpose(c_es), EARTH_RATE);
+    let c_ce = c_cs * c_es.T();
+    let c_ec = c_ce.T();
+    let w = input.angular_rate + state.b_omega;
+    let earth_s = Vector3::<Sensor>::from_vector(c_es.T() * EARTH_RATE.as_vector());
     LeverKinematics {
         c_cs,
         c_ec,
         c_ce,
-        rate_c: mat_vec(c_cs, sub(w, earth_s)),
-        velocity_c: mat_vec(c_ce, state.v_e.components),
+        rate_c: Vector3::from_vector(c_cs * (w - earth_s).as_vector()),
+        velocity_c: Vector3::from_vector(c_ce * state.v_e.as_vector()),
     }
 }
-pub(crate) fn antenna_lever(state: &NominalState, g: &Geometry) -> [f32; 3] {
+pub(crate) fn antenna_lever(state: &NominalState, g: &Geometry) -> Vector3<Car> {
     let mut r = g.antenna_fixed_car;
-    r[2] -= state.height_m;
+    r.z -= state.height_m;
     r
 }
-pub(crate) fn rear_lever(state: &NominalState, g: &Geometry) -> [f32; 3] {
+pub(crate) fn rear_lever(state: &NominalState, g: &Geometry) -> Vector3<Car> {
     let mut r = g.rear_fixed_car;
-    r[0] -= state.rear_distance_m;
+    r.x -= state.rear_distance_m;
     r
 }
 
@@ -122,27 +131,34 @@ mod tests {
         let state = identity();
         let geometry = Geometry::default();
         let input = ImuInput {
-            specific_force: [0.; 3],
-            angular_rate: [0., 0., EARTH_RATE[2] + 0.2],
+            specific_force: Vector3::new(0., 0., 0.),
+            angular_rate: Vector3::new(0., 0., EARTH_RATE.z + 0.2),
         };
         let n = rear_axle_velocity(&state, input, &geometry);
-        assert!((n.value[0] + 0.4).abs() < 1e-7);
-        assert!((n.h[0][20] + 0.2).abs() < 1e-7);
+        assert!((n.value.x + 0.4).abs() < 1e-7);
+        assert!((*n.h.at::<0, 20>() + 0.2).abs() < 1e-7);
         let v = antenna_velocity(&state, input, &geometry);
-        assert_eq!(v.value, [0.; 3]);
-        assert!(v.h.iter().all(|r| r[19] == 0.));
+        assert_eq!(v.value, Vector::zeros());
+        assert!(
+            v.h.block_at::<3, 1, 0, 19>()
+                .to_matrix()
+                .iter()
+                .all(|x| *x == 0.)
+        );
         let t = gyro_turn(&state, input, &geometry);
-        assert!((t.h[0][16] - 0.2).abs() < 1e-7);
-        assert!((t.h[1][15] + 0.2).abs() < 1e-7);
+        assert!((*t.h.at::<0, 16>() - 0.2).abs() < 1e-7);
+        assert!((*t.h.at::<1, 15>() + 0.2).abs() < 1e-7);
         let straight = ImuInput {
-            angular_rate: EARTH_RATE,
+            angular_rate: Vector3::from_vector(*EARTH_RATE.as_vector()),
             ..input
         };
         assert!(
             rear_axle_velocity(&state, straight, &geometry)
                 .h
+                .block_at::<2, 1, 0, 20>()
+                .to_matrix()
                 .iter()
-                .all(|r| r[20] == 0.)
+                .all(|x| *x == 0.)
         );
     }
 }

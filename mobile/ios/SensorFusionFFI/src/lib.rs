@@ -8,8 +8,9 @@ use road_events::{
     ReverseConfig, ReverseDetector, ReverseSample, RoadRoughnessAnalyzer, RoadRoughnessSample,
     SpeedBumpConfig, SpeedBumpDetector, SpeedBumpSample, TripEventKind, TripSample, TripStats,
 };
-use sensor_fusion::navigation::math::{Car, Ned, Rotation, Sensor};
+use sensor_fusion::navigation::math::{Car, Rotation, Sensor, Vector3};
 use sensor_fusion::{FusionHealth, FusionState, GnssSample, ImuSample, SensorFusion, Update};
+use stack_algebra::{Matrix, Vector, vector};
 
 const ROAD_EVENT_HARSH_ACCELERATION: u32 = 1;
 const ROAD_EVENT_HARSH_BRAKING: u32 = 2;
@@ -87,7 +88,9 @@ impl SensorFusionFfiInitialization {
     fn create(self) -> Result<SensorFusion, sensor_fusion::RuntimeError> {
         let mut config = sensor_fusion::Config::default();
         if self.mount_is_known {
-            config.initialization.mount_mode = sensor_fusion::MountMode::Manual(self.mount_q_cs);
+            let rotation = Rotation::new(self.mount_q_cs)
+                .ok_or(sensor_fusion::RuntimeError::InvalidConfiguration)?;
+            config.initialization.mount_mode = sensor_fusion::MountMode::Manual(rotation);
         }
         config.initialization.heading_prior_rad =
             self.heading_is_known.then_some(self.heading_prior_rad);
@@ -134,7 +137,10 @@ impl From<Update> for SensorFusionFfiUpdate {
             navigation_usable: update.navigation_usable,
             navigation_started: update.navigation_started,
             mount_q_cs_valid: update.mount_q_cs.is_some(),
-            mount_q_cs: update.mount_q_cs.unwrap_or([1.0, 0.0, 0.0, 0.0]),
+            mount_q_cs: update
+                .mount_q_cs
+                .map(|rotation| rotation.quaternion().into_array())
+                .unwrap_or([1.0, 0.0, 0.0, 0.0]),
             gnss_event_mask: update.gnss_event_mask,
             input_error: update.error.is_some(),
         }
@@ -151,7 +157,9 @@ impl SensorFusionFfiUpdate {
             mount_ready: fusion.mount_ready(),
             navigation_usable: health.navigation_usable,
             mount_q_cs_valid: mount_q_cs.is_some(),
-            mount_q_cs: mount_q_cs.unwrap_or([1.0, 0.0, 0.0, 0.0]),
+            mount_q_cs: mount_q_cs
+                .map(|rotation| rotation.quaternion().into_array())
+                .unwrap_or([1.0, 0.0, 0.0, 0.0]),
             ..Self::default()
         }
     }
@@ -811,7 +819,10 @@ pub extern "C" fn sensor_fusion_create_navigation_manual(
     qy: f32,
     qz: f32,
 ) -> *mut SensorFusionFfi {
-    match SensorFusion::with_mount_q_cs([qw, qx, qy, qz]) {
+    let Some(q_cs) = Rotation::<Car, Sensor>::new([qw, qx, qy, qz]) else {
+        return ptr::null_mut();
+    };
+    match SensorFusion::with_mount_q_cs(q_cs) {
         Ok(fusion) => Box::into_raw(Box::new(SensorFusionFfi::new(fusion))),
         Err(_) => ptr::null_mut(),
     }
@@ -859,7 +870,10 @@ pub unsafe extern "C" fn sensor_fusion_reset_navigation_manual(
     let Some(fusion) = fusion_mut(handle) else {
         return false;
     };
-    match SensorFusion::with_mount_q_cs([qw, qx, qy, qz]) {
+    let Some(q_cs) = Rotation::<Car, Sensor>::new([qw, qx, qy, qz]) else {
+        return false;
+    };
+    match SensorFusion::with_mount_q_cs(q_cs) {
         Ok(replacement) => {
             fusion.reset(replacement);
             true
@@ -932,8 +946,8 @@ pub unsafe extern "C" fn sensor_fusion_process_imu(
 
     let update = fusion.inner.process_imu(ImuSample {
         t_s,
-        gyro_radps: [gx, gy, gz],
-        accel_mps2: [ax, ay, az],
+        gyro_radps: Vector3::new(gx, gy, gz),
+        accel_mps2: Vector3::new(ax, ay, az),
     });
     fusion.store_update(update)
 }
@@ -971,9 +985,9 @@ pub unsafe extern "C" fn sensor_fusion_process_gnss(
         lat_deg,
         lon_deg,
         height_m,
-        vel_ned_mps: [vn, ve, vd],
-        pos_std_m: [pos_std_n, pos_std_e, pos_std_d],
-        vel_std_mps: [vel_std_n, vel_std_e, vel_std_d],
+        vel_ned_mps: Vector3::new(vn, ve, vd),
+        pos_std_m: vector![pos_std_n; pos_std_e; pos_std_d],
+        vel_std_mps: vector![vel_std_n; vel_std_e; vel_std_d],
         heading_rad: is_heading_valid.then_some(heading_rad),
         velocity_mode: sensor_fusion::VelocityMode::ThreeDimensional,
         velocity_covariance_ned: None,
@@ -1002,17 +1016,16 @@ pub unsafe extern "C" fn sensor_fusion_process_gnss_observation(
             });
         }
     };
-    let covariance = core::array::from_fn(|row| {
-        core::array::from_fn(|column| observation.velocity_covariance_ned[3 * row + column])
-    });
+    let covariance =
+        Matrix::from_fn(|row, column| observation.velocity_covariance_ned[3 * row + column]);
     let update = fusion.inner.process_gnss(GnssSample {
         t_s: observation.t_s,
         lat_deg: observation.lat_deg,
         lon_deg: observation.lon_deg,
         height_m: observation.height_m,
-        vel_ned_mps: observation.velocity_ned_mps,
-        pos_std_m: observation.position_std_m,
-        vel_std_mps: [0.0; 3], // Unused: this entry point supplies the covariance.
+        vel_ned_mps: Vector3::from_array(observation.velocity_ned_mps),
+        pos_std_m: Vector::from_array(observation.position_std_m),
+        vel_std_mps: Vector::zeros(), // Unused: this entry point supplies the covariance.
         velocity_mode: mode,
         velocity_covariance_ned: Some(covariance),
         heading_rad: observation
@@ -1076,9 +1089,9 @@ pub unsafe extern "C" fn sensor_fusion_snapshot_align_progress(
                 valid: true,
                 coarse_ready: ready,
                 progress: if ready { 1.0 } else { f32::NAN },
-                roll_sigma_deg: solution.covariance[15][15].sqrt().to_degrees(),
-                pitch_sigma_deg: solution.covariance[16][16].sqrt().to_degrees(),
-                yaw_sigma_deg: solution.covariance[17][17].sqrt().to_degrees(),
+                roll_sigma_deg: solution.covariance.at::<15, 15>().sqrt().to_degrees(),
+                pitch_sigma_deg: solution.covariance.at::<16, 16>().sqrt().to_degrees(),
+                yaw_sigma_deg: solution.covariance.at::<17, 17>().sqrt().to_degrees(),
             },
         );
     }
@@ -1121,44 +1134,40 @@ fn navigation_snapshot(handle: *const SensorFusionFfi) -> SensorFusionFfiNavigat
     let Some(solution) = fusion.inner.solution() else {
         return snapshot;
     };
-    let (Some(q_nc), Some(q_cs)) = (
-        Rotation::<Ned, Car>::new(solution.q_nc),
-        Rotation::<Car, Sensor>::new(solution.mount_q_cs),
-    ) else {
-        return snapshot;
-    };
     snapshot.initialized = true;
     [
         snapshot.q_ns0,
         snapshot.q_ns1,
         snapshot.q_ns2,
         snapshot.q_ns3,
-    ] = q_nc.compose(&q_cs).quaternion();
+    ] = (solution.q_nc * solution.mount_q_cs)
+        .quaternion()
+        .into_array();
     snapshot.epoch_s = solution.epoch_s;
     [
         snapshot.q_nc0,
         snapshot.q_nc1,
         snapshot.q_nc2,
         snapshot.q_nc3,
-    ] = solution.q_nc;
-    [snapshot.vel_n_mps, snapshot.vel_e_mps, snapshot.vel_d_mps] = solution.velocity_n;
-    [snapshot.pos_n_m, snapshot.pos_e_m, snapshot.pos_d_m] = solution.position_ned_m;
+    ] = solution.q_nc.quaternion().into_array();
+    [snapshot.vel_n_mps, snapshot.vel_e_mps, snapshot.vel_d_mps] = solution.velocity_n.into_array();
+    [snapshot.pos_n_m, snapshot.pos_e_m, snapshot.pos_d_m] = solution.position_ned_m.into_array();
     [
         snapshot.gyro_correction_x_radps,
         snapshot.gyro_correction_y_radps,
         snapshot.gyro_correction_z_radps,
-    ] = solution.gyro_correction;
+    ] = solution.gyro_correction.into_array();
     [
         snapshot.accelerometer_correction_x_mps2,
         snapshot.accelerometer_correction_y_mps2,
         snapshot.accelerometer_correction_z_mps2,
-    ] = solution.accelerometer_correction;
+    ] = solution.accelerometer_correction.into_array();
     [
         snapshot.q_cs0,
         snapshot.q_cs1,
         snapshot.q_cs2,
         snapshot.q_cs3,
-    ] = solution.mount_q_cs;
+    ] = solution.mount_q_cs.quaternion().into_array();
     if let Some(lla) = fusion.inner.position_lla_f64() {
         snapshot.position_lla_valid = true;
         [snapshot.lat_deg, snapshot.lon_deg, snapshot.height_m] = lla;
@@ -1217,19 +1226,19 @@ mod tests {
         config.constraints.gyro_turn = false;
         let q_cs = Rotation::<Car, Sensor>::new([0.8, 0.0, 0.0, 0.6]).unwrap();
         let q_en = math::ned_to_ecef(0.0, 0.0).unwrap();
-        let q_ec = Rotation::<Ecef, Car>::new(q_en.quaternion()).unwrap();
+        let q_ec = Rotation::<Ecef, Car>::from_quaternion(q_en.quaternion()).unwrap();
         let state = NominalState {
             x_e: math::geodetic_to_ecef(0.0, 0.0, 15.0).unwrap(),
-            v_e: q_en.rotate(Vector3::new([6.0, 1.0, -0.2])),
+            v_e: q_en * Vector3::new(6.0, 1.0, -0.2),
             q_es: q_ec.compose(&q_cs),
-            b_f: Vector3::new([0.01, -0.02, 0.03]),
-            b_omega: Vector3::new([0.001, -0.002, 0.003]),
+            b_f: Vector3::new(0.01, -0.02, 0.03),
+            b_omega: Vector3::new(0.001, -0.002, 0.003),
             q_cs,
             delay_s: 0.0,
             height_m: 0.8,
             rear_distance_m: 1.2,
         };
-        let prior = Udu::from_diagonal([0.001; 21]).unwrap();
+        let prior = Udu::from_diagonal(Vector::from_array([0.001; 21])).unwrap();
         let fusion = SensorFusion::from_prior(config, state, prior, epoch_s).unwrap();
         Box::into_raw(Box::new(SensorFusionFfi::new(fusion)))
     }
@@ -1314,7 +1323,7 @@ mod tests {
         assert!(!status.input_error);
         assert!(matches!(
             unsafe { &*handle }.inner.config().initialization.mount_mode,
-            sensor_fusion::MountMode::Manual([0.5, 0.5, 0.5, 0.5])
+            sensor_fusion::MountMode::Manual(q) if q.quaternion().into_array() == [0.5, 0.5, 0.5, 0.5]
         ));
 
         // A known installation rotation and a heading still do not supply the
@@ -1336,7 +1345,7 @@ mod tests {
         assert!(!unsafe { sensor_fusion_reset_navigation_manual(handle, 0.0, 0.0, 0.0, 0.0) });
         assert!(matches!(
             unsafe { &*handle }.inner.config().initialization.mount_mode,
-            sensor_fusion::MountMode::Manual([0.5, 0.5, 0.5, 0.5])
+            sensor_fusion::MountMode::Manual(q) if q.quaternion().into_array() == [0.5, 0.5, 0.5, 0.5]
         ));
         unsafe { sensor_fusion_reset_navigation_auto(handle) };
         assert!(matches!(

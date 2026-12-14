@@ -1,4 +1,6 @@
 use clap::ValueEnum;
+use stack_algebra::robotics::{UnitQuaternion, Vector3};
+use stack_algebra::{Quaternion, Vector, vector};
 
 use crate::datasets::synthetic_replay::GnssSample;
 
@@ -15,15 +17,13 @@ impl SignalSource {
 }
 
 pub fn quat_from_rpy_deg(roll_deg: f64, pitch_deg: f64, yaw_deg: f64) -> [f64; 4] {
-    let (sr, cr) = (0.5 * roll_deg.to_radians()).sin_cos();
-    let (sp, cp) = (0.5 * pitch_deg.to_radians()).sin_cos();
-    let (sy, cy) = (0.5 * yaw_deg.to_radians()).sin_cos();
-    quat_normalize([
-        cr * cp * cy + sr * sp * sy,
-        sr * cp * cy - cr * sp * sy,
-        cr * sp * cy + sr * cp * sy,
-        cr * cp * sy - sr * sp * cy,
-    ])
+    UnitQuaternion::<f64>::from_euler_zyx(
+        roll_deg.to_radians(),
+        pitch_deg.to_radians(),
+        yaw_deg.to_radians(),
+    )
+    .map(|q| q.quaternion().into_array())
+    .unwrap_or([f64::NAN; 4])
 }
 
 pub fn quat_from_rpy_alg_deg(roll_deg: f64, pitch_deg: f64, yaw_deg: f64) -> [f64; 4] {
@@ -31,51 +31,49 @@ pub fn quat_from_rpy_alg_deg(roll_deg: f64, pitch_deg: f64, yaw_deg: f64) -> [f6
 }
 
 pub fn quat_normalize(q: [f64; 4]) -> [f64; 4] {
-    let n = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
-    if n <= 1.0e-12 {
-        [1.0, 0.0, 0.0, 0.0]
-    } else {
-        [q[0] / n, q[1] / n, q[2] / n, q[3] / n]
+    // Legacy recording adapters use an all-zero quaternion as an absent seed.
+    if q == [0.0; 4] {
+        return Quaternion::<f64>::identity().into_array();
     }
+    Quaternion::from_array(q)
+        .normalized()
+        .map(Quaternion::into_array)
+        .unwrap_or([f64::NAN; 4])
 }
 
 pub fn quat_conj(q: [f64; 4]) -> [f64; 4] {
-    [q[0], -q[1], -q[2], -q[3]]
+    Quaternion::from_array(q).conjugate().into_array()
 }
 
 pub fn quat_mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
-    quat_normalize([
-        a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
-        a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
-        a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
-        a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
-    ])
+    quat_normalize((Quaternion::from_array(a) * Quaternion::from_array(b)).into_array())
 }
 
 pub fn quat_rotate(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
-    let r = quat_to_rotmat(q);
-    [
-        r[0][0] * v[0] + r[0][1] * v[1] + r[0][2] * v[2],
-        r[1][0] * v[0] + r[1][1] * v[1] + r[1][2] * v[2],
-        r[2][0] * v[0] + r[2][1] * v[1] + r[2][2] * v[2],
-    ]
+    if q == [0.0; 4] {
+        return v;
+    }
+    UnitQuaternion::<f64>::new(q)
+        .map(|rotation| (rotation * Vector3::from_array(v)).into_array())
+        .unwrap_or([f64::NAN; 3])
 }
 
 pub fn quat_angle_deg(a: [f64; 4], b: [f64; 4]) -> f64 {
-    let dot = (a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3])
-        .abs()
-        .clamp(0.0, 1.0);
-    2.0 * dot.acos().to_degrees()
+    let (Some(a), Some(b)) = (UnitQuaternion::<f64>::new(a), UnitQuaternion::<f64>::new(b)) else {
+        return f64::NAN;
+    };
+    a.angular_distance(&b).to_degrees()
 }
 
 pub fn axis_angle_deg(a: [f64; 3], b: [f64; 3]) -> f64 {
-    let na = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
-    let nb = (b[0] * b[0] + b[1] * b[1] + b[2] * b[2]).sqrt();
+    let a = Vector::from_array(a);
+    let b = Vector::from_array(b);
+    let na = a.norm();
+    let nb = b.norm();
     if na <= 1.0e-12 || nb <= 1.0e-12 {
         return f64::NAN;
     }
-    let dot = ((a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / (na * nb)).clamp(-1.0, 1.0);
-    dot.acos().to_degrees()
+    (a.dot(&b) / (na * nb)).clamp(-1.0, 1.0).acos().to_degrees()
 }
 
 pub fn quat_axis_angle_deg(q_est: [f64; 4], q_ref: [f64; 4], axis: [f64; 3]) -> f64 {
@@ -103,7 +101,7 @@ pub fn wrap_rad_pi(mut rad: f64) -> f64 {
 }
 
 pub fn horiz_speed(v_ned_mps: [f64; 3]) -> f64 {
-    (v_ned_mps[0] * v_ned_mps[0] + v_ned_mps[1] * v_ned_mps[1]).sqrt()
+    vector![v_ned_mps[0]; v_ned_mps[1]].norm()
 }
 
 pub fn course_rate_deg(prev: GnssSample, curr: GnssSample) -> f64 {
@@ -114,30 +112,5 @@ pub fn course_rate_deg(prev: GnssSample, curr: GnssSample) -> f64 {
 }
 
 pub fn as_q64(q: [f32; 4]) -> [f64; 4] {
-    quat_normalize([q[0] as f64, q[1] as f64, q[2] as f64, q[3] as f64])
-}
-
-fn quat_to_rotmat(q: [f64; 4]) -> [[f64; 3]; 3] {
-    let q = quat_normalize(q);
-    let q_w = q[0];
-    let q_x = q[1];
-    let q_y = q[2];
-    let q_z = q[3];
-    [
-        [
-            1.0 - 2.0 * q_y * q_y - 2.0 * q_z * q_z,
-            2.0 * (q_x * q_y - q_w * q_z),
-            2.0 * (q_x * q_z + q_w * q_y),
-        ],
-        [
-            2.0 * (q_x * q_y + q_w * q_z),
-            1.0 - 2.0 * q_x * q_x - 2.0 * q_z * q_z,
-            2.0 * (q_y * q_z - q_w * q_x),
-        ],
-        [
-            2.0 * (q_x * q_z - q_w * q_y),
-            2.0 * (q_y * q_z + q_w * q_x),
-            1.0 - 2.0 * q_x * q_x - 2.0 * q_y * q_y,
-        ],
-    ]
+    quat_normalize(q.map(f64::from))
 }

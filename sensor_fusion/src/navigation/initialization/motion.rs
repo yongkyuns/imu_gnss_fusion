@@ -11,13 +11,15 @@
 mod geometry;
 
 use super::InitializationError;
-use crate::navigation::covariance::{NumericalError, Udu};
+use crate::navigation::covariance::Udu;
 use crate::navigation::math::*;
 use crate::navigation::prediction::{
     ImuInput, Prediction, continuous_transition, gravity, latent_injection,
 };
 use crate::navigation::{GnssObservation, ImuInterval, NominalState, VelocityProjection};
 use crate::{Config, InitialTravelDirection, MountMode};
+use stack_algebra::robotics::{triad_rotation, triad_rotation_direction};
+use stack_algebra::{Factor, MatrixWrite, matmul_view_into};
 
 // [relative attitude, force integral, accelerometer correction, gyro correction,
 //  quiet corrected-force error, current clock, baseline clock,
@@ -36,15 +38,15 @@ pub struct MotionAlignment {
     rebased: bool,
     start_s: f64,
     epoch_s: f64,
-    quiet_force: [f32; 3],
-    gyro_correction: [f32; 3],
+    quiet_force: Vector3<Sensor>,
+    gyro_correction: Vector3<Sensor>,
     relative: Rotation<Sensor, Sensor>,
     base_relative: Rotation<Sensor, Sensor>,
     base_gyro_sensitivity: Mat3,
     base_input: ImuInput,
-    integral: [f32; 3],
-    gyro_sensitivity: [[f32; 3]; 6],
-    factor: [[f32; C]; N],
+    integral: Vector3<Sensor>,
+    gyro_sensitivity: Matrix<6, 3>,
+    factor: Factor<N, C>,
     last_input: ImuInput,
     last_aperture_s: f32,
 }
@@ -52,23 +54,25 @@ pub struct MotionAlignment {
 impl MotionAlignment {
     pub fn new(
         first: GnssObservation,
-        quiet_force: [f32; 3],
-        quiet_gyro: [f32; 3],
+        quiet_force: Vector3<Sensor>,
+        quiet_gyro: Vector3<Sensor>,
         quiet_duration_s: f32,
         config: Config,
     ) -> Result<Self, InitializationError> {
         if first.velocity_projection.dimensions() < 2
             || !first.stamp_s.is_finite()
-            || !first.position_e.iter().all(|x| x.is_finite())
-            || !first.velocity_e.iter().all(|x| x.is_finite())
+            || !first.position_e.is_finite()
+            || !first.velocity_e.is_finite()
             || !quiet_duration_s.is_finite()
             || quiet_duration_s <= 0.
-            || !quiet_force.iter().chain(&quiet_gyro).all(|x| x.is_finite())
-            || unit(quiet_force).is_none()
+            || !quiet_force.is_finite()
+            || !quiet_gyro.is_finite()
+            || !quiet_force.dot(&quiet_force).is_finite()
+            || quiet_force.dot(&quiet_force) == 0.
         {
             return Err(InitializationError::InvalidObservation);
         }
-        let mut factor = [[0.; C]; N];
+        let mut factor = Factor::<N, C>::zero();
         let quiet = config.filter.noise.imu.factor();
         let mean_scale = 1. / libm::sqrtf(quiet_duration_s);
         for r in 0..3 {
@@ -77,9 +81,9 @@ impl MotionAlignment {
             factor[12 + r][10 + r] = config.initialization.gravity_residual_std_mps2;
             for k in 0..6 {
                 if config.filter.calibration.gyro_correction {
-                    factor[9 + r][k] = -quiet[3 + r][k] * mean_scale;
+                    factor[9 + r][k] = -quiet[(3 + r, k)] * mean_scale;
                 }
-                factor[12 + r][k] = quiet[r][k] * mean_scale;
+                factor[12 + r][k] = quiet[(r, k)] * mean_scale;
             }
             if !config.filter.calibration.gyro_correction {
                 factor[9 + r][13 + r] = config.initialization.prior_std[12 + r];
@@ -99,19 +103,19 @@ impl MotionAlignment {
             epoch_s: start_s,
             quiet_force,
             gyro_correction: if config.filter.calibration.gyro_correction {
-                quiet_gyro.map(|v| -v)
+                -quiet_gyro
             } else {
-                [0.; 3]
+                Vector3::default()
             },
             relative: Rotation::identity(),
             base_relative: Rotation::identity(),
-            base_gyro_sensitivity: [[0.; 3]; 3],
+            base_gyro_sensitivity: Mat3::zeros(),
             base_input: ImuInput {
                 specific_force: quiet_force,
                 angular_rate: quiet_gyro,
             },
-            integral: [0.; 3],
-            gyro_sensitivity: [[0.; 3]; 6],
+            integral: Vector3::default(),
+            gyro_sensitivity: Matrix::zeros(),
             factor,
             last_input: ImuInput {
                 specific_force: quiet_force,
@@ -157,80 +161,73 @@ impl MotionAlignment {
             return Err(InitializationError::InvalidObservation);
         }
         let r0 = self.relative.matrix();
-        let angle = add(interval.input.angular_rate, self.gyro_correction).map(|v| v * dt);
-        let increment = Rotation::<Sensor, Sensor>::new(rotation_vector_quaternion(angle))
+        let angle = (interval.input.angular_rate + self.gyro_correction) * dt;
+        let increment = Rotation::<Sensor, Sensor>::from_rotation_vector(angle)
             .ok_or(InitializationError::InvalidObservation)?;
-        let relative = self.relative.compose(&increment);
+        let relative = self.relative * increment;
         let r1 = relative.matrix();
-        let force0 = mat_vec(r0, interval.input.specific_force);
-        let force1 = mat_vec(r1, interval.input.specific_force);
-        let gamma = scale(mat_mul(r0, left_jacobian(angle)), dt);
-        let va = scale(skew(add(force0, force1)), -0.5 * dt);
-        let vf = scale(mat_add(r0, r1), 0.5 * dt);
-        let vg = scale(mat_mul(skew(force1), gamma), -0.5 * dt);
-        let mut transition: [[f32; N]; N] =
-            core::array::from_fn(|r| core::array::from_fn(|k| if r == k { 1. } else { 0. }));
-        let mut input = [[0.; 6]; N];
-        for r in 0..3 {
-            for k in 0..3 {
-                transition[r][9 + k] = gamma[r][k];
-                transition[3 + r][k] = va[r][k];
-                transition[3 + r][6 + k] = vf[r][k];
-                transition[3 + r][9 + k] = vg[r][k];
-                input[r][3 + k] = gamma[r][k];
-                input[3 + r][k] = vf[r][k];
-                input[3 + r][3 + k] = vg[r][k];
-            }
-        }
+        let force0 = r0 * interval.input.specific_force.as_vector();
+        let force1 = r1 * interval.input.specific_force.as_vector();
+        let gamma = (r0 * left_jacobian(angle.as_vector())) * dt;
+        let va = skew(&(force0 + force1)) * (-0.5 * dt);
+        let vf = (r0 + r1) * (0.5 * dt);
+        let vg = (skew(&force1) * gamma) * (-0.5 * dt);
+        let mut transition = Matrix::<N, N>::eye();
+        let mut input = Matrix::<N, 6>::zeros();
+        transition.block_mut_at::<3, 3, 0, 9>().copy_from(&gamma);
+        transition.block_mut_at::<3, 3, 3, 0>().copy_from(&va);
+        transition.block_mut_at::<3, 3, 3, 6>().copy_from(&vf);
+        transition.block_mut_at::<3, 3, 3, 9>().copy_from(&vg);
+        input.block_mut_at::<3, 3, 0, 3>().copy_from(&gamma);
+        input.block_mut_at::<3, 3, 3, 0>().copy_from(&vf);
+        input.block_mut_at::<3, 3, 3, 3>().copy_from(&vg);
         let prior = if reuse_last_input {
-            core::array::from_fn(|r| core::array::from_fn(|k| self.factor[r][k]))
+            self.factor.block_at::<N, N, 0, 0>().to_matrix()
         } else {
             let mut previous = self.factor;
-            compress_factor(&mut previous)?
+            previous.compress_in_place()?
         };
         // Independent bias/clock increments use positive midpoint quadrature.
         let latent = self.config.filter.noise.bias_clock.factor();
-        let mut sources = [[0.; N + 7]; N];
+        let mut sources = Factor::<N, { N + 7 }>::zero();
+        matmul_view_into(
+            &transition,
+            &prior,
+            &mut sources.block_mut_at::<N, N, 0, 0>(),
+        );
         let latent_rows = [6, 7, 8, 9, 10, 11, 15];
-        for r in 0..N {
-            for k in 0..N {
-                sources[r][k] = (0..N).map(|j| transition[r][j] * prior[j][k]).sum();
-            }
-            for k in 0..7 {
-                sources[r][N + k] = libm::sqrtf(dt)
-                    * (0..7)
-                        .map(|j| {
-                            let index = latent_rows[j];
-                            0.5 * (transition[r][index] + if r == index { 1. } else { 0. })
-                                * latent[j][k]
-                        })
-                        .sum::<f32>();
-            }
-        }
-        let independent = compress_factor(&mut sources)?;
+        let midpoint = Matrix::<N, 7>::from_fn(|r, j| {
+            let index = latent_rows[j];
+            0.5 * (transition[(r, index)] + if r == index { 1. } else { 0. })
+        });
+        sources
+            .block_mut_at::<N, 7, 0, N>()
+            .copy_from(&((midpoint * latent) * libm::sqrtf(dt)));
+        let independent = sources.compress_in_place()?;
         let white = self.config.filter.noise.imu.factor();
         let scale = 1. / libm::sqrtf(measured_aperture_s);
-        let mut factor = [[0.; C]; N];
-        for r in 0..N {
-            factor[r][..N].copy_from_slice(&independent[r]);
-            for k in 0..6 {
-                factor[r][N + k] = (0..6).map(|j| input[r][j] * white[j][k]).sum::<f32>() * scale;
-                if reuse_last_input {
-                    factor[r][N + k] += (0..N)
-                        .map(|j| transition[r][j] * self.factor[j][N + k])
-                        .sum::<f32>();
-                }
-            }
+        let mut factor = Factor::<N, C>::zero();
+        factor.block_mut_at::<N, N, 0, 0>().copy_from(&independent);
+        let mut mean_noise = (input * white) * scale;
+        if reuse_last_input {
+            let mut transported = Matrix::<N, 6>::zeros();
+            matmul_view_into(
+                &transition,
+                &self.factor.block_at::<N, 6, 0, N>(),
+                &mut transported,
+            );
+            mean_noise += transported;
         }
-        let old = self.gyro_sensitivity;
-        for r in 0..3 {
-            for k in 0..3 {
-                self.gyro_sensitivity[r][k] = old[r][k] + gamma[r][k];
-                self.gyro_sensitivity[3 + r][k] =
-                    old[3 + r][k] + vg[r][k] + (0..3).map(|j| va[r][j] * old[j][k]).sum::<f32>();
-            }
-        }
-        self.integral = add(self.integral, add(force0, force1).map(|v| 0.5 * dt * v));
+        factor.block_mut_at::<N, 6, 0, N>().copy_from(&mean_noise);
+        let old_angle = self.gyro_sensitivity.block_at::<3, 3, 0, 0>().to_matrix();
+        let old_force = self.gyro_sensitivity.block_at::<3, 3, 3, 0>().to_matrix();
+        self.gyro_sensitivity
+            .block_mut_at::<3, 3, 0, 0>()
+            .copy_from(&(old_angle + gamma));
+        self.gyro_sensitivity
+            .block_mut_at::<3, 3, 3, 0>()
+            .copy_from(&(old_force + vg + va * old_angle));
+        self.integral = self.integral + Vector3::from_vector((force0 + force1) * (0.5 * dt));
         self.relative = relative;
         self.factor = factor;
         self.epoch_s = interval.end_s;
@@ -261,7 +258,7 @@ impl MotionAlignment {
                 self.factor[17 + r][column] = self.factor[r][column];
                 self.factor[20 + r][column] = self.factor[9 + r][column]
                     + if column >= N {
-                        white[3 + r][column - N] * scale
+                        white[(3 + r, column - N)] * scale
                     } else {
                         0.
                     };
@@ -270,10 +267,12 @@ impl MotionAlignment {
             self.factor[16][column] = self.factor[15][column];
         }
         self.base_relative = self.relative;
-        self.base_gyro_sensitivity = core::array::from_fn(|r| self.gyro_sensitivity[r]);
+        self.base_gyro_sensitivity = self.gyro_sensitivity.block_at::<3, 3, 0, 0>().to_matrix();
         self.base_input = self.last_input;
-        self.integral = [0.; 3];
-        self.gyro_sensitivity[3..6].fill([0.; 3]);
+        self.integral = Vector3::default();
+        self.gyro_sensitivity
+            .block_mut_at::<3, 3, 3, 0>()
+            .copy_from(&Mat3::zeros());
         self.first = first;
         self.start_s = self.epoch_s;
         self.rebased = true;
@@ -304,7 +303,7 @@ impl MotionAlignment {
         if time <= 0.
             || time > self.config.initialization.motion_window_max_s
             || last.velocity_projection.dimensions() < 2
-            || dot(last.velocity_e, last.velocity_e) == 0.
+            || last.velocity_e.dot(&last.velocity_e) == 0.
         {
             return Ok(None);
         }
@@ -329,12 +328,16 @@ impl MotionAlignment {
         let origin_factor = receiver_factor(self.origin);
         let white = self.config.filter.noise.imu.factor();
         let mean_scale = 1. / libm::sqrtf(self.last_aperture_s);
-        let mut factor = [[0.; OUT]; 21];
+        let mut factor = Factor::<21, OUT>::zero();
         let mut yaw_variance = 0.0_f32;
         let mut course_variance = 0.0_f32;
-        let up = unit(candidate.up).ok_or(InitializationError::InvalidObservation)?;
+        let up_norm = libm::sqrtf(candidate.up.dot(&candidate.up));
+        if !up_norm.is_finite() || up_norm <= 0. {
+            return Err(InitializationError::InvalidObservation);
+        }
+        let up = candidate.up / up_norm;
         for column in 0..OUT - 7 {
-            let z: [f32; N] = core::array::from_fn(|r| {
+            let z = Vector::<N>::from_fn(|r, _| {
                 if column < C {
                     self.factor[r][column]
                 } else {
@@ -342,33 +345,33 @@ impl MotionAlignment {
                 }
             });
             let mut source = geometry::Source {
-                relative: [z[0], z[1], z[2]],
-                base_relative: [z[17], z[18], z[19]],
-                integral: [z[3], z[4], z[5]],
-                quiet_force: [z[12], z[13], z[14]],
-                gyro: [z[9], z[10], z[11]],
-                base_gyro: [z[20], z[21], z[22]],
+                relative: Vector3::from_vector(z.block_at::<3, 1, 0, 0>().to_matrix()),
+                base_relative: Vector3::from_vector(z.block_at::<3, 1, 17, 0>().to_matrix()),
+                integral: Vector3::from_vector(z.block_at::<3, 1, 3, 0>().to_matrix()),
+                quiet_force: Vector3::from_vector(z.block_at::<3, 1, 12, 0>().to_matrix()),
+                gyro: Vector3::from_vector(z.block_at::<3, 1, 9, 0>().to_matrix()),
+                base_gyro: Vector3::from_vector(z.block_at::<3, 1, 20, 0>().to_matrix()),
                 ..geometry::Source::default()
             };
             for r in 0..3 {
                 if (C..C + 6).contains(&column) {
-                    source.p0[r] = first_factor[r][column - C];
-                    source.v0[r] = first_factor[3 + r][column - C];
+                    source.p0[r] = first_factor[(r, column - C)];
+                    source.v0[r] = first_factor[(3 + r, column - C)];
                 }
                 if (C + 6..C + 12).contains(&column) {
-                    source.p1[r] = last_factor[r][column - C - 6];
-                    source.v1[r] = last_factor[3 + r][column - C - 6];
+                    source.p1[r] = last_factor[(r, column - C - 6)];
+                    source.v1[r] = last_factor[(3 + r, column - C - 6)];
                 }
                 source.p0[r] += self.first.velocity_e[r] * z[16];
                 source.p1[r] += last.velocity_e[r] * z[15];
                 source.v0[r] += candidate.antenna_acceleration0[r] * z[16];
                 source.v1[r] += candidate.antenna_acceleration1[r] * z[15];
                 if (N..C).contains(&column) {
-                    source.gyro[r] += white[3 + r][column - N] * mean_scale;
+                    source.gyro[r] += white[(3 + r, column - N)] * mean_scale;
                 }
                 if self.rebased {
                     if (C + 19..C + 25).contains(&column) {
-                        source.origin_position[r] = origin_factor[r][column - C - 19];
+                        source.origin_position[r] = origin_factor[(r, column - C - 19)];
                     }
                     source.origin_position[r] += self.origin.velocity_e[r] * z[23];
                 } else {
@@ -376,16 +379,11 @@ impl MotionAlignment {
                 }
             }
             if column == C + 17 && self.first.velocity_projection.dimensions() == 2 {
-                source.v0 = add(
-                    source.v0,
-                    local_down(self.first)?.map(|v| v * self.config.initialization.prior_std[5]),
-                );
+                source.v0 =
+                    source.v0 + local_down(self.first)? * self.config.initialization.prior_std[5];
             }
             if column == C + 18 && last.velocity_projection.dimensions() == 2 {
-                source.v1 = add(
-                    source.v1,
-                    local_down(last)?.map(|v| v * self.config.initialization.prior_std[5]),
-                );
+                source.v1 = source.v1 + local_down(last)? * self.config.initialization.prior_std[5];
             }
             match self.config.initialization.mount_mode {
                 MountMode::Auto => {
@@ -409,9 +407,10 @@ impl MotionAlignment {
             if column == C + 16 {
                 source.rear = self.config.initialization.prior_std[20];
             }
-            let free = problem.direction(&candidate, [0.; 4], &source)?.fixed_point;
-            let parameters: [f32; 4] =
-                core::array::from_fn(|r| (0..4).map(|k| inverse[r][k] * free[k]).sum());
+            let free = problem
+                .direction(&candidate, Vector::zeros(), &source)?
+                .fixed_point;
+            let parameters = inverse * free;
             let output = problem.direction(&candidate, parameters, &source)?;
             for r in 0..3 {
                 factor[r][column] = output.position[r];
@@ -424,9 +423,11 @@ impl MotionAlignment {
             factor[18][column] = z[15];
             factor[19][column] = source.height;
             factor[20][column] = source.rear;
-            let yaw = dot(up, [parameters[0], parameters[1], parameters[2]]);
+            let yaw = up
+                .as_vector()
+                .dot(&parameters.block_at::<3, 1, 0, 0>().to_matrix());
             yaw_variance += yaw * yaw;
-            course_variance += parameters[3] * parameters[3];
+            course_variance += parameters.w * parameters.w;
         }
         if !yaw_variance.is_finite()
             || !course_variance.is_finite()
@@ -441,36 +442,21 @@ impl MotionAlignment {
         if remainder > 0. {
             let prediction = Prediction::new(&state, self.last_input, remainder)?;
             let original = factor;
-            for r in 0..21 {
-                for column in 0..OUT - 7 {
-                    factor[r][column] = (0..21)
-                        .map(|k| prediction.transition[r][k] * original[k][column])
-                        .sum();
-                    if (N..C).contains(&column) {
-                        factor[r][column] += (0..6)
-                            .map(|k| prediction.input_jacobian[r][k] * white[k][column - N])
-                            .sum::<f32>()
-                            * mean_scale;
-                    }
-                }
-            }
+            matmul_view_into(
+                &prediction.transition,
+                &original.block_at::<21, { OUT - 7 }, 0, 0>(),
+                &mut factor.block_mut_at::<21, { OUT - 7 }, 0, 0>(),
+            );
+            let shared_mean = factor.block_at::<21, 6, 0, N>().to_matrix()
+                + (prediction.input_jacobian * white) * mean_scale;
+            factor.block_mut_at::<21, 6, 0, N>().copy_from(&shared_mean);
             let a = continuous_transition(&prediction.state_at(0.5 * remainder)?, self.last_input);
             let injection = latent_injection();
             let driving = self.config.filter.noise.bias_clock.factor();
-            for r in 0..21 {
-                for column in 0..7 {
-                    factor[r][OUT - 7 + column] = libm::sqrtf(remainder)
-                        * (0..7)
-                            .map(|j| {
-                                let transported = injection[r][j]
-                                    + 0.5
-                                        * remainder
-                                        * (0..21).map(|k| a[r][k] * injection[k][j]).sum::<f32>();
-                                transported * driving[j][column]
-                            })
-                            .sum::<f32>();
-                }
-            }
+            let transported = injection + (a * injection) * (0.5 * remainder);
+            factor
+                .block_mut_at::<21, 7, 0, { OUT - 7 }>()
+                .copy_from(&((transported * driving) * libm::sqrtf(remainder)));
             state = prediction.end;
         }
         let prior = Udu::from_factor_in_place(&mut factor, OUT)?;
@@ -478,166 +464,60 @@ impl MotionAlignment {
     }
 }
 
-/// Compress independent source columns by right orthogonal rotations.
-///
-/// Frozen and current kinematics can be exactly dependent immediately after a
-/// rebase. Keep their square-root amplitudes directly: an orthogonal residual
-/// can be representable in f32 even when its squared UDU pivot is not. Givens
-/// rotations preserve the joint covariance without a rank threshold or added
-/// uncertainty. Columns still shared with a boundary remainder are kept
-/// outside this compression.
-fn compress_factor<const K: usize>(
-    rows: &mut [[f32; K]; N],
-) -> Result<[[f32; N]; N], NumericalError> {
-    if K < N {
-        return Err(NumericalError::InvalidDimension);
-    }
-    if rows.iter().flatten().any(|v| !v.is_finite()) {
-        return Err(NumericalError::NonFinite);
-    }
-    for i in 0..N {
-        for k in (i + 1..K).rev() {
-            let a = rows[i][i];
-            let b = rows[i][k];
-            if b == 0. {
-                continue;
-            }
-            let norm = libm::hypotf(a, b);
-            if !norm.is_finite() {
-                return Err(NumericalError::NonFinite);
-            }
-            let cosine = a / norm;
-            let sine = b / norm;
-            for row in rows.iter_mut().skip(i + 1) {
-                let x = row[i];
-                let y = row[k];
-                row[i] = cosine * x + sine * y;
-                row[k] = cosine * y - sine * x;
-            }
-            rows[i][i] = norm;
-            rows[i][k] = 0.;
-        }
-    }
-    let reduced: [[f32; N]; N] = core::array::from_fn(|r| core::array::from_fn(|c| rows[r][c]));
-    if reduced.iter().flatten().any(|v| !v.is_finite()) {
-        return Err(NumericalError::NonFinite);
-    }
-    Ok(reduced)
-}
-
-fn unit(v: [f32; 3]) -> Option<[f32; 3]> {
-    let n = libm::sqrtf(dot(v, v));
-    (n.is_finite() && n > 0.).then(|| v.map(|x| x / n))
-}
-fn unit_direction(v: [f32; 3], dv: [f32; 3]) -> Result<[f32; 3], InitializationError> {
-    let u = unit(v).ok_or(InitializationError::InvalidObservation)?;
-    let n = libm::sqrtf(dot(v, v));
-    Ok(sub(dv, u.map(|x| x * dot(u, dv))).map(|x| x / n))
-}
-fn basis(up: [f32; 3], acceleration: [f32; 3]) -> Option<Mat3> {
-    let z = unit(up)?;
-    // Two cross products keep the small horizontal direction orthogonal when
-    // the much larger gravity integral is nearly parallel to `z`.
-    let x = unit(cross(cross(z, acceleration), z))?;
-    let y = cross(z, x);
-    Some(transpose([x, y, z]))
-}
-fn basis_direction(
-    up: [f32; 3],
-    acceleration: [f32; 3],
-    du: [f32; 3],
-    da: [f32; 3],
-) -> Result<Mat3, InitializationError> {
-    let z = unit(up).ok_or(InitializationError::InvalidObservation)?;
-    let dz = unit_direction(up, du)?;
-    let transverse = cross(z, acceleration);
-    let dtransverse = add(cross(dz, acceleration), cross(z, da));
-    let h = cross(transverse, z);
-    let dh = add(cross(dtransverse, z), cross(transverse, dz));
-    let x = unit(h).ok_or(InitializationError::InvalidObservation)?;
-    let dx = unit_direction(h, dh)?;
-    let dy = add(cross(dz, x), cross(z, dx));
-    Ok(transpose([dx, dy, dz]))
-}
-fn triad(f: [f32; 3], a: [f32; 3], up: [f32; 3], b: [f32; 3]) -> Option<Mat3> {
-    Some(mat_mul(basis(up, b)?, transpose(basis(f, a)?)))
-}
-#[allow(clippy::too_many_arguments)]
-fn triad_direction(
-    f: [f32; 3],
-    a: [f32; 3],
-    up: [f32; 3],
-    b: [f32; 3],
-    df: [f32; 3],
-    da: [f32; 3],
-    du: [f32; 3],
-    db: [f32; 3],
-) -> Result<[f32; 3], InitializationError> {
-    let s = basis(f, a).ok_or(InitializationError::InvalidObservation)?;
-    let e = basis(up, b).ok_or(InitializationError::InvalidObservation)?;
-    let ds = basis_direction(f, a, df, da)?;
-    let de = basis_direction(up, b, du, db)?;
-    let r = mat_mul(e, transpose(s));
-    let dr = mat_add(mat_mul(de, transpose(s)), mat_mul(e, transpose(ds)));
-    let tangent = mat_mul(dr, transpose(r));
-    Ok([
-        0.5 * (tangent[2][1] - tangent[1][2]),
-        0.5 * (tangent[0][2] - tangent[2][0]),
-        0.5 * (tangent[1][0] - tangent[0][1]),
-    ])
-}
-fn receiver_factor(g: GnssObservation) -> [[f32; 6]; 6] {
+fn receiver_factor(g: GnssObservation) -> Matrix<6, 6> {
     let raw = g.covariance.factor();
     let mut factor = raw;
-    let projection = g.velocity_projection.matrix();
     if !matches!(g.velocity_projection, VelocityProjection::Ecef) {
-        for r in 0..3 {
-            for k in 0..6 {
-                factor[3 + r][k] = (0..g.velocity_projection.dimensions())
-                    .map(|j| projection[j][r] * raw[3 + j][k])
-                    .sum();
-            }
-        }
+        matmul_view_into(
+            &g.velocity_projection.matrix().T(),
+            &raw.block_at::<3, 6, 3, 0>(),
+            &mut factor.block_mut_at::<3, 6, 3, 0>(),
+        );
     }
     factor
 }
-fn local_down(g: GnssObservation) -> Result<[f32; 3], InitializationError> {
-    let lla = ecef_to_geodetic(Position::new(g.position_e))
-        .ok_or(InitializationError::InvalidObservation)?;
-    Ok(ned_to_ecef(lla[0], lla[1])
-        .ok_or(InitializationError::InvalidObservation)?
-        .rotate(Vector3::new([0., 0., 1.]))
-        .components)
+
+fn local_down(g: GnssObservation) -> Result<Vector3<Ecef>, InitializationError> {
+    let lla = ecef_to_geodetic(g.position_e).ok_or(InitializationError::InvalidObservation)?;
+    Ok(
+        ned_to_ecef(lla[0], lla[1]).ok_or(InitializationError::InvalidObservation)?
+            * Vector3::<Ned>::new(0., 0., 1.),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::navigation::MeasurementCovariance;
+    use crate::navigation::covariance::NumericalError;
+    use stack_algebra::robotics::{
+        rotation_vector_quaternion, triad_rotation, triad_rotation_direction,
+    };
+    use stack_algebra::{Factor, Matrix, Vector, vector};
 
     #[test]
     fn orthogonal_compression_preserves_dependent_and_tiny_sources() {
         // Many correlated coordinates driven by only seven physical sources,
         // including exact copies as occur when freezing a rebase baseline.
-        let mut rows = [[0.; N + 7]; N];
-        for (r, row) in rows.iter_mut().enumerate() {
+        let mut rows = Factor::<N, { N + 7 }>::zero();
+        for (r, row) in rows.rows_mut().enumerate() {
             for k in 0..7 {
                 row[N + k] = ((r * 3 + k * 5) % 11) as f32 * 0.003;
             }
         }
-        rows[16] = rows[23];
-        rows[17] = rows[0];
-        rows[18] = rows[1];
-        rows[19] = rows[2];
+        *rows.row_mut(16) = *rows.row(23);
+        *rows.row_mut(17) = *rows.row(0);
+        *rows.row_mut(18) = *rows.row(1);
+        *rows.row_mut(19) = *rows.row(2);
         let original = rows;
-        let reduced = compress_factor(&mut rows).unwrap();
+        let reduced = rows.compress_in_place().unwrap();
         for r in 0..N {
             for c in 0..N {
                 let expected = (0..N + 7)
-                    .map(|k| f64::from(original[r][k]) * f64::from(original[c][k]))
+                    .map(|k| f64::from(original[(r, k)]) * f64::from(original[(c, k)]))
                     .sum::<f64>();
                 let actual = (0..N)
-                    .map(|k| f64::from(reduced[r][k]) * f64::from(reduced[c][k]))
+                    .map(|k| f64::from(reduced[(r, k)]) * f64::from(reduced[(c, k)]))
                     .sum::<f64>();
                 assert!((actual - expected).abs() <= 2e-6 * expected.abs());
             }
@@ -645,105 +525,89 @@ mod tests {
 
         // A genuinely independent amplitude whose square underflows in f32
         // is still represented, rather than mistaken for a fixed direction.
-        let mut tiny = [[0.; N + 7]; N];
-        for (r, row) in tiny.iter_mut().enumerate().take(N - 1) {
+        let mut tiny = Factor::<N, { N + 7 }>::zero();
+        for (r, row) in tiny.rows_mut().enumerate().take(N - 1) {
             row[r] = 0.01;
         }
-        tiny[N - 1][N + 6] = 2e-25;
-        let reduced = compress_factor(&mut tiny).unwrap();
-        assert_eq!(reduced[N - 1][N - 1], 2e-25);
-        assert_eq!(reduced[N - 1][N - 1] * reduced[N - 1][N - 1], 0.);
+        tiny[(N - 1, N + 6)] = 2e-25;
+        let reduced = tiny.compress_in_place().unwrap();
+        assert_eq!(reduced[(N - 1, N - 1)], 2e-25);
+        assert_eq!(reduced[(N - 1, N - 1)] * reduced[(N - 1, N - 1)], 0.);
 
         // A finite input can overflow in an already completed factor column;
         // later pivot norms alone cannot detect this unsupported magnitude.
-        let mut overflow = [[0.; N + 7]; N];
-        overflow[0][0] = 1.;
-        overflow[0][1] = 1.;
-        overflow[1][0] = f32::MAX;
-        overflow[1][1] = f32::MAX;
-        assert_eq!(
-            compress_factor(&mut overflow),
-            Err(NumericalError::NonFinite)
-        );
+        let mut overflow = Factor::<N, { N + 7 }>::zero();
+        overflow[(0, 0)] = 1.;
+        overflow[(0, 1)] = 1.;
+        overflow[(1, 0)] = f32::MAX;
+        overflow[(1, 1)] = f32::MAX;
+        assert_eq!(overflow.compress_in_place(), Err(NumericalError::NonFinite));
     }
 
     struct StraightMotion {
-        position: [f64; 3],
+        position: Position<Ecef>,
         q_en: Rotation<Ecef, Ned>,
         q_es: Rotation<Ecef, Sensor>,
         q_cs: Rotation<Car, Sensor>,
-        acceleration: [f32; 3],
-        correction: [f32; 3],
+        acceleration: Vector3<Ecef>,
+        correction: Vector3<Sensor>,
     }
     impl StraightMotion {
         fn new() -> Self {
-            let position = geodetic_to_ecef(0.7, -1.4, 100.).unwrap().components;
+            let position = geodetic_to_ecef(0.7, -1.4, 100.).unwrap();
             let q_en = ned_to_ecef(0.7, -1.4).unwrap();
             let q_nc =
-                Rotation::<Ned, Car>::new(rotation_vector_quaternion([0., 0., -2.3])).unwrap();
-            let q_cs = Rotation::new(quaternion_product(
-                rotation_vector_quaternion([0., 0., 1.5]),
-                quaternion_product(
-                    rotation_vector_quaternion([0., 0.04, 0.]),
-                    rotation_vector_quaternion([3.11, 0., 0.]),
-                ),
-            ))
+                Rotation::<Ned, Car>::from_rotation_vector(Vector3::new(0., 0., -2.3)).unwrap();
+            let q_cs = Rotation::<Car, Sensor>::from_quaternion(
+                rotation_vector_quaternion(&vector![0.; 0.; 1.5])
+                    * (rotation_vector_quaternion(&vector![0.; 0.04; 0.])
+                        * rotation_vector_quaternion(&vector![3.11; 0.; 0.])),
+            )
             .unwrap();
-            let q_ec = q_en.compose(&q_nc);
+            let q_ec = q_en * q_nc;
             Self {
                 position,
                 q_en,
-                q_es: q_ec.compose(&q_cs),
+                q_es: q_ec * q_cs,
                 q_cs,
-                acceleration: q_ec.rotate(Vector3::new([2., 0., 0.])).components,
-                correction: [0.001, -0.011, 0.005],
+                acceleration: q_ec * Vector3::new(2., 0., 0.),
+                correction: Vector3::new(0.001, -0.011, 0.005),
             }
         }
         fn quiet(&self) -> ImuInput {
             let (g, _) = gravity(self.position);
             ImuInput {
-                specific_force: self
-                    .q_es
-                    .inverse()
-                    .rotate(Vector3::new(g.map(|v| -v)))
-                    .components,
-                angular_rate: sub(
-                    self.q_es
-                        .inverse()
-                        .rotate(Vector3::new(EARTH_RATE))
-                        .components,
-                    self.correction,
-                ),
+                specific_force: self.q_es.inverse() * -g,
+                angular_rate: self.q_es.inverse() * EARTH_RATE - self.correction,
             }
         }
         fn input(&self, time: f32) -> ImuInput {
-            let v = self.acceleration.map(|v| v * time);
-            let position = core::array::from_fn(|r| {
-                self.position[r] + f64::from(0.5 * self.acceleration[r] * time * time)
-            });
+            let v = self.acceleration * time;
+            let displacement = self.acceleration * 0.5 * time * time;
+            let position =
+                self.position + Vector3::from_vector(displacement.into_vector().cast::<f64>());
             let (g, _) = gravity(position);
             ImuInput {
-                specific_force: self
-                    .q_es
-                    .inverse()
-                    .rotate(Vector3::new(add(
-                        sub(self.acceleration, g),
-                        cross(EARTH_RATE, v).map(|v| 2. * v),
-                    )))
-                    .components,
+                specific_force: self.q_es.inverse()
+                    * (self.acceleration - g + EARTH_RATE.cross(&v) * 2.),
                 angular_rate: self.quiet().angular_rate,
             }
         }
         fn receiver(&self, time: f32) -> GnssObservation {
             GnssObservation {
                 stamp_s: 10. + f64::from(time),
-                position_e: core::array::from_fn(|r| {
-                    self.position[r] + f64::from(0.5 * self.acceleration[r] * time * time)
-                }),
-                velocity_e: self.acceleration.map(|v| v * time),
+                position_e: self.position
+                    + Vector3::from_vector(
+                        (self.acceleration * 0.5 * time * time)
+                            .into_vector()
+                            .cast::<f64>(),
+                    ),
+                velocity_e: self.acceleration * time,
                 velocity_projection: VelocityProjection::Ecef,
-                covariance: MeasurementCovariance::diagonal([1., 1., 1., 0.0004, 0.0004, 0.0004])
-                    .unwrap(),
+                covariance: MeasurementCovariance::diagonal(
+                    vector![1.; 1.; 1.; 0.0004; 0.0004; 0.0004],
+                )
+                .unwrap(),
             }
         }
         fn alignment(&self, config: Config) -> MotionAlignment {
@@ -784,15 +648,18 @@ mod tests {
             .finish(motion.receiver(2.), 0.35, 12.)
             .unwrap()
             .unwrap();
-        let error = mat_mul(state.q_cs.matrix(), transpose(motion.q_cs.matrix()));
+        let error = state.q_cs.matrix() * motion.q_cs.matrix().T();
         for r in 0..3 {
             for k in 0..3 {
-                assert!((error[r][k] - IDENTITY3[r][k]).abs() < 0.001, "{error:?}");
+                assert!(
+                    (error[(r, k)] - if r == k { 1. } else { 0. }).abs() < 0.001,
+                    "{error:?}"
+                );
             }
         }
         for r in 0..3 {
-            assert!((state.b_omega.components[r] - motion.correction[r]).abs() < 1e-6);
-            assert_eq!(state.b_f.components[r], 0.);
+            assert!((state.b_omega[r] - motion.correction[r]).abs() < 1e-6);
+            assert_eq!(state.b_f[r], 0.);
         }
         assert!(prior.variances().iter().all(|v| v.is_finite() && *v >= 0.));
     }
@@ -807,20 +674,17 @@ mod tests {
             .unwrap()
             .unwrap();
         let covariance = prior.to_covariance();
-        let down = motion.q_en.rotate(Vector3::new([0., 0., 1.])).components;
-        let lateral = state
-            .car_attitude()
-            .rotate(Vector3::new([0., 1., 0.]))
-            .components;
+        let down = motion.q_en * Vector3::new(0., 0., 1.);
+        let lateral = state.car_attitude() * Vector3::new(0., 1., 0.);
         let sensor_yaw_velocity = (0..3)
             .map(|r| {
                 (0..3)
-                    .map(|k| down[r] * covariance[6 + r][3 + k] * lateral[k])
+                    .map(|k| down[r] * covariance[(6 + r, 3 + k)] * lateral[k])
                     .sum::<f32>()
             })
             .sum::<f32>();
         let mount_yaw_velocity = (0..3)
-            .map(|k| covariance[17][3 + k] * lateral[k])
+            .map(|k| covariance[(17, 3 + k)] * lateral[k])
             .sum::<f32>();
         // dpsi/dv_perpendicular = 1/|Delta v|, sharing the final v likelihood.
         assert!(
@@ -863,19 +727,14 @@ mod tests {
     fn manual_mount_is_preserved_without_a_stationary_heading() {
         let motion = StraightMotion::new();
         let mut config = Config::default();
-        config.initialization.mount_mode = MountMode::Manual(motion.q_cs.quaternion());
+        config.initialization.mount_mode = MountMode::Manual(motion.q_cs);
         let mut alignment = motion.alignment(config);
         integrate(&motion, &mut alignment, 12.);
         let (state, covariance) = alignment
             .finish(motion.receiver(2.), 0.35, 12.)
             .unwrap()
             .unwrap();
-        assert_eq!(
-            state.q_cs.quaternion(),
-            Rotation::<Car, Sensor>::new(motion.q_cs.quaternion())
-                .unwrap()
-                .quaternion()
-        );
+        assert_eq!(state.q_cs.quaternion(), motion.q_cs.quaternion());
         let variance = covariance.variances();
         for r in 0..3 {
             assert!(
@@ -892,16 +751,17 @@ mod tests {
     fn partial_boundary_and_remainder_share_the_same_gyro_mean() {
         let motion = StraightMotion::new();
         let mut config = Config::default();
-        config.initialization.prior_std = [0.; 21];
+        config.initialization.prior_std = Vector::zeros();
         config.initialization.gravity_residual_std_mps2 = 0.;
         config.filter.noise.imu =
-            crate::navigation::SpectralDensity::diagonal([0., 0., 0., 0.01, 0., 0.]).unwrap();
+            crate::navigation::SpectralDensity::diagonal(vector![0.; 0.; 0.; 0.01; 0.; 0.])
+                .unwrap();
         config.filter.noise.bias_clock =
-            crate::navigation::SpectralDensity::diagonal([0.; 7]).unwrap();
+            crate::navigation::SpectralDensity::diagonal(Vector::zeros()).unwrap();
         let mut alignment = motion.alignment(config);
         integrate(&motion, &mut alignment, 12.);
-        alignment.factor.fill([0.; C]);
-        alignment.first.covariance = MeasurementCovariance::diagonal([0.; 6]).unwrap();
+        alignment.factor = Factor::zero();
+        alignment.first.covariance = MeasurementCovariance::diagonal(Vector::zeros()).unwrap();
         let boundary = ImuInterval {
             start_s: 12.,
             end_s: 12.005,
@@ -910,18 +770,19 @@ mod tests {
         alignment.propagate(boundary, 0.01).unwrap();
         let mut receiver = motion.receiver(2.005);
         receiver.stamp_s = boundary.end_s;
-        receiver.covariance = MeasurementCovariance::diagonal([0.; 6]).unwrap();
+        receiver.covariance = MeasurementCovariance::diagonal(Vector::zeros()).unwrap();
         let (_, covariance) = alignment.finish(receiver, 0.35, 12.01).unwrap().unwrap();
-        let sensor_axis = motion.q_es.rotate(Vector3::new([1., 0., 0.])).components;
+        let sensor_axis = motion.q_es * Vector3::new(1., 0., 0.);
         let (g, _) = gravity(motion.position);
-        let up = unit(g.map(|v| -v)).unwrap();
-        let horizontal_axis = sub(sensor_axis, up.map(|v| v * dot(up, sensor_axis)));
-        let h = unit(horizontal_axis).unwrap();
-        let mut map = [[0.; 21]; 1];
-        map[0][6..9].copy_from_slice(&h);
-        let actual = covariance.projected_variances(&map).unwrap()[0];
+        let up = (-g).normalized().unwrap();
+        let horizontal_axis = sensor_axis - up * up.dot(&sensor_axis);
+        let h = horizontal_axis.normalized().unwrap();
+        let mut map = Matrix::<1, 21>::zeros();
+        map.block_mut_at::<1, 3, 0, 6>()
+            .copy_from(&h.as_vector().T());
+        let actual = *covariance.projected_variances(&map).unwrap().at::<0, 0>();
         // Q/T * (h1+h2)^2, not Q/T*(h1^2+h2^2).
-        let expected = 0.01 * 0.01 * dot(horizontal_axis, horizontal_axis);
+        let expected = 0.01 * 0.01 * horizontal_axis.dot(&horizontal_axis);
         assert!((actual - expected).abs() < 2e-7, "{actual} != {expected}");
         assert!(actual > 1.9 * expected * 0.5);
     }
@@ -930,8 +791,8 @@ mod tests {
     fn future_driving_noise_does_not_change_earlier_gravity_or_clock() {
         let motion = StraightMotion::new();
         let mut config = Config::default();
-        config.filter.noise.bias_clock = crate::navigation::SpectralDensity::diagonal([
-            0.1, 0.2, 0.3, 0.0001, 0.0002, 0.0003, 0.05,
+        config.filter.noise.bias_clock = crate::navigation::SpectralDensity::diagonal(vector![
+            0.1; 0.2; 0.3; 0.0001; 0.0002; 0.0003; 0.05
         ])
         .unwrap();
         let mut alignment = motion.alignment(config);
@@ -945,28 +806,29 @@ mod tests {
             .unwrap()
             .to_covariance();
         for r in 0..3 {
-            assert!((final_covariance[12 + r][12 + r] - initial[12 + r][12 + r]).abs() < 2e-6);
-            assert!((final_covariance[6 + r][12 + r] - initial[6 + r][12 + r]).abs() < 2e-6);
-            assert!(final_covariance[6 + r][6 + r] > initial[6 + r][6 + r] + 0.19);
+            assert!((final_covariance[(12 + r, 12 + r)] - initial[(12 + r, 12 + r)]).abs() < 2e-6);
+            assert!((final_covariance[(6 + r, 12 + r)] - initial[(6 + r, 12 + r)]).abs() < 2e-6);
+            assert!(final_covariance[(6 + r, 6 + r)] > initial[(6 + r, 6 + r)] + 0.19);
         }
-        assert!((final_covariance[16][16] - initial[16][16]).abs() < 1e-7);
-        assert!((final_covariance[15][16] - initial[15][16]).abs() < 1e-7);
-        assert!(final_covariance[15][15] > 0.099);
+        assert!((final_covariance[(16, 16)] - initial[(16, 16)]).abs() < 1e-7);
+        assert!((final_covariance[(15, 16)] - initial[(15, 16)]).abs() < 1e-7);
+        assert!(final_covariance[(15, 15)] > 0.099);
     }
 
     #[test]
     fn rebase_keeps_boundary_noise_and_its_baseline_correlation() {
         let truth = StraightMotion::new();
         let mut config = Config::default();
-        config.initialization.prior_std = [0.; 21];
+        config.initialization.prior_std = Vector::zeros();
         config.initialization.gravity_residual_std_mps2 = 0.;
         config.filter.noise.imu =
-            crate::navigation::SpectralDensity::diagonal([0., 0., 0., 0.01, 0., 0.]).unwrap();
+            crate::navigation::SpectralDensity::diagonal(vector![0.; 0.; 0.; 0.01; 0.; 0.])
+                .unwrap();
         config.filter.noise.bias_clock =
-            crate::navigation::SpectralDensity::diagonal([0.; 7]).unwrap();
+            crate::navigation::SpectralDensity::diagonal(Vector::zeros()).unwrap();
         let mut alignment = truth.alignment(config);
         integrate(&truth, &mut alignment, 12.);
-        alignment.factor.fill([0.; C]);
+        alignment.factor = Factor::zero();
         alignment
             .propagate(
                 ImuInterval {
@@ -989,38 +851,39 @@ mod tests {
         let p = Udu::from_factor_in_place(&mut factor, C)
             .unwrap()
             .to_covariance();
-        assert!((p[0][0] - 0.0001).abs() < 1e-8);
-        assert!((p[17][17] - 0.000025).abs() < 1e-8);
-        assert!((p[0][17] - 0.00005).abs() < 1e-8);
-        assert!((p[20][20] - 1.).abs() < 1e-6);
-        assert!((p[0][20] - 0.01).abs() < 1e-7);
+        assert!((p[(0, 0)] - 0.0001).abs() < 1e-8);
+        assert!((p[(17, 17)] - 0.000025).abs() < 1e-8);
+        assert!((p[(0, 17)] - 0.00005).abs() < 1e-8);
+        assert!((p[(20, 20)] - 1.).abs() < 1e-6);
+        assert!((p[(0, 20)] - 0.01).abs() < 1e-7);
     }
 
     #[test]
     fn rebase_retains_original_gravity_position_uncertainty() {
         let truth = StraightMotion::new();
         let mut config = Config::default();
-        config.initialization.prior_std = [0.; 21];
+        config.initialization.prior_std = Vector::zeros();
         config.initialization.gravity_residual_std_mps2 = 0.;
-        config.filter.noise.imu = crate::navigation::SpectralDensity::diagonal([0.; 6]).unwrap();
+        config.filter.noise.imu =
+            crate::navigation::SpectralDensity::diagonal(Vector::zeros()).unwrap();
         config.filter.noise.bias_clock =
-            crate::navigation::SpectralDensity::diagonal([0.; 7]).unwrap();
+            crate::navigation::SpectralDensity::diagonal(Vector::zeros()).unwrap();
         let mut alignment = truth.alignment(config);
         alignment.origin.covariance =
-            MeasurementCovariance::diagonal([1e6, 1e6, 1e6, 0., 0., 0.]).unwrap();
+            MeasurementCovariance::diagonal(vector![1e6; 1e6; 1e6; 0.; 0.; 0.]).unwrap();
         alignment.first.covariance = alignment.origin.covariance;
         integrate(&truth, &mut alignment, 11.);
         let mut first = truth.receiver(1.);
-        first.covariance = MeasurementCovariance::diagonal([0.; 6]).unwrap();
+        first.covariance = MeasurementCovariance::diagonal(Vector::zeros()).unwrap();
         alignment.rebase(first, 11.).unwrap();
         integrate(&truth, &mut alignment, 12.);
         let mut last = truth.receiver(2.);
-        last.covariance = MeasurementCovariance::diagonal([0.; 6]).unwrap();
+        last.covariance = MeasurementCovariance::diagonal(Vector::zeros()).unwrap();
         let (_, prior) = alignment.finish(last, 0.35, 12.).unwrap().unwrap();
         let variance = prior.variances();
-        assert!(variance[6..9].iter().sum::<f32>() > 1e-9);
-        assert!(variance[..6].iter().all(|v| *v == 0.));
-        alignment.origin.covariance = MeasurementCovariance::diagonal([0.; 6]).unwrap();
+        assert!(variance.as_slice()[6..9].iter().sum::<f32>() > 1e-9);
+        assert!(variance.as_slice()[..6].iter().all(|v| *v == 0.));
+        alignment.origin.covariance = MeasurementCovariance::diagonal(Vector::zeros()).unwrap();
         let (_, exact) = alignment.finish(last, 0.35, 12.).unwrap().unwrap();
         assert!(exact.variances().iter().all(|v| *v == 0.));
     }
@@ -1057,29 +920,30 @@ mod tests {
                     for x in expected.iter_mut().flatten() {
                         *x = fields.next().unwrap().parse::<f32>().unwrap();
                     }
-                    let values: [[f32; 3]; 4] =
-                        core::array::from_fn(|r| core::array::from_fn(|k| input[3 * r + k]));
-                    let rotation = triad(values[0], values[1], values[2], values[3]).unwrap();
+                    let values: [Vector<3>; 4] =
+                        core::array::from_fn(|r| Vector::from_fn(|k, _| input[3 * r + k]));
+                    let rotation =
+                        triad_rotation(&values[0], &values[1], &values[2], &values[3]).unwrap();
                     for r in 0..3 {
                         for k in 0..3 {
                             assert!(
-                                (rotation[r][k] - expected_rotation[r][k]).abs() < 5e-6,
+                                (rotation[(r, k)] - expected_rotation[r][k]).abs() < 5e-6,
                                 "case {case}, R[{r},{k}]"
                             );
                         }
                     }
                     for column in 0..12 {
-                        let mut direction = [[0.; 3]; 4];
+                        let mut direction = [Vector::<3>::zeros(); 4];
                         direction[column / 3][column % 3] = 1.;
-                        let actual = triad_direction(
-                            values[0],
-                            values[1],
-                            values[2],
-                            values[3],
-                            direction[0],
-                            direction[1],
-                            direction[2],
-                            direction[3],
+                        let actual = triad_rotation_direction(
+                            &values[0],
+                            &values[1],
+                            &values[2],
+                            &values[3],
+                            &direction[0],
+                            &direction[1],
+                            &direction[2],
+                            &direction[3],
                         )
                         .unwrap();
                         for r in 0..3 {
@@ -1107,9 +971,9 @@ mod tests {
         let mut config = Config::default();
         config.initialization.antenna_height_m = 1.7;
         config.initialization.rear_axle_distance_m = 2.2;
-        config.filter.geometry.antenna_fixed_car = [0.6, 0.2, 0.];
-        let antenna = [0.6, 0.2, -1.7];
-        let rear = [-2.2, 0., 0.];
+        config.filter.geometry.antenna_fixed_car = Vector3::new(0.6, 0.2, 0.);
+        let antenna = Vector3::<Car>::new(0.6, 0.2, -1.7);
+        let rear = Vector3::<Car>::new(-2.2, 0., 0.);
         // The rear point accelerates forward while yaw and roll rates change.
         // Roll is zero at both endpoints but its final rate is nonzero, so
         // antenna height contributes a real transverse antenna velocity.
@@ -1118,42 +982,39 @@ mod tests {
             let roll_rate = 0.012 * (4. * t - 3. * t * t);
             let roll_acceleration = 0.012 * (4. - 6. * t);
             let yaw_rate = 0.12 * t;
-            let q_nc = Rotation::<Ned, Car>::new(quaternion_product(
-                rotation_vector_quaternion([0., 0., -2.3 + 0.06 * t * t]),
-                rotation_vector_quaternion([roll, 0., 0.]),
-            ))
+            let q_nc = Rotation::<Ned, Car>::from_quaternion(
+                rotation_vector_quaternion(&vector![0.; 0.; -2.3 + 0.06 * t * t])
+                    * rotation_vector_quaternion(&vector![roll; 0.; 0.]),
+            )
             .unwrap();
-            let q_ec = truth.q_en.compose(&q_nc);
-            let q_es = q_ec.compose(&truth.q_cs);
-            let rate_c = [
+            let q_ec = truth.q_en * q_nc;
+            let q_es = q_ec * truth.q_cs;
+            let rate_c = Vector3::<Car>::new(
                 roll_rate,
                 yaw_rate * libm::sinf(roll),
                 yaw_rate * libm::cosf(roll),
-            ];
-            let rate_derivative = [
+            );
+            let rate_derivative = Vector3::<Car>::new(
                 roll_acceleration,
                 0.12 * libm::sinf(roll) + yaw_rate * libm::cosf(roll) * roll_rate,
                 0.12 * libm::cosf(roll) - yaw_rate * libm::sinf(roll) * roll_rate,
-            ];
-            let velocity_c = sub([2. * t, 0., 0.], cross(rate_c, rear));
-            let acceleration_c = add(
-                sub([2., 0., 0.], cross(rate_derivative, rear)),
-                cross(rate_c, velocity_c),
             );
+            let velocity_c = Vector3::new(2. * t, 0., 0.) - rate_c.cross(&rear);
+            let acceleration_c =
+                Vector3::new(2., 0., 0.) - rate_derivative.cross(&rear) + rate_c.cross(&velocity_c);
             (
                 q_ec,
                 q_es,
-                q_ec.rotate(Vector3::new(velocity_c)).components,
-                q_ec.rotate(Vector3::new(acceleration_c)).components,
-                q_ec.rotate(Vector3::new(rate_c)).components,
+                q_ec * velocity_c,
+                q_ec * acceleration_c,
+                q_ec * rate_c,
             )
         };
         let (q_ec0, _, _, _, _) = kinematics(0.);
         let mut first = truth.receiver(0.);
-        let initial_lever = q_ec0.rotate(Vector3::new(antenna)).components;
-        for r in 0..3 {
-            first.position_e[r] += f64::from(initial_lever[r]);
-        }
+        let initial_lever = q_ec0 * antenna;
+        first.position_e =
+            first.position_e + Vector3::from_vector(initial_lever.into_vector().cast::<f64>());
         let quiet = truth.quiet();
         let mut alignment =
             MotionAlignment::new(first, quiet.specific_force, quiet.angular_rate, 1., config)
@@ -1168,19 +1029,9 @@ mod tests {
             let (_, q_es, velocity, acceleration, rate) = kinematics(0.5 * (t0 + t1));
             let (g, _) = gravity(position);
             let input = ImuInput {
-                specific_force: q_es
-                    .inverse()
-                    .rotate(Vector3::new(add(
-                        sub(acceleration, g),
-                        cross(EARTH_RATE, velocity).map(|v| 2. * v),
-                    )))
-                    .components,
-                angular_rate: sub(
-                    q_es.inverse()
-                        .rotate(Vector3::new(add(rate, EARTH_RATE)))
-                        .components,
-                    truth.correction,
-                ),
+                specific_force: q_es.inverse()
+                    * (acceleration - g + EARTH_RATE.cross(&velocity) * 2.),
+                angular_rate: q_es.inverse() * (rate + EARTH_RATE) - truth.correction,
             };
             let start_s = alignment.epoch_s();
             let end_s = if step == 199 { 12. } else { start_s + 0.01 };
@@ -1206,49 +1057,48 @@ mod tests {
                     0.010001,
                 )
                 .unwrap();
-            for r in 0..3 {
-                position[r] += f64::from(0.005 * (v0[r] + v1[r]));
-            }
+            position =
+                position + Vector3::from_vector(((v0 + v1) * 0.005).into_vector().cast::<f64>());
             if step == 99 {
                 let (q_ec, _, velocity, _, rate) = kinematics(t1);
-                let lever = q_ec.rotate(Vector3::new(antenna)).components;
+                let lever = q_ec * antenna;
                 let mut fix = truth.receiver(t1);
                 fix.stamp_s = end_s;
-                fix.position_e = core::array::from_fn(|r| position[r] + f64::from(lever[r]));
-                fix.velocity_e = add(velocity, cross(rate, lever));
+                fix.position_e = position + Vector3::from_vector(lever.into_vector().cast::<f64>());
+                fix.velocity_e = velocity + rate.cross(&lever);
                 let mut other = alignment.clone();
                 other.rebase(fix, end_s).unwrap();
                 rebased = Some(other);
             }
         }
         let (q_ec, q_es, velocity, _, rate) = kinematics(2.);
-        let lever = q_ec.rotate(Vector3::new(antenna)).components;
+        let lever = q_ec * antenna;
         let mut last = truth.receiver(2.);
-        last.position_e = core::array::from_fn(|r| position[r] + f64::from(lever[r]));
-        last.velocity_e = add(velocity, cross(rate, lever));
+        last.position_e = position + Vector3::from_vector(lever.into_vector().cast::<f64>());
+        last.velocity_e = velocity + rate.cross(&lever);
         for alignment in [&alignment, rebased.as_ref().unwrap()] {
             let (state, covariance) = alignment.finish(last, 0.35, 12.).unwrap().unwrap();
-            let attitude_error = mat_mul(state.q_es.matrix(), transpose(q_es.matrix()));
-            let mount_error = mat_mul(state.q_cs.matrix(), transpose(truth.q_cs.matrix()));
+            let attitude_error = state.q_es.matrix() * q_es.matrix().T();
+            let mount_error = state.q_cs.matrix() * truth.q_cs.matrix().T();
             for r in 0..3 {
                 for k in 0..3 {
                     assert!(
-                        (attitude_error[r][k] - IDENTITY3[r][k]).abs() < 0.0015,
+                        (attitude_error[(r, k)] - if r == k { 1. } else { 0. }).abs() < 0.0015,
                         "{attitude_error:?}"
                     );
                     assert!(
-                        (mount_error[r][k] - IDENTITY3[r][k]).abs() < 0.0015,
+                        (mount_error[(r, k)] - if r == k { 1. } else { 0. }).abs() < 0.0015,
                         "{mount_error:?}"
                     );
                 }
             }
             for r in 0..3 {
-                assert!((state.x_e.components[r] - position[r]).abs() < 0.004);
-                assert!((state.v_e.components[r] - velocity[r]).abs() < 0.003);
+                assert!((state.x_e[r] - position[r]).abs() < 0.004);
+                assert!((state.v_e[r] - velocity[r]).abs() < 0.003);
             }
             let p = covariance.to_covariance();
-            assert!(p[6..9].iter().any(|row| row[19].abs() > 1e-5));
-            assert!(p[15..18].iter().any(|row| row[20].abs() > 1e-5));
+            assert!((6..9).any(|row| p[(row, 19)].abs() > 1e-5));
+            assert!((15..18).any(|row| p[(row, 20)].abs() > 1e-5));
         }
     }
 }

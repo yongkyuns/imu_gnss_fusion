@@ -6,8 +6,10 @@
 //! before joint conditioning. Every estimated state uses the resulting full
 //! state-residual covariance, including indirect sensitivity through the prior.
 
-use super::covariance::{NumericalError, Udu, dot, finite};
-use super::state::{ERROR_DIM, ErrorState};
+use super::covariance::{Factor, NumericalError};
+use super::state::ERROR_DIM;
+use stack_algebra::Vector;
+use stack_algebra::covariance::{self, Conditioned};
 
 /// Three antenna position, three antenna velocity and four constraint rows.
 pub const MAX_OBSERVATIONS: usize = 10;
@@ -42,9 +44,9 @@ impl MeasurementKind {
 /// noise are additional columns with zero entries in `error`.
 #[derive(Debug)]
 pub struct JointFactor<const C: usize> {
-    pub error: [[f32; C]; ERROR_DIM],
-    pub observation: [[f32; C]; MAX_OBSERVATIONS],
-    pub residual: [f32; MAX_OBSERVATIONS],
+    pub error: Factor<ERROR_DIM, C>,
+    pub observation: Factor<MAX_OBSERVATIONS, C>,
+    pub residual: Vector<MAX_OBSERVATIONS>,
     pub kinds: [MeasurementKind; MAX_OBSERVATIONS],
     pub rows: usize,
     pub columns: usize,
@@ -53,9 +55,9 @@ pub struct JointFactor<const C: usize> {
 impl<const C: usize> JointFactor<C> {
     pub const fn zero() -> Self {
         Self {
-            error: [[0.0; C]; ERROR_DIM],
-            observation: [[0.0; C]; MAX_OBSERVATIONS],
-            residual: [0.0; MAX_OBSERVATIONS],
+            error: Factor::zero(),
+            observation: Factor::zero(),
+            residual: Vector::from_columns([[0.0; MAX_OBSERVATIONS]]),
             kinds: [MeasurementKind::GnssPosition; MAX_OBSERVATIONS],
             rows: 0,
             columns: 0,
@@ -109,11 +111,21 @@ impl UpdateDiagnostics {
 /// Correction before nominal-state injection and the rotation-error reset.
 #[derive(Clone, Copy, Debug)]
 pub struct Correction {
-    pub delta: ErrorState,
-    pub covariance: Udu<ERROR_DIM>,
-    /// Gain in the original row order; rejected columns and considered rows are zero.
-    pub gain: [[f32; MAX_OBSERVATIONS]; ERROR_DIM],
+    /// Numerical result written directly into its final storage.
+    pub estimate: Conditioned<ERROR_DIM, MAX_OBSERVATIONS>,
     pub diagnostics: UpdateDiagnostics,
+}
+
+/// Invalid physical gate or numerical conditioning input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConditionError {
+    Numerical(NumericalError),
+    InvalidGate,
+}
+impl From<NumericalError> for ConditionError {
+    fn from(error: NumericalError) -> Self {
+        Self::Numerical(error)
+    }
 }
 
 /// Conditions the predicted error on the accepted residual blocks.
@@ -129,27 +141,15 @@ pub fn condition<const C: usize>(
     joint: &mut JointFactor<C>,
     gate_limits: [Option<f32>; 4],
     considered: &[bool; ERROR_DIM],
-) -> Result<Correction, NumericalError> {
+) -> Result<Correction, ConditionError> {
     if joint.rows > MAX_OBSERVATIONS || joint.columns > C {
-        return Err(NumericalError::InvalidDimension);
+        return Err(NumericalError::InvalidDimension.into());
     }
     for limit in gate_limits.iter().flatten() {
         if !limit.is_finite() || *limit < 0.0 {
-            return Err(NumericalError::InvalidGate);
+            return Err(ConditionError::InvalidGate);
         }
     }
-    for row in &joint.error {
-        for &value in &row[..joint.columns] {
-            finite(value)?;
-        }
-    }
-    for row in 0..joint.rows {
-        finite(joint.residual[row])?;
-        for &value in &joint.observation[row][..joint.columns] {
-            finite(value)?;
-        }
-    }
-
     let mut diagnostics = UpdateDiagnostics::default();
     let mut accepted = [false; MAX_OBSERVATIONS];
     for kind in MeasurementKind::ALL {
@@ -157,33 +157,34 @@ pub fn condition<const C: usize>(
         for row in 0..joint.rows {
             selection[row] = joint.kinds[row] == kind;
         }
-        let marginal = marginal(joint, &selection)?;
-        if marginal.size == 0 {
+        let marginal =
+            covariance::marginal(&joint.observation, joint.rows, joint.columns, &selection)?;
+        if marginal.is_empty() {
             continue;
         }
-        let mut residual = [0.0; MAX_OBSERVATIONS];
-        for row in 0..marginal.size {
-            residual[row] = joint.residual[marginal.indices[row]];
+        let mut residual = Vector::zeros();
+        for row in 0..marginal.len() {
+            residual[row] = joint.residual[marginal.indices()[row]];
         }
         let nis = marginal
-            .factor
-            .mahalanobis_leading(&residual, marginal.size)?;
+            .factor()
+            .mahalanobis_leading(&residual, marginal.len())?;
         let accept = gate_limits[kind.index()].is_none_or(|limit| nis <= limit);
         diagnostics.blocks[kind.index()] = BlockDiagnostic {
             present: true,
             accepted: accept,
-            dimension: marginal.size as u8,
+            dimension: marginal.len() as u8,
             normalized_innovation_squared: nis,
         };
         if accept {
             for row in 0..joint.rows {
                 accepted[row] |= selection[row];
             }
-            diagnostics.accepted_rows += marginal.size as u8;
+            diagnostics.accepted_rows += marginal.len() as u8;
         }
     }
 
-    condition_selected(joint, &accepted, considered, diagnostics)
+    condition_selected(joint, &accepted, considered, diagnostics).map_err(Into::into)
 }
 
 /// Conditions an initialization likelihood without gates or considered coordinates.
@@ -204,9 +205,6 @@ pub(crate) fn condition_initialization<const C: usize>(
     if joint.rows > MAX_OBSERVATIONS || joint.columns > C {
         return Err(NumericalError::InvalidDimension);
     }
-    for row in 0..joint.rows {
-        finite(joint.residual[row])?;
-    }
     let mut selected = [false; MAX_OBSERVATIONS];
     selected[..joint.rows].fill(true);
     condition_selected(
@@ -220,92 +218,27 @@ pub(crate) fn condition_initialization<const C: usize>(
     )
 }
 
-/// One accepted joint marginal supplies the gain for every estimated coordinate.
+/// Numerical conditioning is shared; physical selection and diagnostics stay here.
 fn condition_selected<const C: usize>(
     joint: &mut JointFactor<C>,
     accepted: &[bool; MAX_OBSERVATIONS],
     considered: &[bool; ERROR_DIM],
     diagnostics: UpdateDiagnostics,
 ) -> Result<Correction, NumericalError> {
-    let marginal = marginal(joint, accepted)?;
-    let mut gain = [[0.0; MAX_OBSERVATIONS]; ERROR_DIM];
-    if marginal.size != 0 {
-        for state_row in 0..ERROR_DIM {
-            if considered[state_row] {
-                continue;
-            }
-            let mut rhs = [0.0; MAX_OBSERVATIONS];
-            for row in 0..marginal.size {
-                rhs[row] = dot(
-                    &joint.error[state_row][..joint.columns],
-                    &joint.observation[marginal.indices[row]][..joint.columns],
-                );
-                finite(rhs[row])?;
-            }
-            let solved = marginal.factor.solve_leading(&rhs, marginal.size)?;
-            for row in 0..marginal.size {
-                gain[state_row][marginal.indices[row]] = solved[row];
-            }
-        }
-    }
-    finish(joint, &gain, diagnostics)
-}
-
-fn finish<const C: usize>(
-    joint: &mut JointFactor<C>,
-    gain: &[[f32; MAX_OBSERVATIONS]; ERROR_DIM],
-    diagnostics: UpdateDiagnostics,
-) -> Result<Correction, NumericalError> {
-    let mut delta = [0.0; ERROR_DIM];
-    for i in 0..ERROR_DIM {
-        delta[i] = dot(&gain[i][..joint.rows], &joint.residual[..joint.rows]);
-        finite(delta[i])?;
-        for column in 0..joint.columns {
-            let mut correction = 0.0;
-            for row in 0..joint.rows {
-                correction += gain[i][row] * joint.observation[row][column];
-            }
-            joint.error[i][column] -= correction;
-        }
-    }
-    // The actual estimation error factor is Le - K Ly. It includes shared
-    // noise and remains valid when explicit considered coordinates have K_i=0.
-    let mut correction = Correction {
-        delta,
-        covariance: Udu::zero(),
-        gain: *gain,
+    let mut result = Correction {
+        estimate: Conditioned::zero(),
         diagnostics,
     };
-    Udu::factor_into(&mut joint.error, joint.columns, &mut correction.covariance)?;
-    Ok(correction)
-}
-
-struct Marginal {
-    factor: Udu<MAX_OBSERVATIONS>,
-    indices: [usize; MAX_OBSERVATIONS],
-    size: usize,
-}
-
-fn marginal<const C: usize>(
-    joint: &JointFactor<C>,
-    selected: &[bool; MAX_OBSERVATIONS],
-) -> Result<Marginal, NumericalError> {
-    let mut rows = [[0.0; C]; MAX_OBSERVATIONS];
-    let mut indices = [0; MAX_OBSERVATIONS];
-    let mut size = 0;
-    for row in 0..joint.rows {
-        if selected[row] {
-            rows[size][..joint.columns].copy_from_slice(&joint.observation[row][..joint.columns]);
-            indices[size] = row;
-            size += 1;
-        }
-    }
-    let mut result = Marginal {
-        factor: Udu::zero(),
-        indices,
-        size,
-    };
-    Udu::factor_into(&mut rows, joint.columns, &mut result.factor)?;
+    covariance::condition_selected_into(
+        &mut joint.error,
+        &joint.observation,
+        &joint.residual,
+        joint.rows,
+        joint.columns,
+        accepted,
+        considered,
+        &mut result.estimate,
+    )?;
     Ok(result)
 }
 
@@ -401,14 +334,16 @@ mod tests {
                 expected_gain[i][1] = (cross[i][1] * s[0][0] - cross[i][0] * s[0][1]) / determinant;
             }
             for j in 0..2 {
-                assert!((f64::from(result.gain[i][j]) - expected_gain[i][j]).abs() < 1.0e-6);
+                assert!(
+                    (f64::from(result.estimate.gain[(i, j)]) - expected_gain[i][j]).abs() < 1.0e-6
+                );
             }
             let expected_delta = expected_gain[i][0] * f64::from(original.residual[0])
                 + expected_gain[i][1] * f64::from(original.residual[1]);
-            assert!((f64::from(result.delta[i]) - expected_delta).abs() < 1.0e-6);
+            assert!((f64::from(result.estimate.delta[i]) - expected_delta).abs() < 1.0e-6);
         }
         let prior = prior_covariance(original);
-        let posterior = result.covariance.to_covariance();
+        let posterior = result.estimate.covariance.to_covariance();
         for i in 0..ERROR_DIM {
             for j in 0..ERROR_DIM {
                 let mut expected = prior[i][j];
@@ -419,7 +354,7 @@ mod tests {
                         expected += expected_gain[i][a] * s[a][b] * expected_gain[j][b];
                     }
                 }
-                assert!((f64::from(posterior[i][j]) - expected).abs() < 1.0e-6);
+                assert!((f64::from(posterior[(i, j)]) - expected).abs() < 1.0e-6);
             }
         }
     }
@@ -435,17 +370,17 @@ mod tests {
             &[false; ERROR_DIM],
         )
         .unwrap();
-        let posterior = result.covariance.to_covariance();
+        let posterior = result.estimate.covariance.to_covariance();
         for state in [0, 12, 15] {
             let expected_gain = prior[state][15] / innovation_variance;
             let expected_delta = expected_gain * f64::from(original.residual[0]);
             let expected_variance =
                 prior[state][state] - prior[state][15].powi(2) / innovation_variance;
-            assert_ne!(result.delta[state], 0.0);
-            assert!((f64::from(result.gain[state][0]) - expected_gain).abs() < 3e-7);
-            assert!((f64::from(result.delta[state]) - expected_delta).abs() < 3e-7);
-            assert!((f64::from(posterior[state][state]) - expected_variance).abs() < 3e-7);
-            assert!(f64::from(posterior[state][state]) < prior[state][state]);
+            assert_ne!(result.estimate.delta[state], 0.0);
+            assert!((f64::from(result.estimate.gain[(state, 0)]) - expected_gain).abs() < 3e-7);
+            assert!((f64::from(result.estimate.delta[state]) - expected_delta).abs() < 3e-7);
+            assert!((f64::from(posterior[(state, state)]) - expected_variance).abs() < 3e-7);
+            assert!(f64::from(posterior[(state, state)]) < prior[state][state]);
         }
     }
 
@@ -459,12 +394,14 @@ mod tests {
             &[false; ERROR_DIM],
         )
         .unwrap();
-        let posterior = result.covariance.to_covariance();
+        let posterior = result.estimate.covariance.to_covariance();
         for state in 0..ERROR_DIM {
             if ![0, 12, 15].contains(&state) {
-                assert_eq!(result.gain[state], [0.0; MAX_OBSERVATIONS]);
-                assert_eq!(result.delta[state], 0.0);
-                assert!((f64::from(posterior[state][state]) - prior[state][state]).abs() < 2e-7);
+                for column in 0..MAX_OBSERVATIONS {
+                    assert_eq!(result.estimate.gain[(state, column)], 0.0);
+                }
+                assert_eq!(result.estimate.delta[state], 0.0);
+                assert!((f64::from(posterior[(state, state)]) - prior[state][state]).abs() < 2e-7);
             }
         }
     }
@@ -473,8 +410,8 @@ mod tests {
     fn simultaneous_ordinary_and_turn_observations_use_full_joint_conditioning() {
         let original = example();
         let result = condition(&mut example(), [None; 4], &[false; ERROR_DIM]).unwrap();
-        assert_ne!(result.gain[0][1], 0.0);
-        assert_ne!(result.gain[15][0], 0.0);
+        assert_ne!(result.estimate.gain[(0, 1)], 0.0);
+        assert_ne!(result.estimate.gain[(15, 0)], 0.0);
         assert_matches_dense_two_row_conditioning(&original, &result, &[false; ERROR_DIM]);
     }
 
@@ -484,28 +421,33 @@ mod tests {
         relabeled.kinds[..relabeled.rows].fill(MeasurementKind::GyroTurn);
         let a = condition(&mut example(), [None; 4], &[false; ERROR_DIM]).unwrap();
         let b = condition(&mut relabeled, [None; 4], &[false; ERROR_DIM]).unwrap();
-        assert_eq!(a.gain, b.gain);
-        assert_eq!(a.delta, b.delta);
-        assert_eq!(a.covariance.to_covariance(), b.covariance.to_covariance());
+        assert_eq!(a.estimate.gain, b.estimate.gain);
+        assert_eq!(a.estimate.delta, b.estimate.delta);
+        assert_eq!(
+            a.estimate.covariance.to_covariance(),
+            b.estimate.covariance.to_covariance()
+        );
     }
 
     #[test]
     fn physical_row_permutation_does_not_change_joint_conditioning() {
         let mut permuted = example();
-        permuted.observation.swap(0, 1);
-        permuted.residual.swap(0, 1);
+        let first_row = permuted.observation[0];
+        permuted.observation[0] = permuted.observation[1];
+        permuted.observation[1] = first_row;
+        permuted.residual.as_mut_slice().swap(0, 1);
         permuted.kinds.swap(0, 1);
         let a = condition(&mut example(), [None; 4], &[false; ERROR_DIM]).unwrap();
         let b = condition(&mut permuted, [None; 4], &[false; ERROR_DIM]).unwrap();
-        let pa = a.covariance.to_covariance();
-        let pb = b.covariance.to_covariance();
+        let pa = a.estimate.covariance.to_covariance();
+        let pb = b.estimate.covariance.to_covariance();
         for i in 0..ERROR_DIM {
-            assert!((a.delta[i] - b.delta[i]).abs() < 2.0e-6);
+            assert!((a.estimate.delta[i] - b.estimate.delta[i]).abs() < 2.0e-6);
             for row in 0..2 {
-                assert!((a.gain[i][row] - b.gain[i][1 - row]).abs() < 2.0e-6);
+                assert!((a.estimate.gain[(i, row)] - b.estimate.gain[(i, 1 - row)]).abs() < 2.0e-6);
             }
             for j in 0..ERROR_DIM {
-                assert!((pa[i][j] - pb[i][j]).abs() < 2.0e-6);
+                assert!((pa[(i, j)] - pb[(i, j)]).abs() < 2.0e-6);
             }
         }
         for kind in MeasurementKind::ALL {
@@ -540,22 +482,24 @@ mod tests {
         assert_eq!(rejected.dimension, 2);
         assert!(result.diagnostics.blocks[MeasurementKind::GyroTurn.index()].accepted);
         assert_eq!(result.diagnostics.accepted_rows, 1);
-        for row in &result.gain {
-            assert_eq!(row[0], 0.0);
-            assert_eq!(row[2], 0.0);
+        for row in 0..ERROR_DIM {
+            assert_eq!(result.estimate.gain[(row, 0)], 0.0);
+            assert_eq!(result.estimate.gain[(row, 2)], 0.0);
         }
         let mut turn_only = example();
-        turn_only.observation.swap(0, 1);
-        turn_only.residual.swap(0, 1);
+        let first_row = turn_only.observation[0];
+        turn_only.observation[0] = turn_only.observation[1];
+        turn_only.observation[1] = first_row;
+        turn_only.residual.as_mut_slice().swap(0, 1);
         turn_only.kinds.swap(0, 1);
         turn_only.rows = 1;
         let expected = condition(&mut turn_only, [None; 4], &[false; ERROR_DIM]).unwrap();
-        assert_eq!(result.delta, expected.delta);
+        assert_eq!(result.estimate.delta, expected.estimate.delta);
         assert_eq!(
-            result.covariance.to_covariance(),
-            expected.covariance.to_covariance()
+            result.estimate.covariance.to_covariance(),
+            expected.estimate.covariance.to_covariance()
         );
-        assert_ne!(result.delta[0], 0.0);
+        assert_ne!(result.estimate.delta[0], 0.0);
     }
 
     #[test]
@@ -566,12 +510,14 @@ mod tests {
             let mut considered = [false; ERROR_DIM];
             considered[state] = true;
             let result = condition(&mut example(), [None; 4], &considered).unwrap();
-            assert_eq!(result.gain[state], [0.0; MAX_OBSERVATIONS]);
-            assert_eq!(result.delta[state], 0.0);
-            let posterior = result.covariance.to_covariance();
-            assert!((f64::from(posterior[state][state]) - prior[state][state]).abs() < 2e-7);
+            for column in 0..MAX_OBSERVATIONS {
+                assert_eq!(result.estimate.gain[(state, column)], 0.0);
+            }
+            assert_eq!(result.estimate.delta[state], 0.0);
+            let posterior = result.estimate.covariance.to_covariance();
+            assert!((f64::from(posterior[(state, state)]) - prior[state][state]).abs() < 2e-7);
             assert!((0..ERROR_DIM).any(|other| {
-                (f64::from(posterior[state][other]) - prior[state][other]).abs() > 1e-6
+                (f64::from(posterior[(state, other)]) - prior[state][other]).abs() > 1e-6
             }));
             assert_matches_dense_two_row_conditioning(&original, &result, &considered);
         }
@@ -583,12 +529,12 @@ mod tests {
         joint.rows = 0;
         let prior = prior_covariance(&joint);
         let result = condition(&mut joint, [None; 4], &[false; ERROR_DIM]).unwrap();
-        assert_eq!(result.delta, [0.0; ERROR_DIM]);
+        assert_eq!(result.estimate.delta.as_slice(), &[0.0; ERROR_DIM]);
         assert_eq!(result.diagnostics.accepted_rows, 0);
-        let posterior = result.covariance.to_covariance();
+        let posterior = result.estimate.covariance.to_covariance();
         for i in 0..ERROR_DIM {
             for j in 0..ERROR_DIM {
-                assert!((f64::from(posterior[i][j]) - prior[i][j]).abs() < 2e-7);
+                assert!((f64::from(posterior[(i, j)]) - prior[i][j]).abs() < 2e-7);
             }
         }
     }
@@ -597,11 +543,11 @@ mod tests {
     fn initialization_and_ungated_update_share_the_same_joint_algebra() {
         let ordinary = condition(&mut example(), [None; 4], &[false; ERROR_DIM]).unwrap();
         let initialization = condition_unrestricted(&mut example()).unwrap();
-        assert_eq!(ordinary.gain, initialization.gain);
-        assert_eq!(ordinary.delta, initialization.delta);
+        assert_eq!(ordinary.estimate.gain, initialization.estimate.gain);
+        assert_eq!(ordinary.estimate.delta, initialization.estimate.delta);
         assert_eq!(
-            ordinary.covariance.to_covariance(),
-            initialization.covariance.to_covariance()
+            ordinary.estimate.covariance.to_covariance(),
+            initialization.estimate.covariance.to_covariance()
         );
     }
 }

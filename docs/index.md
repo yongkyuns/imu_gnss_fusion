@@ -103,5 +103,7 @@ development/recorded-noise-profile
 development/ci
 development/datasets
 development/embedded-performance
+algebra-migration
+algebra-migration-performance
 reference/workspace
 ```

@@ -4,19 +4,18 @@ use super::*;
 pub fn antenna_position(state: &NominalState, input: ImuInput, geometry: &Geometry) -> Model<3> {
     let k = kinematics(state, input);
     let r = antenna_lever(state, geometry);
-    let r_e = mat_vec(k.c_ec, r);
-    let attitude = scale(skew(r_e), -1.);
-    let mounting = mat_mul(k.c_ec, skew(r));
-    let height = mat_vec(k.c_ec, [0., 0., -1.]);
+    let r_e = k.c_ec * r.as_vector();
+    let attitude = -skew(&r_e);
+    let mounting = k.c_ec * skew(r.as_vector());
+    let height = k.c_ec * vector![0.; 0.; -1.];
     let mut result = Model::zero();
-    for i in 0..3 {
-        result.value[i] = state.x_e.components[i] + r_e[i] as f64;
-        result.h[i][i] = 1.;
-        result.h[i][19] = height[i];
-        for j in 0..3 {
-            result.h[i][6 + j] = attitude[i][j];
-            result.h[i][15 + j] = mounting[i][j];
-        }
-    }
+    result.value = state.x_e.as_vector() + r_e.cast::<f64>();
+    result
+        .h
+        .block_mut_at::<3, 3, 0, 0>()
+        .copy_from(&Mat3::eye());
+    result.h.block_mut_at::<3, 3, 0, 6>().copy_from(&attitude);
+    result.h.block_mut_at::<3, 3, 0, 15>().copy_from(&mounting);
+    result.h.block_mut_at::<3, 1, 0, 19>().copy_from(&height);
     result
 }

@@ -46,6 +46,12 @@ uncertainty, separate from the stationary acceptance threshold.
 Velocity, quaternion storage, corrections, lengths, delay, error matrices and
 covariance factors use `f32`. Absolute input and output epochs use `f64`.
 
+These types come from the optional robotics API of `stack-algebra`; the local
+math module supplies the application frame names and re-exports them. IMU and
+lever-arm values expose named `.x/.y/.z` components. Fixed matrices and vectors
+support ordinary arithmetic and compile-time coordinate/block access. See
+[](algebra-migration.md) for examples and consumer migration.
+
 The public mounting quaternion is `q_cs`: sensor to car. The propagated
 quaternion is `q_es`: sensor to ECEF. Car attitude is derived. The additive
 accelerometer and gyro correction states are added to calibrated raw readings.
