@@ -25,6 +25,41 @@ The `Navigation mathematics and synthetic scenarios` CI job runs both layers.
 It retains the numerical report as an artifact. Ordinary Cargo tests require no
 Python installation because they read the committed reference fixture.
 
+`motion_alignment.py` separately differentiates the global two-vector alignment
+used before the local navigation filter starts. Its TRIAD basis differs from
+the production construction; a SciPy two-vector solution independently checks
+its rotation and derivatives. `motion_alignment_reference.csv` contains eight
+orientations, including upside-down mounting, and 456 scalar values used by Rust
+tests. The same check also differentiates the force preintegration numerically.
+
+A deterministic 40,000-sample nonlinear Monte Carlo comparison checks the joint
+initial velocity, sensor attitude, mounting, IMU corrections and clock covariance
+for a constant-input, zero-Earth-rate case. Quiet accelerometer/gyro noise may be
+correlated. The final receiver velocity drives both course and sensor alignment,
+so its cross-covariances must survive the mounting construction. The experiment
+checks that uncertainty and demonstrates the error caused by copying that
+velocity into an independent course source. Earth-rate effects remain covered
+by the production initialization scenarios; this Monte Carlo case does not
+claim to validate every startup motion or sensor error model.
+
+To run only these checks without regenerating the other reference tables:
+
+```sh
+python tools/navigation_validation/motion_alignment.py --check
+```
+
+The raw-only recording audit reproduces the baseline IMU noise intensities:
+
+```sh
+python tools/navigation_validation/characterize_recorded_noise.py --output target/noise-characterization
+```
+
+It reads only committed IMU and receiver files, reports disjoint-window Allan
+statistics and changes between stopped gyro means, and writes JSON/CSV output.
+The method, profile values and limitations are documented in
+`docs/development/recorded-noise-profile.md`. It is separate from the symbolic
+fixture checks; short vehicle stops do not identify a complete sensor error model.
+
 An optional release measurement prints persistent and temporary object sizes,
 and host time per physical aperture with and without aiding:
 

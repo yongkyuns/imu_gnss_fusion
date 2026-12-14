@@ -10,8 +10,8 @@ estimator policy. Both use fixed storage and support builds without an allocator
 | Operation | Owner |
 | --- | --- |
 | Fixed matrices/vectors, operators, named components, constant-coordinate and block access | `stack-algebra` core |
-| Common-noise factor storage, UDU factorization, triangular solves, marginalization, projected covariance, numerical conditioning | `stack-algebra::covariance` |
-| Quaternion algebra, unit rotations, frame-aware vectors/points, skew, Euler conversion/Jacobians, rotation derivatives | `stack-algebra::robotics` and geometry exports |
+| Common-noise factor storage and compression, UDU factorization, triangular solves, semidefinite distances, marginalization, projected covariance, numerical conditioning | `stack-algebra::covariance` |
+| Quaternion algebra, unit rotations, frame-aware vectors/points, skew, Euler conversion/Jacobians, rotation derivatives, two-vector attitude alignment | `stack-algebra::robotics` and geometry exports |
 | Meaning of ECEF, NED, sensor and car frames; WGS84 conversion and gravity initialization seed | `navigation::math` |
 | State/error ordering, mechanization, noise units, Jacobians of physical observations | Navigation state, prediction, config and measurement modules |
 | Observation gates, considered-parameter selection, diagnostics, aperture retries and state commits | Navigation estimation/filter and streaming facade |

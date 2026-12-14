@@ -1,7 +1,27 @@
 # Algebra migration: measured performance
 
-The typed migration preserves the measured filter object sizes and existing
-numerical expectations. The linked Cortex-M4 probe is smaller. In the measured
+## Measurement scope
+
+These are historical measurements from 2026-12-13, comparing navigation
+baseline `2cc28efef6d483f1523d84a278f788fa4f7be362` with typed migration
+`2ce83b82e5792a78460e3136ecde77ba4ed75bb3`, before integrating startup fix
+`97a82901187b2be75c3025cdab1dcc155522e341`. That later change adds startup state
+and turn qualification to the streaming facade. The timing, linked-code, stack,
+and object-size tables in the historical sections describe those two revisions; they are
+**not measurements of the subsequently integrated head**. In particular, the
+historical `SensorFusion` size must not be used to budget the updated facade.
+The separate **After startup integration** section records the later object-size
+and linked-image comparison against main `97a8290`.
+
+The host timing harness exercises `NavigationFilter::step` directly. It covers
+prediction, joint covariance construction, constraints, and GNSS conditioning;
+it does not time the streaming facade's startup or its new sustained-turn
+qualification. The historical linked probes do include the old facade, so their
+code sizes also cannot establish the updated facade's linked size.
+
+In this comparison, the typed migration preserved the measured filter object
+sizes and existing numerical expectations. The linked Cortex-M4 probe was
+smaller. In the measured
 release profile without LTO, host runtime is modestly slower: approximately
 4.8% for prediction and 5.7% with constraints and 10 Hz GNSS. A separate matched
 fat-LTO profile measured lower migrated medians: 5.9% for prediction and 2.8%
@@ -65,11 +85,12 @@ The CSV identifies the two profiles separately. These observations support the
 optimized profile on this host; they do not erase the slower no-LTO result or
 predict Cortex-M4 cycle counts.
 
-## Fixed storage
+## Historical fixed storage
 
-The benchmark reports identical `size_of` results for both versions:
+The pre-startup-change benchmark reported identical `size_of` results for both
+measured versions:
 
-| Type | Bytes in each version |
+| Type | Bytes in each historical version |
 |---|---:|
 | `NavigationFilter` | 2,480 |
 | `SensorFusion` | 10,112 |
@@ -85,7 +106,7 @@ exclude temporary stack frames and interrupt/context-switch requirements.
 
 ## Cortex-M4 code and stack frames without LTO
 
-The [paired link-only probes](../tools/navigation_validation/algebra_migration_probes/README.md)
+The [paired link-only probes](https://github.com/yongkyuns/imu_gnss_fusion/blob/2ce83b82e5792a78460e3136ecde77ba4ed75bb3/tools/navigation_validation/algebra_migration_probes/README.md)
 call the same constructor, IMU processing, GNSS processing, and solution output
 with identical scalar inputs. The migrated probe supplies typed constructors.
 They are fully linked `no_std` binaries with a synthetic entrypoint; neither is
@@ -192,11 +213,102 @@ the results; reproduce them for the intended firmware configuration.
 
 ## Correctness qualification
 
-The original navigation theory suite passes 15 tests, with its host profile
-test ignored by default. All 26 original streaming tests pass. Symbolic CSV
+At the measured revisions, the original navigation theory suite passed 15
+tests, with its host profile test ignored by default. All 26 original streaming
+tests passed. Symbolic CSV
 references, independent calculations, expected values, and tolerances were
-preserved. The shared covariance suite passes nine tests covering correlated
-conditioning, exact zero pivots, tiny independent noise, inactive storage,
+preserved. The shared covariance suite at that point passed nine tests covering
+correlated conditioning, exact zero pivots, tiny independent noise, inactive storage,
 direct factor-block output, and rectangular f32/f64 covariance projection.
 These checks establish numerical/API regression coverage. Hardware cycles,
 interrupt latency, and worst-case execution time were not measured.
+
+## After startup integration
+
+A separate comparison on 2026-12-13 used exact main
+`97a82901187b2be75c3025cdab1dcc155522e341` and the typed migration with that
+startup fix integrated. The baseline sources came directly from that Git
+revision. Source hashes were recorded for each measured version; each version
+remained unchanged during its associated validation runs.
+
+### Current object storage
+
+A small consumer imported both implementations and compared `size_of` on the
+same `x86_64-unknown-linux-gnu` host. All nine measured types match:
+
+| Type | Main `97a8290`, bytes | Integrated migration, bytes |
+|---|---:|---:|
+| `NavigationFilter` | 2,480 | 2,480 |
+| `SensorFusion` | 15,576 | 15,576 |
+| `MotionAlignment` | 4,304 | 4,304 |
+| `NominalState` | 104 | 104 |
+| `Udu<21>` | 1,848 | 1,848 |
+| `FilterConfig` | 496 | 496 |
+| `Prediction` | 3,120 | 3,120 |
+| `JointFactor<65>` | 8,128 | 8,128 |
+| `Config` | 704 | 704 |
+
+The new startup state increases the facade's size relative to the historical
+10,112-byte result in both implementations. These are inline host object sizes;
+they exclude temporary stack frames and do not establish a complete embedded
+memory budget.
+
+### Current Cortex-M4 linked footprint
+
+The existing paired probe builder was rerun against these two source trees
+with `--fat-lto`, the same compiler, `thumbv7em-none-eabihf`, optimization level
+3, one codegen unit, and panic aborts. The first integrated result was 656 bytes
+larger. Symbol inspection found that two remaining separate sine/cosine pairs
+kept the standalone cosine implementation linked alongside the combined
+sine/cosine implementation already used by the shared rotation routines.
+
+The heading-bootstrap and course-change pairs were changed to use the combined
+operation. Only the migrated probe was relinked, with the same manifest and
+build settings; the original baseline and intermediate images were preserved.
+The existing matrix inverse remained unchanged.
+
+| Linked section | Main `97a8290`, bytes | First integrated link, bytes | Final integrated link, bytes |
+|---|---:|---:|---:|
+| `.text` | 229,862 | 230,518 | 228,862 |
+| `.rodata` | 828 | 828 | 828 |
+| `.ARM.exidx` | 16 | 16 | 16 |
+| Read-only aggregate | 230,706 | 231,362 | 229,706 |
+| `.data` / `.bss` | 0 / 0 | 0 / 0 | 0 / 0 |
+
+The final integrated probe is **1,000 bytes smaller than current main, a 0.433%
+reduction**. The two-call-site cleanup removed 1,656 bytes relative to the
+intermediate result, including the 1,592-byte standalone cosine body. The
+standalone sine routine remains in use by the left Jacobian, which evaluates
+different angles. These results describe linked code size and do not establish
+a cycle-count improvement.
+
+Neither final linked symbol table contains Rust allocation entry points or
+`malloc`, `calloc`, `realloc`, or `free`; the probes keep their filter state on
+the stack. These link-only entrypoints include streaming initialization and
+processing code but do not provide device cycle counts, runtime stack bounds,
+or a board memory layout.
+The older host timing harness was not rerun because it exercises the direct
+navigation filter and does not measure the new facade startup or sustained-turn
+qualification.
+
+### Integrated regression results
+
+The integrated library passed 32 unit tests, including the original motion CSV,
+implicit-derivative, rebasing, and manual-mount cases. The public integration
+suites passed 15 navigation theory tests and all 30 streaming tests; their
+runtime-profile test remains ignored unless explicitly requested. All four
+release recorded-data gates were then run, with none ignored, and all four
+passed again after the trigonometric cleanup:
+
+- Default startup completed all nine bundled recordings.
+- Covered-parking startup, navigation tracking, outage recovery, and mounting
+  convergence passed the original acceptance limits.
+- The known-installation-prior convergence experiment passed all nine recordings.
+- Slow-creep startup preserved the quiet gravity information and passed its
+  tracking and mounting-convergence limits.
+
+All 45 reused IMU, GNSS, and reference gzip files matched exact main `97a8290`
+by SHA-256. Expected values, independent reference calculations, CSV data, and
+tolerances were preserved. These checks qualify the typed integration against
+the existing behavior; no new runtime timing or worst-case execution claim is
+made for the streaming facade.

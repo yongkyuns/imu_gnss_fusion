@@ -270,7 +270,7 @@ impl App {
             "input": input,
             "navigation": self.tuning_cfg,
             "gnssOutages": self.tuning_gnss_outages,
-            "mounting": if self.tuning_misalignment.uses_ref_mount() { "Reference-assisted mount initialization" } else { "Qualified stationary initialization" },
+            "mounting": if self.tuning_misalignment.uses_ref_mount() { "Reference-assisted mount initialization" } else { "Gravity and motion initialization" },
         })).expect("finite replay settings serialize")
     }
 

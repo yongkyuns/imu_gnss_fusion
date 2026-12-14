@@ -17,7 +17,9 @@ directly. Both paths use the same navigation equations and covariance update.
 | `navigation/math.rs` | Application frame names, shared algebra re-exports, WGS84 conversions and a gravity orientation seed. |
 | `navigation/prediction.rs` | ECEF mechanization, Heun RK2, analytic transition/input derivatives and the dense trajectory. |
 | `navigation/measurement/` | Separate antenna position, antenna velocity, rear-axle velocity, gyro-turn and startup gravity models. Each owns its prediction and complete Jacobians. |
-| `navigation/initialization.rs` | One stationary gravity likelihood applied to the supplied joint prior. |
+| `navigation/initialization.rs` | One stationary gravity likelihood applied to a supplied local joint prior. |
+| `navigation/initialization/motion.rs` | Global gravity and matched-velocity alignment, bounded preintegration and shared initial uncertainty. |
+| `navigation/initialization/motion/geometry.rs` | Coupled sensor orientation, car course and lever geometry with analytic derivatives. |
 | `navigation/filter.rs` | One joint physical-interval factor, process/measurement noise correlation, acquisition epochs and atomic state commits. |
 | `navigation/estimation.rs` | Physical statistical editing, considered-parameter selection and diagnostics; shared numerical conditioning computes the full accepted gain and covariance. |
 | `navigation/covariance.rs` | Re-exports the shared fixed-size covariance types; no duplicate numerical implementation. |
@@ -35,9 +37,11 @@ quantities, frame checks, constant-coordinate access and array boundaries.
 
 Configuration is supplied at creation. Continuous intensities, receiver
 covariance, installed geometry, initial uncertainty, considered parameters and
-motion applicability have explicit owners. The facade's example configuration
-is illustrative; it is not a characterized sensor profile. There are no hidden
-per-observation tuning multipliers or repeated input smoothing inside the core.
+motion applicability have explicit owners. The default IMU white and gyro-drift
+intensities are a baseline supported by the committed automotive recordings;
+receiver, installation and constraint models still require deployment-specific
+characterization. See [](development/recorded-noise-profile.md). There are no
+hidden per-observation tuning multipliers or repeated input smoothing inside the core.
 
 (target-navigation-filter-formulation)=
 ## Navigation filter formulation

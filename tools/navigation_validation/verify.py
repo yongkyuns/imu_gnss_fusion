@@ -16,6 +16,7 @@ import numpy as np
 from scipy.integrate import solve_ivp
 
 from model import ERROR, OMEGA, SymbolicNavigation, unit_quaternion
+from motion_alignment import validate as validate_motion_alignment
 
 DIRECTORY = Path(__file__).resolve().parent
 FIXTURE = DIRECTORY / "symbolic_reference.csv"
@@ -362,7 +363,8 @@ def main():
     model = SymbolicNavigation()
     report = dict(symbolic=fixtures(model, options.write), gravity_grid=gravity_world_grid(model, options.write), rk2=rk2_convergence(model),
                   geometry=geometry_observability(model), rate=rate_and_aperture(),
-                  joint_conditioning=common_noise_and_joint_conditioning(), clock=clock_drift_epoch())
+                  joint_conditioning=common_noise_and_joint_conditioning(), clock=clock_drift_epoch(),
+                  motion_alignment=validate_motion_alignment(options.write))
     if options.report:
         options.report.parent.mkdir(parents=True, exist_ok=True)
         options.report.write_text(json.dumps(report, indent=2) + "\n")

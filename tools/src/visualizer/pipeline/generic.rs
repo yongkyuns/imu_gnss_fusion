@@ -19,7 +19,7 @@ use stack_algebra::{Matrix, Vector};
 use crate::datasets::generic_replay::{
     GenericGnssSample, GenericImuSample, GenericReferenceMotionSample,
     GenericReferencePositionSample, GenericReferenceRpySample, fusion_gnss_sample,
-    fusion_imu_sample, parse_reference_motion_csv_text,
+    fusion_imu_sample, parse_gnss_csv_text, parse_reference_motion_csv_text,
 };
 use crate::eval::gnss_ins::{as_q64, quat_angle_deg, quat_conj, quat_rotate};
 use crate::eval::replay::{ReplayEvent, for_each_event};
@@ -564,7 +564,10 @@ fn build_generic_replay_plot_data_impl(
             t_s: sample.t_s,
             lon_deg: sample.lon_deg,
             lat_deg: sample.lat_deg,
-            yaw_deg: heading_deg_from_sample(sample.heading_rad, sample.vel_ned_mps),
+            yaw_deg: heading_deg_from_sample(
+                sample.independent_heading_rad.or(sample.course_rad),
+                sample.vel_ned_mps,
+            ),
         });
         if let (Some(ref_sample), Some(ref_ecef)) = (ref_gnss, ref_ecef) {
             let ecef = lla_to_ecef(sample.lat_deg, sample.lon_deg, sample.height_m);
@@ -907,6 +910,7 @@ fn build_generic_replay_plot_data_impl(
         }
     }
     let navigation_initialized = fusion.solution().is_some();
+    let navigation_health = fusion.health();
     if let Some(epoch) = fusion.navigation().map(|filter| filter.epoch_s()) {
         if navigation_pos_n
             .last()
@@ -997,6 +1001,8 @@ fn build_generic_replay_plot_data_impl(
 
     let mut data = PlotData {
         navigation_initialized,
+        navigation_degraded: navigation_health.degraded,
+        navigation_health_reason_mask: navigation_health.reason_mask,
         speed: vec![Trace {
             name: "GNSS speed [m/s]".to_string(),
             points: gnss_speed,
@@ -2552,10 +2558,7 @@ fn parse_imu_csv(text: &str) -> Result<Vec<GenericImuSample>> {
 }
 
 fn parse_gnss_csv(text: &str) -> Result<Vec<GenericGnssSample>> {
-    parse_numeric_rows_range(text, 13..=17, "gnss.csv")?
-        .iter()
-        .map(|row| GenericGnssSample::from_numeric_row(row))
-        .collect()
+    parse_gnss_csv_text(text, "gnss.csv")
 }
 
 fn parse_reference_rpy_csv(text: &str) -> Result<Vec<GenericReferenceRpySample>> {

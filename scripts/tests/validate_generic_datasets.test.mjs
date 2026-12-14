@@ -23,6 +23,23 @@ test("generic validator accepts absent velocity without inventing components", a
   assert.equal((await validateCsv(text(extended, row), "gnss.csv", header, true)).rows, 1);
 });
 
+test("generic validator identifies independent heading by its column name", async () => {
+  const base = header.split(",").slice(0, 13);
+  const values = horizontal.slice(0, 13);
+  for (const [fields, angles] of [
+    [[], []],
+    [["course_rad"], ["NaN"]],
+    [["independent_heading_rad"], [0]],
+    [["independent_heading_rad", "course_rad"], ["NaN", 1.2]],
+    [["vel_cov_ne_m2ps2", "vel_cov_nd_m2ps2", "vel_cov_ed_m2ps2", "independent_heading_rad"], [0.1, 0, 0, "NaN"]],
+  ]) {
+    assert.equal((await validateCsv(text([...base, ...fields].join(","), [...values, ...angles]), "gnss.csv", header, true)).rows, 1);
+  }
+  for (const fields of [["heading_rad", "course_rad"], ["independent_heading_rad", "independent_heading_rad"]]) {
+    await assert.rejects(validateCsv(text([...base, ...fields].join(","), [...values, 0, 0]), "gnss.csv", header, true), /header mismatch/);
+  }
+});
+
 test("optional velocity does not weaken position, covariance or finite-value checks", async () => {
   for (const [index, value] of [[0, "NaN"], [1, "NaN"], [7, "NaN"], [14, "NaN"], [4, "Infinity"]]) {
     const row = horizontal.slice();

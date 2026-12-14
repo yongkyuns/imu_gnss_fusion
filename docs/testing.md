@@ -31,18 +31,24 @@ a function to a duplicate implementation. The mathematical report is a CI
 artifact; ordinary Cargo runs need only the committed fixture. See
 [](development/symbolic-validation.md) for regeneration and interpretation.
 
-The committed recordings have a separate release-mode local-prior gate:
+The committed recordings have a separate release-mode gate:
 
 ```bash
 cargo test -p fusion_tools --release --test navigation_recorded --locked \
   -- --ignored --nocapture
 ```
 
-It replays every raw IMU aperture in nine recordings using a mature reference
-installation with the same 5-degree roll perturbation. Its scope is local
-mounting-tilt behavior under the full joint gain; the supplied
-prior and system-estimate references do not support a cold-start or absolute
-field-accuracy claim. The experiment and measured limits are described in
+It requires all nine recordings to initialize and complete with the demo
+defaults and every raw aperture retained. Covered parking and slow stop/go
+have additional position, velocity, moving-attitude, GNSS acceptance and
+mounting-tilt limits. Their initialization and updates use no reference data.
+
+A separate controlled local-convergence test supplies each mature reference
+installation with the same 5-degree roll perturbation. That supplied-prior
+experiment protects local mounting-tilt behavior under the full joint gain;
+it does not establish automatic acquisition. References in all these tests are
+another system's estimates, not independent field truth. The experiments and
+measured limits are described in
 [](development/symbolic-validation.md).
 
 Host profiling is opt-in:

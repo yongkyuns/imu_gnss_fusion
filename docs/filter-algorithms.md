@@ -12,7 +12,7 @@ The mathematical specification is available as the
 | --- | --- |
 | [](algorithms/navigation-filter.md) | State, RK2, physical observation models, common noise, UDU covariance and the full joint gain. |
 | [](algorithms/frames.md) | OAN frame notation, scalar-first Hamilton quaternions, additive corrections and left errors. |
-| [](algorithms/initialization.md) | One gravity likelihood, a local orientation prior and alignment readiness. |
+| [](algorithms/initialization.md) | Global gravity/motion acquisition, supplied local priors and alignment readiness. |
 | [](algorithms/observability.md) | Motion assumptions and ambiguity in mounting, geometry and timing. |
 | [](api-and-conventions.md) | Construction, typed input/output and precision contract. |
 | [](runtime-state-and-persistence.md) | Bounded buffering, solution epochs and failure handling. |

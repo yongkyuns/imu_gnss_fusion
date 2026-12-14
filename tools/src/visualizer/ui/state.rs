@@ -5,11 +5,39 @@ use crate::visualizer::model::{PlotData, RoadEventKind, Trace};
 pub(super) const NAVIGATION_FILTER_LABEL: &str = "Navigation";
 
 pub(super) fn replay_completion_status(data: &PlotData) -> &'static str {
-    if data.navigation_initialized {
-        "Replay complete: navigation initialized"
-    } else {
+    if !data.navigation_initialized {
         "Replay complete: navigation did not initialize"
+    } else if data.navigation_degraded {
+        if data.navigation_health_reason_mask & sensor_fusion::FUSION_HEALTH_REASON_GNSS_REJECTING
+            != 0
+        {
+            "Replay complete: navigation degraded (GNSS updates rejected)"
+        } else {
+            "Replay complete: navigation degraded"
+        }
+    } else {
+        "Replay complete: navigation initialized"
     }
+}
+
+pub(super) fn navigation_health_warning(data: &PlotData) -> Option<&'static str> {
+    use sensor_fusion::{
+        FUSION_HEALTH_REASON_GNSS_REJECTING, FUSION_HEALTH_REASON_GNSS_STALE,
+        FUSION_HEALTH_REASON_NAV_UNUSABLE,
+    };
+    if !data.navigation_initialized || !data.navigation_degraded {
+        return None;
+    }
+    let reason = data.navigation_health_reason_mask;
+    Some(if reason & FUSION_HEALTH_REASON_NAV_UNUSABLE != 0 {
+        "At replay end, navigation did not pass its health limits. Inspect the measurement diagnostics."
+    } else if reason & FUSION_HEALTH_REASON_GNSS_REJECTING != 0 {
+        "At replay end, GNSS position or velocity updates were being rejected. Inspect the measurement diagnostics."
+    } else if reason & FUSION_HEALTH_REASON_GNSS_STALE != 0 {
+        "At replay end, navigation was continuing without recent accepted GNSS updates."
+    } else {
+        "At replay end, navigation reported degraded health. Inspect the measurement diagnostics."
+    })
 }
 
 /// Loaded CSV text with a content identity computed once, outside UI redraws.

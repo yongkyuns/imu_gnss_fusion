@@ -14,11 +14,13 @@ directory.
 The script packages one dataset directory. It does not update browser or CI
 manifest lists by itself.
 
-Packaging and hosted validation accept the 14-column GNSS layout and its
-17-column velocity-covariance extension. The package manifest records the actual
-columns. Missing velocity fields may be `NaN`; required position, accuracy and
-time fields remain finite. See [](../data-and-simulation.md) for units and
-availability semantics.
+Packaging and hosted validation accept the 13 required GNSS columns and optional
+columns identified by name, including the existing 14/17-column layouts. Legacy
+`heading_rad` means course for display; only `independent_heading_rad` supplies
+an independent car-heading prior. The package manifest records the actual
+columns. Missing velocity and angle fields may be `NaN`; required position,
+accuracy and time fields remain finite. See [](../data-and-simulation.md) for
+units and availability semantics.
 
 ## Packaging iOS Recordings
 

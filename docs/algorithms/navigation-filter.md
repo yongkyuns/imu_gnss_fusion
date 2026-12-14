@@ -58,7 +58,7 @@ time derivative. No numerical derivative or symbolic package is used at runtime.
 | `measurement::antenna_velocity` | $v^e+C_{ec}(\omega_{ec}^c\times r_A^c)$ | Earth-relative gyro rate and shared gyro noise. |
 | `measurement::rear_axle_velocity` | Lateral/vertical components of $C_{ce}v^e+\omega_{ec}^c\times r_R^c$ | Constraint at the rear axle, including longitudinal distance. |
 | `measurement::gyro_turn` | Forward/right components of $\omega_{ec}^c$ | Small transverse body-rate assumption; direct mounting-tilt sensitivity in an ideal vertical-axis turn. |
-| `measurement::gravity_initialization` | $g^e+C_{es}(\bar f_s+b_f)$ | One validated stationary likelihood at startup. |
+| `measurement::gravity_initialization` | $g^e+C_{es}(\bar f_s+b_f)$ | One validated stationary likelihood for a supplied local prior. |
 
 Each model supplies its value, full 21-column state Jacobian and six-column
 sample-noise Jacobian. The physical gyro-turn model includes gyro-correction

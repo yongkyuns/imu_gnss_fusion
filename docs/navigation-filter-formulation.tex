@@ -10,6 +10,9 @@
 \setlength{\parindent}{1em}
 \setlength{\parskip}{3pt}
 \setlength{\emergencystretch}{2em}
+\clubpenalty=10000
+\widowpenalty=10000
+\brokenpenalty=10000
 \setlist{leftmargin=1.5em,itemsep=2pt,topsep=4pt}
 \newcolumntype{Y}{>{\raggedright\arraybackslash}X}
 \newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
@@ -90,7 +93,7 @@ envelope in which it is supported. Slip and suspension or road motion must
 fall within the characterized constraint-error model or be excluded by the
 applicability rule.
 
-\subsection{Design provenance and scope}
+\subsection{Design basis and scope}
 
 The notation, ECEF sensor-attitude mechanization, additive IMU corrections and
 automotive observation structure follow Open Aided Navigation (OAN)
@@ -900,6 +903,25 @@ For an ideal vertical-axis turn, the mounting block above supplies no direct
 twist information; joint priors and additional motion determine what can be
 inferred indirectly. No Euler-angle field is artificially frozen.
 
+\paragraph{Turn excitation.}
+Applicability also requires evidence of sustained axial rotation. Let
+$\bar\omega_3=\m e_3\tr\hat{\bw}_{ec}^{\,c}$ be evaluated from a
+completed physical gyro-mean window of duration $T$. Its state and raw-gyro
+Jacobians follow from \eqref{eq:turnH} by replacing $\m E_T$ with
+$\m e_3\tr$; denote them $\m H_3$ and $\m D_3$. Define
+\begin{equation}
+ \sigma_s^2=\m H_3\m P\m H_3\tr,\qquad
+ \sigma_\nu^2=\m D_3\m Q_\omega\m D_3\tr/T .
+\end{equation}
+The standard-deviation bound $\sigma_s+\sigma_\nu$ remains conservative
+when the current state and past gyro mean have unknown cross-covariance.
+A subsequent interval is eligible only when
+$|\bar\omega_3|-k(\sigma_s+\sigma_\nu)$ exceeds the declared minimum
+turn rate, with $k$ defining the confidence policy. An instantaneous rate
+threshold alone would select noise excursions. The observation itself still
+uses its original physical aperture and shared noise factor. This excitation
+test does not prove the transverse-body-rate assumptions.
+
 
 \subsection{GNSS time-offset Jacobian}
 
@@ -1191,7 +1213,190 @@ Factorization alone does not establish that bound.
 \section{Initialization and measurement timing}
 \label{sec:initial}
 
-\subsection{A single initialization prior}
+\subsection{Gravity and motion acquisition}
+
+Automatic acquisition determines sensor tilt from one qualified stationary
+IMU interval and sensor yaw from a subsequent measured change in velocity.
+It solves the full rotation before creating a local navigation distribution.
+An identity rotation with a small-angle correction is not a global initializer.
+No stationary receiver course or reference trajectory supplies heading.
+
+The quiet interval requires evidence from speed, force magnitude and angular
+rate. A further consistency test compares successive disjoint gyro means. If
+their durations are $T_0,T_1$ and centre times are $c_0,c_1$, white gyro noise
+and random-walk correction give the difference covariance
+\begin{equation}
+ \m S_\omega=\m Q_\omega(T_0^{-1}+T_1^{-1})
+ +\m Q_{b_\omega}\{c_1-c_0-(T_0+T_1)/6\}.
+\end{equation}
+The second term follows by integrating the Brownian covariance over the two
+windows. A squared Mahalanobis test with this full covariance rejects an
+incompatible candidate without conditioning the navigation state. Constant
+body rate and sufficiently gradual body motion can remain indistinguishable
+from gyro correction drift; statistical compatibility alone is not proof of rest.
+
+Let $t_0$ denote the fixed orientation reference epoch. The gyro integration
+$\m A(t)=\m C_{s_0s(t)}$ remains expressed in the original sensor reference axes.
+Let
+\begin{equation}
+ \m E(t)=\Exp\{\sk{\wie^e}(t-t_0)\}.
+\end{equation}
+For a velocity-comparison span $[t_a,t_b]$, define
+\begin{align}
+ \m\alpha&=\int_{t_a}^{t_b}\m A(t)(\fraw+\m b_f)\,dt,\\
+ \m\beta&=\m E(t_b)\m v_b^e-\m E(t_a)\m v_a^e
+ -\int_{t_a}^{t_b}\m E(t)
+   \{\m g^e(\m x^e)-\sk{\wie^e}\m v^e\}\,dt.
+ \label{eq:acquisitionvectors}
+\end{align}
+Here the endpoint velocities refer to the IMU; antenna and rear-axle geometry
+use the same rigid-body maps as the subsequent navigation observations.
+The vectors obey
+$\m C_{e_0s_0}\m\alpha=\m\beta$. The stationary mean also supplies
+$\m C_{e_0s_0}\bar{\fraw}\parallel-\m g_0^e$.
+The nominal accelerometer correction is initially zero, so the nominal
+corrected quiet force equals $\bar{\fraw}$; its correction uncertainty is
+retained in the shared factor below.
+Gravity therefore fixes two orientation directions and the horizontal
+velocity change fixes the remaining yaw direction when it is informative.
+
+For two non-collinear vectors $\m a,\m b$, construct
+\begin{equation}
+ \m z=\frac{\m a}{\|\m a\|},\qquad
+ \m p=(\m I-\m z\m z\tr)\m b,\qquad
+ \m x=\frac{\m p}{\|\m p\|},\qquad
+ \m y=\m z\times\m x,\qquad
+ \m B(\m a,\m b)=[\m x\;\m y\;\m z].
+\end{equation}
+The full-angle solution is
+\begin{equation}
+ \m C_{e_0s_0}=\m B(-\m g_0^e,\m\beta)
+                    \m B(\bar{\fraw},\m\alpha)\tr,\qquad
+ \m C_{es}(t_b)=\m E(t_b)\tr\m C_{e_0s_0}\m A(t_b).
+ \label{eq:acquisitionrotation}
+\end{equation}
+This construction includes inverted installations. If the two vectors are
+nearly collinear, the computed yaw uncertainty prevents a local start.
+A longer wait alone is not evidence of yaw information. The velocity span may
+restart at a later receiver epoch while retaining the original gravity,
+relative-attitude, correction and clock uncertainty. Only the unaccepted
+velocity increment is discarded; no new stationary observation is invented.
+
+The stored integration initially uses
+$\m b_\omega^0=-\bar{\wraw}$. For a candidate
+$\m R=\m C_{e_0s_0}$, the Earth-rate correction is
+$\m e_s=\m R\tr\wie^e$, so
+$\hat{\m b}_\omega=\m b_\omega^0+\m e_s$. With stored sensitivities
+$\m J_\omega$ and $\m J_\alpha$, the corrected preintegration is
+\begin{equation}
+ \m A\simeq\m K\m A^0,\qquad
+ \m K=\Exp\{\sk{\m J_\omega\m e_s}\},\qquad
+ \m\alpha\simeq\m\alpha^0+\m J_\alpha\m e_s .
+ \label{eq:acquisitionearth}
+\end{equation}
+This is a first-order bias correction about the stored integration, rather
+than exact reintegration. Its truncation error must remain small over the
+supported acquisition duration. Constant-rate quaternion rotation and
+trapezoidal specific-force integration are second order in the physical
+aperture duration. The slowly varying Earth/gravity contribution in
+\eqref{eq:acquisitionvectors} uses endpoint trapezoidal quadrature over each
+bounded comparison span.
+
+For an unknown installation, rear-point velocity determines the initial car
+course. The initial direction of travel, forward or reverse, must be specified
+because velocity alone leaves a $180^\circ$ car-heading ambiguity. Negligible
+rear-point lateral velocity is the same physical assumption used by the
+running constraint. Car bank and pitch retain finite prior uncertainty; neither
+is imposed as a recurring zero-angle observation. Then
+$\m C_{cs}=\m C_{ec}\tr\m C_{es}$. A supplied mounting instead retains its
+own mean and uncertainty.
+
+With nonzero lever means, orientation and car course jointly determine the
+velocity corrections. Their bounded nonlinear solve is
+$(\m R,\chi)=\mathcal F(\m R,\chi;\m u)$ on
+$\mathrm{SO}(3)\times S^1$, where $\m u$ collects the physical inputs.
+For local variations
+$d\m\xi=\col(d\bpsi_{e_0\tilde e_0},d\chi)$, the derivative is
+\begin{equation}
+ (\m I-\m F_{\xi})\,d\m\xi=\m F_u\,d\m u.
+ \label{eq:acquisitionimplicit}
+\end{equation}
+The same derivative includes the quiet gyro's Earth-rate dependence.
+The input likelihoods are consumed once; fixed-point iterations do not perform
+repeated covariance updates.
+
+\subsection{Acquisition Jacobians and covariance}
+
+For a normalized vector $\m u=\m a/\|\m a\|$,
+\begin{equation}
+ d\m u=\frac{\m I-\m u\m u\tr}{\|\m a\|}\,d\m a.
+\end{equation}
+The basis derivatives in \eqref{eq:acquisitionrotation} are consequently
+\begin{align}
+ d\m p&=(\m I-\m z\m z\tr)d\m b
+ -(d\m z\,\m z\tr+\m z\,d\m z\tr)\m b,\\
+ d\m x&=\frac{\m I-\m x\m x\tr}{\|\m p\|}d\m p,\qquad
+ d\m y=d\m z\times\m x+\m z\times d\m x,\\
+ d\m C&=d\m B_e\,\m B_s\tr+\m B_e\,d\m B_s\tr,\qquad
+ d\bpsi=\operatorname{vee}
+ \left\{\frac{d\m C\m C\tr-(d\m C\m C\tr)\tr}{2}\right\}.
+ \label{eq:acquisitionbasisjac}
+\end{align}
+Here $\operatorname{vee}(\sk{\m a})=\m a$. For one physical aperture
+of duration $h$, let $\m f=\fraw+\m b_f$ and
+$\m\omega=\wraw+\m b_\omega^0$. The stored recurrences are
+\begin{equation}
+ \m A_+=\m A\Exp\{\sk{\m\omega h}\},\qquad
+ \m\alpha_+=\m\alpha+\tfrac h2(\m A+\m A_+)\m f .
+\end{equation}
+Define $\m\Gamma_A=h\m A\m J_l(\m\omega h)$, where $\m J_l$ is
+the left Jacobian of $\mathrm{SO}(3)$. The temporary relative-attitude error
+$d\m\theta$ is left-sided and expressed in the original sensor axes. Its
+directional recurrences are
+\begin{align}
+ d\m\theta_+&=d\m\theta+
+   \m\Gamma_A(d\m b_\omega+d\m\nu_\omega),\\
+ d\m\alpha_+&=d\m\alpha
+ -\tfrac h2\{\sk{\m A\m f}+\sk{\m A_+\m f}\}\,d\m\theta
+ +\tfrac h2(\m A+\m A_+)(d\m b_f+d\m\nu_f)\notag\\
+ &\quad-\tfrac h2\sk{\m A_+\m f}\m\Gamma_A
+       (d\m b_\omega+d\m\nu_\omega).
+\end{align}
+Correction and clock driving noise use the same positive midpoint factors as
+the navigation prediction. Differentiating \eqref{eq:acquisitionearth} gives
+\begin{equation}
+ d\m\theta_A=\m K\,d\m\theta_{A^0}
+ +\m J_l(\m J_\omega\m e_s)\m J_\omega\,d\m e_s,
+ \qquad d\m e_s=\m R\tr\sk{\wie^e}\,d\bpsi_{e_0\tilde e_0}.
+\end{equation}
+The force correction differentiates the corresponding affine expression.
+The quiet force represents its corrected mean at $t_0$; its frozen error
+contains $d\m b_f(t_0)$, quiet mean noise and residual physical acceleration.
+It remains correlated with the initial accelerometer correction. The original
+gravity-position and clock errors remain tied to their acquisition epoch,
+separately from later velocity baselines. Later driving noise cannot alter
+those past inputs.
+
+The initial joint covariance is formed by mapping independent physical source
+columns through \eqref{eq:acquisitionimplicit} and
+\eqref{eq:acquisitionbasisjac}. The quiet six-axis mean has covariance
+$\m Q_{\rm imu}/T_g$ plus declared residual-acceleration uncertainty. Its
+accelerometer/gyro correlation is retained. At the terminal epoch,
+\begin{equation}
+ d\chi=\frac{-v_E\,dv_N+v_N\,dv_E}{v_N^2+v_E^2},\qquad
+ d\bpsi_c=\m C_{ce}(d\bpsi_e-d\bpsi_{ec}).
+\end{equation}
+Here $v_N,v_E$ denote the terminal rear-point velocity components used for
+course, including the rigid-body velocity correction.
+The terminal receiver velocity appears in velocity, sensor-yaw and
+mounting-yaw rows through the same columns. It is not copied into an independent
+heading observation. Lever-arm and timing sources are likewise shared with
+position and velocity. If the receiver epoch lies within an IMU aperture, its
+retained six input-noise columns also propagate the unused remainder before
+normal navigation begins. The actual derived yaw variance is retained; an
+acquisition uncertainty limit only decides when the local state may start.
+
+\subsection{Stationary refinement of a supplied local prior}
 
 The initial distribution consists of one nominal state and one joint covariance.
 They describe bias, mounting, timing and geometric uncertainty.
@@ -1232,12 +1437,13 @@ measurement.
 
 \subsection{Mounting entry and coarse alignment}
 
-The local filter requires a supplied attitude/mounting prior within its
-validated convergence basin. Sensor heading and mounting yaw are part of that
-prior, with their actual uncertainty. Course from one GNSS velocity is not
-heading at rest and is ambiguous under reversing or sideslip.
-A wide or multimodal initial orientation requires a different initialization
-model; it is outside the local approximation developed here.
+The local filter requires an attitude/mounting prior within its validated
+convergence region. Automatic acquisition constructs that prior using
+\eqref{eq:acquisitionrotation}; an external prior must satisfy the same local
+condition. Sensor heading and mounting yaw retain their actual uncertainty.
+Course from one GNSS velocity is not heading at rest and is ambiguous under
+reversing or sideslip. Multimodal uncertainty in the initial direction of car
+travel requires an explicit hypothesis rather than a narrow Gaussian prior.
 
 Coarse alignment refines the supplied prior using the same joint interval
 filter and full accepted gain as normal operation. It is a lifecycle and

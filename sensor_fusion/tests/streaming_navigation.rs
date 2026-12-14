@@ -1,11 +1,11 @@
 //! Acquisition-time scheduler tests through the public streaming facade.
 //!
-//! A supplied joint prior avoids mixing bootstrap assumptions with scheduling
-//! invariants. The direct navigation filter is the reference for event ordering;
-//! its equations have independent symbolic/theoretical tests elsewhere.
+//! Scheduler tests use a supplied joint prior and compare event ordering with
+//! the direct navigation filter. Automatic alignment tests use independently
+//! generated physical motion; true rotations are used only for assertions.
 
 use sensor_fusion::navigation::covariance::Udu;
-use sensor_fusion::navigation::math::{self, Car, Ned, Rotation, Sensor, Vector3};
+use sensor_fusion::navigation::math::{self, Car, Ecef, Ned, Rotation, Sensor, Vector3};
 use sensor_fusion::navigation::prediction::{self, ImuInput};
 use sensor_fusion::navigation::{
     ConstraintValidity, GnssObservation, ImuInterval, MeasurementCovariance, NavigationFilter,
@@ -22,6 +22,9 @@ fn fixture(
     assert!(epoch_s.is_finite());
     let mut config = Config::default();
     config.timing.buffer_latency_s = latency_s;
+    // Scheduler and local gravity-prior tests supply a local installation prior.
+    // Automatic global alignment has its own end-to-end tests below.
+    config.initialization.mount_mode = sensor_fusion::MountMode::Manual(Rotation::identity());
     config.constraints.rear_axle = false;
     config.constraints.gyro_turn = false;
     config.filter.noise.bias_clock =
@@ -502,6 +505,49 @@ fn health_uses_reported_car_attitude_with_sensor_mount_cross_covariance() {
 }
 
 #[test]
+fn rejected_gnss_position_remains_degraded_when_velocity_and_later_imus_are_accepted() {
+    use sensor_fusion::{FUSION_HEALTH_REASON_GNSS_REJECTING, FusionState};
+
+    let (config, state, prior, raw) = fixture(0., 0., 0.);
+    let mut stream = SensorFusion::from_prior(config, state, prior, 0.).unwrap();
+    assert_eq!(stream.process_imu(imu(0.01, raw)).error, None);
+    let mut inconsistent = fix(0.015);
+    inconsistent.lat_deg = 0.001; // About 111 m with a metre-scale position prior.
+    assert_eq!(stream.process_gnss(inconsistent).error, None);
+    assert_eq!(stream.process_imu(imu(0.02, raw)).error, None);
+    let report = stream.diagnostics().unwrap();
+    assert!(report.diagnostics.blocks[0].present);
+    assert!(!report.diagnostics.blocks[0].accepted);
+    assert!(report.diagnostics.blocks[1].accepted);
+
+    for time in [0.02, 0.03, 0.04] {
+        if time > 0.02 {
+            assert_eq!(stream.process_imu(imu(time, raw)).error, None);
+            assert!(!stream.diagnostics().unwrap().diagnostics.blocks[0].present);
+        }
+        let health = stream.health();
+        assert_eq!(health.state, FusionState::Degraded);
+        assert!(health.degraded);
+        assert!(health.navigation_usable);
+        assert_ne!(health.reason_mask & FUSION_HEALTH_REASON_GNSS_REJECTING, 0);
+        assert_eq!(health.metrics.recent_gnss_issue_count, 1);
+    }
+
+    // A clean receiver result clears the input-health issue without a reset,
+    // while the same state and covariance continue through the next aperture.
+    assert_eq!(stream.process_gnss(fix(0.045)).error, None);
+    assert_eq!(stream.process_imu(imu(0.05, raw)).error, None);
+    let report = stream.diagnostics().unwrap();
+    assert!(report.diagnostics.blocks[..2].iter().all(|b| b.accepted));
+    let health = stream.health();
+    assert!(!health.degraded);
+    assert!(health.navigation_usable);
+    assert_eq!(health.reason_mask & FUSION_HEALTH_REASON_GNSS_REJECTING, 0);
+    assert_eq!(health.metrics.recent_gnss_issue_count, 0);
+    assert_eq!(stream.navigation().unwrap().epoch_s(), 0.05);
+}
+
+#[test]
 fn conflicting_fix_in_one_aperture_is_reported_without_blocking_later_input() {
     let (config, state, prior, raw) = fixture(0., 1., 0.);
     let mut stream = SensorFusion::from_prior(config, state, prior, 0.).unwrap();
@@ -523,11 +569,11 @@ fn conflicting_fix_in_one_aperture_is_reported_without_blocking_later_input() {
     assert_eq!(stream.navigation().unwrap().epoch_s(), 0.04);
 }
 
-fn automatic_bootstrap(tilt: f32, height: f32, gyro_intensity: f32) -> (SensorFusion, ImuInput) {
-    automatic_bootstrap_with_velocity(tilt, height, gyro_intensity, VelocityMode::ThreeDimensional)
+fn local_bootstrap(tilt: f32, height: f32, gyro_intensity: f32) -> (SensorFusion, ImuInput) {
+    local_bootstrap_with_velocity(tilt, height, gyro_intensity, VelocityMode::ThreeDimensional)
 }
 
-fn automatic_bootstrap_with_velocity(
+fn local_bootstrap_with_velocity(
     tilt: f32,
     height: f32,
     gyro_intensity: f32,
@@ -834,7 +880,7 @@ fn refreshed_gravity_uses_the_selected_windows_actual_mean_variance() {
 
 #[test]
 fn gravity_is_a_once_only_mount_prior_with_exact_delayed_start_epoch() {
-    let (mut stream, _) = automatic_bootstrap(0.08, 1.5, 1e-5);
+    let (mut stream, _) = local_bootstrap(0.08, 1.5, 1e-5);
     let mount = stream.mount_q_cs().unwrap().quaternion().into_array();
     let tilt = 2. * mount[1].atan2(mount[0]);
     assert!((tilt - 0.08).abs() < 0.003, "gravity-derived tilt {tilt}");
@@ -875,8 +921,8 @@ fn gravity_is_a_once_only_mount_prior_with_exact_delayed_start_epoch() {
 fn bootstrap_lever_velocity_retains_independent_pre_epoch_gyro_uncertainty() {
     let height = 1.5;
     let q_gyro = 1e-4;
-    let (quiet, _) = automatic_bootstrap(0., height, 0.);
-    let (noisy, _) = automatic_bootstrap(0., height, q_gyro);
+    let (quiet, _) = local_bootstrap(0., height, 0.);
+    let (noisy, _) = local_bootstrap(0., height, q_gyro);
     let quiet_variance = quiet.navigation().unwrap().covariance().variances();
     let noisy_variance = noisy.navigation().unwrap().covariance().variances();
     // At lat/lon zero, the antenna lever is radial (ECEF +X), so the two
@@ -894,8 +940,8 @@ fn bootstrap_lever_velocity_retains_independent_pre_epoch_gyro_uncertainty() {
 
 #[test]
 fn horizontal_bootstrap_retains_the_unobserved_vertical_velocity_prior() {
-    let (complete, _) = automatic_bootstrap(0., 0., 0.);
-    let (horizontal, _) = automatic_bootstrap_with_velocity(0., 0., 0., VelocityMode::Horizontal);
+    let (complete, _) = local_bootstrap(0., 0., 0.);
+    let (horizontal, _) = local_bootstrap_with_velocity(0., 0., 0., VelocityMode::Horizontal);
     let complete_variance = complete.navigation().unwrap().covariance().variances();
     let horizontal_variance = horizontal.navigation().unwrap().covariance().variances();
     // The configured initial NED velocity prior is 1 m²/s² per axis. At the
@@ -1103,4 +1149,278 @@ fn horizontal_velocity_gate_uses_two_degrees_of_freedom() {
     assert!((velocity.normalized_innovation_squared - 15.).abs() < 0.01);
     assert!(!velocity.accepted);
     assert!(stream.diagnostics().unwrap().diagnostics.blocks[0].accepted);
+}
+
+/// Independent analytic trajectory: stationary for three seconds, then constant
+/// ECEF acceleration along the car's forward axis. The sensor can be upside
+/// down with arbitrary mounting yaw. Neither truth rotation is an input prior.
+fn straight_alignment_sample(
+    time: f64,
+    accelerate: bool,
+    heading: f32,
+    mount: Rotation<Car, Sensor>,
+) -> (ImuSample, GnssSample, Rotation<Ecef, Sensor>) {
+    let start = math::geodetic_to_ecef(43_f64.to_radians(), -79_f64.to_radians(), 150.).unwrap();
+    let q_en = math::ned_to_ecef(43_f64.to_radians(), -79_f64.to_radians()).unwrap();
+    let q_nc =
+        Rotation::<Ned, Car>::new([(heading / 2.).cos(), 0., 0., (heading / 2.).sin()]).unwrap();
+    let q_ec = q_en.compose(&q_nc);
+    let q_es = q_ec.compose(&mount);
+    let forward = q_ec.rotate(Vector3::new(1., 0., 0.)).into_array();
+    let moving = if accelerate { (time - 3.).max(0.) } else { 0. };
+    let position = math::Position::<Ecef>::from_array(core::array::from_fn(|i| {
+        start[i] + f64::from(forward[i]) * moving * moving
+    }));
+    let velocity = forward.map(|x| x * (2. * moving) as f32);
+    let lla = math::ecef_to_geodetic(position).unwrap();
+    let q_ne = math::ned_to_ecef(lla[0], lla[1]).unwrap().inverse();
+    let receiver = GnssSample {
+        t_s: time,
+        lat_deg: lla[0].to_degrees(),
+        lon_deg: lla[1].to_degrees(),
+        height_m: lla[2],
+        vel_ned_mps: q_ne.rotate(Vector3::from_array(velocity)),
+        pos_std_m: Vector::from_array([1., 1., 2.]),
+        vel_std_mps: Vector::from_array([0.05; 3]),
+        heading_rad: None,
+        ..fix(time)
+    };
+    // The IMU sample is the aperture mean. Midpoint kinematics are exact for
+    // this constant acceleration; gravity curvature is negligible over 25 m.
+    let midpoint = if accelerate {
+        (time - 0.005 - 3.).max(0.)
+    } else {
+        0.
+    };
+    let midpoint_position =
+        core::array::from_fn(|i| start[i] + f64::from(forward[i]) * midpoint * midpoint);
+    let midpoint_velocity = forward.map(|x| x * (2. * midpoint) as f32);
+    let acceleration = if accelerate && time > 3. {
+        forward.map(|x| 2. * x)
+    } else {
+        [0.; 3]
+    };
+    let gravity = prediction::gravity(math::Position::from_array(midpoint_position)).0;
+    let [wx, wy, wz] = math::EARTH_RATE.into_array();
+    let [vx, vy, vz] = midpoint_velocity;
+    let coriolis = [wy * vz - wz * vy, wz * vx - wx * vz, wx * vy - wy * vx];
+    let specific_force_e =
+        core::array::from_fn(|i| acceleration[i] - gravity[i] + 2. * coriolis[i]);
+    let gyro_bias = [0.001, -0.002, 0.0015];
+    let earth_s = q_es.inverse().rotate(math::EARTH_RATE);
+    let raw = ImuSample {
+        t_s: time,
+        accel_mps2: q_es.inverse().rotate(Vector3::from_array(specific_force_e)),
+        gyro_radps: Vector3::from_array(core::array::from_fn(|i| earth_s[i] + gyro_bias[i])),
+    };
+    (raw, receiver, q_es)
+}
+
+fn upside_down_mount() -> Rotation<Car, Sensor> {
+    let yaw = Rotation::<Car, Car>::new([0.9_f32.cos(), 0., 0., 0.9_f32.sin()]).unwrap();
+    let pitch = Rotation::<Car, Car>::new([0.085_f32.cos(), 0., -0.085_f32.sin(), 0.]).unwrap();
+    let roll = Rotation::<Car, Sensor>::new([1.475_f32.cos(), 1.475_f32.sin(), 0., 0.]).unwrap();
+    yaw.compose(&pitch).compose(&roll)
+}
+
+fn quaternion_distance_rad(a: [f32; 4], b: [f32; 4]) -> f64 {
+    let dot = a
+        .iter()
+        .zip(b)
+        .map(|(x, y)| f64::from(*x) * f64::from(y))
+        .sum::<f64>();
+    let na = a.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>().sqrt();
+    let nb = b.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>().sqrt();
+    2. * (dot.abs() / (na * nb)).clamp(0., 1.).acos()
+}
+
+#[test]
+fn automatic_alignment_does_not_invent_heading_from_stationary_gravity() {
+    let mut stream = SensorFusion::with_config(Config::default()).unwrap();
+    for step in 0..=800 {
+        let time = f64::from(step) * 0.01;
+        let (raw, receiver, _) = straight_alignment_sample(time, false, 1.2, upside_down_mount());
+        assert_eq!(stream.process_imu(raw).error, None);
+        if step % 50 == 0 {
+            assert_eq!(stream.process_gnss(receiver).error, None);
+        }
+        assert!(
+            stream.navigation().is_none(),
+            "gravity at rest cannot identify yaw"
+        );
+    }
+}
+
+#[test]
+fn automatic_alignment_uses_gravity_then_velocity_change_for_global_sensor_yaw() {
+    for heading in [-2.1, 0.7, 2.8] {
+        let mount = upside_down_mount();
+        let mut stream = SensorFusion::with_config(Config::default()).unwrap();
+        let mut started = false;
+        for step in 0..=800 {
+            let time = f64::from(step) * 0.01;
+            let (raw, receiver, truth_q_es) = straight_alignment_sample(time, true, heading, mount);
+            assert_eq!(stream.process_imu(raw).error, None);
+            if step % 50 != 0 {
+                continue;
+            }
+            assert_eq!(stream.process_gnss(receiver).error, None);
+            let Some(filter) = stream.navigation() else {
+                continue;
+            };
+            assert!(
+                time > 3. && time <= 8.,
+                "alignment requires moving excitation after gravity"
+            );
+            let state = filter.state();
+            let sensor_error = quaternion_distance_rad(
+                state.q_es.quaternion().into_array(),
+                truth_q_es.quaternion().into_array(),
+            );
+            let mount_error = quaternion_distance_rad(
+                state.q_cs.quaternion().into_array(),
+                mount.quaternion().into_array(),
+            );
+            assert!(
+                sensor_error < 0.002,
+                "heading={heading}, sensor angle error={sensor_error}"
+            );
+            assert!(
+                mount_error < 0.002,
+                "heading={heading}, mounting angle error={mount_error}"
+            );
+            assert!(state.b_f.as_vector().iter().all(|x| x.abs() < 0.01));
+            for (actual, bias) in state
+                .b_omega
+                .as_vector()
+                .iter()
+                .zip([0.001, -0.002, 0.0015])
+            {
+                assert!(
+                    (actual + bias).abs() < 2e-5,
+                    "quiet gyro bias and Earth rate must be separated"
+                );
+            }
+            let covariance = filter.covariance().to_covariance();
+            assert!(
+                (6..9).any(|row| (15..18).any(|column| covariance[(row, column)].abs() > 1e-5)),
+                "sensor and mounting attitude share the same alignment information"
+            );
+            // Car heading is atan2(v_E,v_N), using the same receiver velocity as
+            // the navigation prior. Its analytic covariance with that velocity
+            // must survive the sensor/mount coordinate conversion.
+            let solution = stream.solution().unwrap();
+            let [vn, ve, _] = solution.velocity_n.into_array();
+            let speed_squared = vn * vn + ve * ve;
+            let expected = [-ve, vn].map(|v| 0.05_f32.powi(2) * v / speed_squared);
+            for (axis, expected) in expected.into_iter().enumerate() {
+                let actual = solution.covariance[(3 + axis, 8)];
+                assert!(
+                    (actual - expected).abs() < 2e-5,
+                    "velocity/heading cross covariance axis={axis}: actual={actual}, expected={expected}"
+                );
+            }
+            started = true;
+            break;
+        }
+        assert!(
+            started,
+            "forward acceleration must resolve sensor yaw within five seconds"
+        );
+    }
+}
+
+fn independent_unit_noise(seed: &mut u64) -> f32 {
+    // Sum of twelve independent uniforms: deterministic, zero mean, unit variance.
+    (0..12)
+        .map(|_| {
+            *seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (((*seed >> 32) as u32 as f64 + 0.5) / 4_294_967_296.0) as f32
+        })
+        .sum::<f32>()
+        - 6.
+}
+
+#[test]
+fn gyro_turn_requires_observable_sustained_rotation_before_conditioning_mount_tilt() {
+    let dt = 0.01_f64;
+    let (mut config, truth, _, _) = fixture(0., 0., 0.);
+    config.constraints.gyro_turn = true;
+    config.constraints.rear_axle = false;
+    // Exercise a sensor whose single-sample noise exceeds the turn-rate floor,
+    // independently of the illustrative runtime profile's future tuning.
+    let mut intensity = config.filter.noise.imu.intensity();
+    for axis in 3..6 {
+        intensity[(axis, axis)] = 2.5e-5;
+    }
+    config.filter.noise.imu = SpectralDensity::correlated(intensity).unwrap();
+    let mut diagonal = [1e-6; 21];
+    diagonal[15..18].fill(0.05_f32.powi(2));
+    diagonal[18..21].fill(0.);
+    let prior = Udu::from_diagonal(Vector::from_array(diagonal)).unwrap();
+    let mut stream = SensorFusion::from_prior(config, truth, prior, 0.).unwrap();
+    let q_en = math::ned_to_ecef(0., 0.).unwrap();
+    let mut seed = 0x3dd9_7b2a_840f_681c;
+    let noise_std = (config.filter.noise.imu.intensity()[(3, 3)] / dt as f32).sqrt();
+    let mut quiet_rows = 0;
+    let mut turning_rows = 0;
+    let mut quiet_variance = [0.; 3];
+    for step in 0..=1500 {
+        let time = f64::from(step) * dt;
+        let yaw = 0.15 * (time - 10.).max(0.) as f32;
+        let q_es = q_en.compose(
+            &Rotation::<Ned, Sensor>::new([(yaw / 2.).cos(), 0., 0., (yaw / 2.).sin()]).unwrap(),
+        );
+        let mut gyro = q_es.inverse().rotate(math::EARTH_RATE).into_array();
+        if time > 10. {
+            gyro[2] += 0.15;
+        }
+        for axis in &mut gyro {
+            *axis += noise_std * independent_unit_noise(&mut seed);
+        }
+        let raw = ImuSample {
+            t_s: time,
+            gyro_radps: Vector3::from_array(gyro),
+            accel_mps2: q_es.inverse().rotate(-prediction::gravity(truth.x_e).0),
+        };
+        assert_eq!(stream.process_imu(raw).error, None);
+        if let Some(report) = stream.diagnostics() {
+            if time <= 10. {
+                quiet_rows += usize::from(report.diagnostics.blocks[3].present);
+            } else {
+                turning_rows += usize::from(report.diagnostics.blocks[3].accepted);
+            }
+        }
+        if step == 1000 {
+            quiet_variance.copy_from_slice(
+                &stream
+                    .navigation()
+                    .unwrap()
+                    .covariance()
+                    .variances()
+                    .as_slice()[15..18],
+            );
+        }
+    }
+    assert_eq!(
+        quiet_rows, 0,
+        "instantaneous gyro noise does not establish a planar turn"
+    );
+    for (initial, after) in diagonal[15..18].iter().zip(quiet_variance) {
+        assert!(
+            (after - initial).abs() < 1e-7,
+            "stationary noise cannot calibrate mounting tilt"
+        );
+    }
+    assert!(
+        turning_rows > 200,
+        "sustained physical rotation should admit the gyro-turn observation"
+    );
+    let final_variance = stream.navigation().unwrap().covariance().variances();
+    for axis in 0..2 {
+        assert!(
+            final_variance[15 + axis] < 0.8 * quiet_variance[axis],
+            "a supported turn supplies mounting tilt information"
+        );
+    }
 }

@@ -23,13 +23,20 @@ pub struct GenericGnssSample {
     pub vel_ned_mps: [f64; 3],
     pub pos_std_m: [f64; 3],
     pub vel_std_mps: [f64; 3],
-    pub heading_rad: Option<f64>,
+    /// Course or held course from the legacy `heading_rad` CSV column.
+    /// Display data only: this does not establish car heading at rest.
+    pub course_rad: Option<f64>,
+    /// Independently measured car heading, for example from dual antennas.
+    /// Only the explicitly named CSV column can supply this prior.
+    pub independent_heading_rad: Option<f64>,
     /// Optional full-covariance terms in NE,ND,ED order, in m²/s².
     /// Legacy diagonal-covariance CSVs supply three zeros.
     pub velocity_covariance_offdiag: [f64; 3],
 }
 
 impl GenericGnssSample {
+    /// Decode the legacy positional layout. Its optional angle is course,
+    /// never an independent heading. Named extensions use the CSV parser.
     pub fn from_numeric_row(row: &[f64]) -> Result<Self> {
         if ![13, 14, 17].contains(&row.len()) {
             bail!(
@@ -44,7 +51,8 @@ impl GenericGnssSample {
             vel_ned_mps: [row[4], row[5], row[6]],
             pos_std_m: [row[7], row[8], row[9]],
             vel_std_mps: [row[10], row[11], row[12]],
-            heading_rad: row.get(13).copied().filter(|value| value.is_finite()),
+            course_rad: row.get(13).copied().filter(|value| value.is_finite()),
+            independent_heading_rad: None,
             velocity_covariance_offdiag: if row.len() == 17 {
                 [row[14], row[15], row[16]]
             } else {
@@ -92,10 +100,89 @@ pub fn load_imu_samples(dir: &Path) -> Result<Vec<GenericImuSample>> {
 }
 
 pub fn load_gnss_samples(dir: &Path) -> Result<Vec<GenericGnssSample>> {
-    read_rows_allowed(&dir.join("gnss.csv"), &[13, 14, 17])?
-        .iter()
-        .map(|row| GenericGnssSample::from_numeric_row(row))
-        .collect()
+    let path = dir.join("gnss.csv");
+    let text =
+        fs::read_to_string(&path).with_context(|| format!("failed to read {}", path.display()))?;
+    parse_gnss_csv_text(&text, &path.display().to_string())
+}
+
+/// Common native/browser reader. Optional angles are identified by their
+/// column names so a legacy course cannot silently become a heading prior.
+pub(crate) fn parse_gnss_csv_text(text: &str, label: &str) -> Result<Vec<GenericGnssSample>> {
+    const REQUIRED: [&str; 13] = [
+        "t_s",
+        "lat_deg",
+        "lon_deg",
+        "height_m",
+        "vn_mps",
+        "ve_mps",
+        "vd_mps",
+        "pos_std_n_m",
+        "pos_std_e_m",
+        "pos_std_d_m",
+        "vel_std_n_mps",
+        "vel_std_e_mps",
+        "vel_std_d_mps",
+    ];
+    let mut lines = text.lines();
+    let header = lines.next().with_context(|| format!("{label} is empty"))?;
+    let columns: Vec<_> = header.split(',').map(str::trim).collect();
+    if !columns.starts_with(&REQUIRED) {
+        bail!("{label} must begin with the 13 GNSS position/velocity columns");
+    }
+    let mut course = None;
+    let mut heading = None;
+    let mut covariance = [None; 3];
+    for (index, name) in columns.iter().enumerate().skip(REQUIRED.len()) {
+        let slot = match *name {
+            "heading_rad" | "course_rad" => &mut course,
+            "independent_heading_rad" => &mut heading,
+            "vel_cov_ne_m2ps2" => &mut covariance[0],
+            "vel_cov_nd_m2ps2" => &mut covariance[1],
+            "vel_cov_ed_m2ps2" => &mut covariance[2],
+            _ => bail!("{label} has unknown GNSS column {name}"),
+        };
+        if slot.replace(index).is_some() {
+            bail!("{label} repeats GNSS column {name}");
+        }
+    }
+    let covariance_columns = covariance.iter().flatten().count();
+    if covariance_columns != 0 && covariance_columns != 3 {
+        bail!("{label} must supply all three velocity covariance cross terms");
+    }
+    let mut samples = Vec::new();
+    for (line_index, line) in lines.enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let row = line
+            .split(',')
+            .map(|value| {
+                value.trim().parse::<f64>().with_context(|| {
+                    format!("{label}:{} contains a non-numeric field", line_index + 2)
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        if row.len() != columns.len() {
+            bail!(
+                "{label}:{} expected {} columns",
+                line_index + 2,
+                columns.len()
+            );
+        }
+        let mut sample = GenericGnssSample::from_numeric_row(&row[..REQUIRED.len()])?;
+        let angle = |column: Option<usize>| {
+            column
+                .map(|index| row[index])
+                .filter(|value| value.is_finite())
+        };
+        sample.course_rad = angle(course);
+        sample.independent_heading_rad = angle(heading);
+        sample.velocity_covariance_offdiag =
+            covariance.map(|column| column.map_or(0.0, |index| row[index]));
+        samples.push(sample);
+    }
+    Ok(samples)
 }
 
 pub fn load_reference_attitude_samples(dir: &Path) -> Result<Vec<GenericReferenceRpySample>> {
@@ -204,7 +291,7 @@ pub fn fusion_gnss_sample(sample: GenericGnssSample) -> GnssSample {
         vel_ned_mps: Vector3::from_array(sample.vel_ned_mps.map(|x| x as f32)),
         pos_std_m: Vector::from_array(sample.pos_std_m.map(|x| x as f32)),
         vel_std_mps: Vector::from_array(sample.vel_std_mps.map(|x| x as f32)),
-        heading_rad: sample.heading_rad.map(|x| x as f32),
+        heading_rad: sample.independent_heading_rad.map(|x| x as f32),
         velocity_mode,
         velocity_covariance_ned,
     }
@@ -333,12 +420,16 @@ fn write_gnss_csv(path: &Path, samples: &[GenericGnssSample]) -> Result<()> {
     let full_covariance = samples
         .iter()
         .any(|s| s.velocity_covariance_offdiag != [0.0; 3]);
+    let independent_heading = samples.iter().any(|s| s.independent_heading_rad.is_some());
     write!(
         w,
         "t_s,lat_deg,lon_deg,height_m,vn_mps,ve_mps,vd_mps,pos_std_n_m,pos_std_e_m,pos_std_d_m,vel_std_n_mps,vel_std_e_mps,vel_std_d_mps,heading_rad"
     )?;
     if full_covariance {
         write!(w, ",vel_cov_ne_m2ps2,vel_cov_nd_m2ps2,vel_cov_ed_m2ps2")?;
+    }
+    if independent_heading {
+        write!(w, ",independent_heading_rad")?;
     }
     writeln!(w)?;
     for s in samples {
@@ -358,7 +449,7 @@ fn write_gnss_csv(path: &Path, samples: &[GenericGnssSample]) -> Result<()> {
             s.vel_std_mps[0],
             s.vel_std_mps[1],
             s.vel_std_mps[2],
-            s.heading_rad.unwrap_or(f64::NAN)
+            s.course_rad.unwrap_or(f64::NAN)
         )?;
         if full_covariance {
             write!(
@@ -368,6 +459,9 @@ fn write_gnss_csv(path: &Path, samples: &[GenericGnssSample]) -> Result<()> {
                 s.velocity_covariance_offdiag[1],
                 s.velocity_covariance_offdiag[2]
             )?;
+        }
+        if independent_heading {
+            write!(w, ",{}", s.independent_heading_rad.unwrap_or(f64::NAN))?;
         }
         writeln!(w)?;
     }
@@ -417,6 +511,91 @@ fn read_rows_allowed(path: &Path, columns: &[usize]) -> Result<Vec<Vec<f64>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const GNSS_BASE_HEADER: &str = "t_s,lat_deg,lon_deg,height_m,vn_mps,ve_mps,vd_mps,pos_std_n_m,pos_std_e_m,pos_std_d_m,vel_std_n_mps,vel_std_e_mps,vel_std_d_mps";
+    const GNSS_BASE_ROW: &str = "1,43,-79,120,0,0,0,3,3,5,0.5,0.6,0.7";
+
+    #[test]
+    fn legacy_course_never_supplies_a_stationary_heading_prior() {
+        for (columns, values, course) in [
+            ("", "", None),
+            (",heading_rad", ",0", Some(0.0)),
+            (",course_rad", ",-2.36", Some(-2.36)),
+            (
+                ",heading_rad,vel_cov_ne_m2ps2,vel_cov_nd_m2ps2,vel_cov_ed_m2ps2",
+                ",1.4,0.04,0,0",
+                Some(1.4),
+            ),
+        ] {
+            let csv = format!("{GNSS_BASE_HEADER}{columns}\n{GNSS_BASE_ROW}{values}\n");
+            let samples = parse_gnss_csv_text(&csv, "legacy.csv").unwrap();
+            assert_eq!(samples[0].course_rad, course);
+            assert_eq!(samples[0].independent_heading_rad, None);
+            assert_eq!(fusion_gnss_sample(samples[0]).heading_rad, None);
+        }
+    }
+
+    #[test]
+    fn independent_heading_is_selected_by_name_and_preserves_absence() {
+        // This has the same column count as a legacy course file. The header,
+        // rather than the count or a finite angle, establishes its meaning.
+        let csv = format!(
+            "{GNSS_BASE_HEADER},independent_heading_rad\n\
+             {GNSS_BASE_ROW},0\n{GNSS_BASE_ROW},NaN\n"
+        );
+        let samples = parse_gnss_csv_text(&csv, "independent.csv").unwrap();
+        assert_eq!(samples[0].course_rad, None);
+        assert_eq!(fusion_gnss_sample(samples[0]).heading_rad, Some(0.0));
+        assert_eq!(fusion_gnss_sample(samples[1]).heading_rad, None);
+
+        let csv = format!(
+            "{GNSS_BASE_HEADER},independent_heading_rad,heading_rad,vel_cov_ne_m2ps2,vel_cov_nd_m2ps2,vel_cov_ed_m2ps2\n\
+             {GNSS_BASE_ROW},1.25,-2.36,0.04,0,0\n"
+        );
+        let sample = parse_gnss_csv_text(&csv, "independent.csv").unwrap()[0];
+        assert_eq!(sample.course_rad, Some(-2.36));
+        let receiver = fusion_gnss_sample(sample);
+        assert_eq!(receiver.heading_rad, Some(1.25));
+        assert_eq!(receiver.velocity_covariance_ned.unwrap()[(0, 1)], 0.04);
+
+        // Two angle columns that both claim course would be ambiguous.
+        let duplicate = format!("{GNSS_BASE_HEADER},heading_rad,course_rad\n{GNSS_BASE_ROW},0,1\n");
+        assert!(parse_gnss_csv_text(&duplicate, "duplicate.csv").is_err());
+    }
+
+    #[test]
+    fn exported_independent_heading_round_trips_without_changing_legacy_course() {
+        let csv = format!("{GNSS_BASE_HEADER},heading_rad\n{GNSS_BASE_ROW},-2.36\n");
+        let mut sample = parse_gnss_csv_text(&csv, "legacy.csv").unwrap()[0];
+        let path = std::env::temp_dir().join(format!(
+            "navigation-independent-heading-{}.csv",
+            std::process::id()
+        ));
+        write_gnss_csv(&path, &[sample]).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            !text
+                .lines()
+                .next()
+                .unwrap()
+                .contains("independent_heading_rad")
+        );
+        sample.independent_heading_rad = Some(1.25);
+        sample.velocity_covariance_offdiag = [0.04, 0., 0.];
+        write_gnss_csv(&path, &[sample]).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let restored = parse_gnss_csv_text(&text, "exported.csv").unwrap()[0];
+        assert_eq!(restored.course_rad, sample.course_rad);
+        assert_eq!(
+            restored.independent_heading_rad,
+            sample.independent_heading_rad
+        );
+        assert_eq!(
+            restored.velocity_covariance_offdiag,
+            sample.velocity_covariance_offdiag
+        );
+    }
 
     #[test]
     fn generic_receiver_schema_preserves_horizontal_covariance_and_missing_speed() {

@@ -1,7 +1,8 @@
 # Algebra migration probes
 
 `baseline.rs` targets navigation commit
-`2cc28efef6d483f1523d84a278f788fa4f7be362`; `migrated.rs` supplies typed inputs.
+`2cc28efef6d483f1523d84a278f788fa4f7be362`; `migrated.rs` supplies typed inputs
+for migration `2ce83b82e5792a78460e3136ecde77ba4ed75bb3`.
 Both call the same streaming methods with identical scalar values. These are
 link-only `no_std` entrypoints, without a board vector table or memory map.
 They are not firmware to flash onto a device.
@@ -10,7 +11,13 @@ The report is in
 [`docs/algebra-migration-performance.md`](../../../docs/algebra-migration-performance.md).
 `host_profiles.csv` retains all samples from both CPU-pinned profiles,
 including each warmup pair. The `profile` column distinguishes no LTO with 16
-codegen units from fat LTO with one unit. Each path ran 20,000 steps.
+codegen units from fat LTO with one unit. Each path ran 20,000 steps. These
+samples predate startup fix `97a82901187b2be75c3025cdab1dcc155522e341`; they do
+not measure the later integrated facade or its added startup state.
+The report's **After startup integration** section contains a separate current
+object-size and fat-LTO linked-footprint comparison. That linked comparison uses
+the same probe sources against main `97a8290` and the integrated typed branch;
+it does not replace the historical host samples.
 
 With Python 3.11+, Rust's `thumbv7em-none-eabihf` target, GNU `size`/`nm`, and
 cached Cargo dependencies available, build against two manifests:

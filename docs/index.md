@@ -20,7 +20,7 @@ The public GitHub Pages site has two entry points:
 - [interactive visualizer](https://yongkyuns.github.io/imu_gnss_fusion/): the wasm web app at the site root.
 - documentation: this Sphinx/Furo site under `/docs/`.
 
-The runtime accepts physical IMU interval means in sensor axes and GNSS position/velocity. One ECEF navigation filter estimates mounting, additive IMU corrections, clock offset and installed geometry. Applications supply a joint prior or use the qualified local startup path; coarse alignment and navigation retain the same state and covariance.
+The runtime accepts physical IMU interval means in sensor axes and GNSS position/velocity. One ECEF navigation filter estimates mounting, additive IMU corrections, clock offset and installed geometry. Applications supply a joint prior or obtain one from stationary gravity followed by informative IMU/GNSS motion; subsequent coarse alignment and navigation retain the same state and covariance.
 
 ```{figure} _static/screenshots/web-visualizer-overview.png
 :alt: Browser visualizer showing replay plots and a map trace.
@@ -99,6 +99,7 @@ data/hosted-datasets
 
 testing
 development/symbolic-validation
+development/recorded-noise-profile
 development/ci
 development/datasets
 development/embedded-performance

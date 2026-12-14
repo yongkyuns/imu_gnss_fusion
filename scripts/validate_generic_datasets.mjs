@@ -322,18 +322,32 @@ async function readOptionalReplayCsv(replayDir, name) {
   return readReplayCsv(replayDir, name);
 }
 
+function validGnssHeader(columns) {
+  const required = GNSS_HEADER.split(",").slice(0, 13);
+  const optional = columns.slice(required.length);
+  const fields = new Set(optional);
+  const covariance = GNSS_COVARIANCE_COLUMNS.split(",");
+  const covarianceCount = covariance.filter((name) => fields.has(name)).length;
+  const allowed = new Set(["heading_rad", "course_rad", "independent_heading_rad", ...covariance]);
+  return required.every((name, index) => columns[index] === name)
+    && fields.size === optional.length
+    && optional.every((name) => allowed.has(name))
+    && !(fields.has("heading_rad") && fields.has("course_rad"))
+    && (covarianceCount === 0 || covarianceCount === covariance.length);
+}
+
 export async function validateCsv(text, filePath, expectedHeader, allowHeadingNan) {
   const lines = text.trimEnd().split(/\r?\n/);
   const isGnss = expectedHeader === GNSS_HEADER;
-  const extendedGnssHeader = `${GNSS_HEADER},${GNSS_COVARIANCE_COLUMNS}`;
-  if (lines[0] !== expectedHeader && !(isGnss && lines[0] === extendedGnssHeader)) {
+  const columns = lines[0].split(",");
+  if (!(isGnss ? validGnssHeader(columns) : lines[0] === expectedHeader)) {
     throw new Error(`${filePath} header mismatch`);
   }
   if (lines.length < 2) {
     throw new Error(`${filePath} must contain at least one data row`);
   }
 
-  const expectedCols = lines[0].split(",").length;
+  const expectedCols = columns.length;
   let prevTime = -Infinity;
   for (let i = 1; i < lines.length; i += 1) {
     if (!lines[i].trim()) continue;
@@ -343,7 +357,8 @@ export async function validateCsv(text, filePath, expectedHeader, allowHeadingNa
     }
     for (let col = 0; col < cols.length; col += 1) {
       const value = cols[col].trim();
-      const optionalHeading = allowHeadingNan && col === (isGnss ? 13 : cols.length - 1);
+      const optionalHeading = allowHeadingNan
+        && ["heading_rad", "course_rad", "independent_heading_rad"].includes(columns[col]);
       const optionalVelocity = isGnss && [4, 5, 6, 10, 11, 12].includes(col);
       if ((optionalHeading || optionalVelocity) && value.toLowerCase() === "nan") {
         continue;

@@ -703,6 +703,9 @@ mod tests {
                 .collect(),
         };
         let mut data = PlotData {
+            navigation_initialized: true,
+            navigation_degraded: true,
+            navigation_health_reason_mask: sensor_fusion::FUSION_HEALTH_REASON_GNSS_REJECTING,
             navigation_cmp_att: vec![dense_trace()],
             navigation_meas_gyro: vec![dense_trace()],
             navigation_road_event_motion: vec![dense_trace()],
@@ -711,6 +714,11 @@ mod tests {
 
         decimate_for_transport(&mut data, WEB_TRANSPORT_MAX_POINTS_PER_TRACE);
 
+        assert!(data.navigation_initialized && data.navigation_degraded);
+        assert_eq!(
+            data.navigation_health_reason_mask,
+            sensor_fusion::FUSION_HEALTH_REASON_GNSS_REJECTING
+        );
         assert!(data.navigation_cmp_att[0].points.len() > WEB_TRANSPORT_MAX_POINTS_PER_TRACE);
         assert!(data.navigation_cmp_att[0].points.len() <= WEB_TRANSPORT_DETAIL_POINTS_PER_TRACE);
         assert!(data.navigation_meas_gyro[0].points.len() <= WEB_TRANSPORT_MAX_POINTS_PER_TRACE);
