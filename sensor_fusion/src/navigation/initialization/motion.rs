@@ -1234,11 +1234,8 @@ mod tests {
             .unwrap();
             let q_ec = truth.q_en * q_nc;
             let q_es = q_ec * truth.q_cs;
-            let rate_c = Vector3::<Car>::new(
-                roll_rate,
-                yaw_rate * roll.sin(),
-                yaw_rate * roll.cos(),
-            );
+            let rate_c =
+                Vector3::<Car>::new(roll_rate, yaw_rate * roll.sin(), yaw_rate * roll.cos());
             let rate_derivative = Vector3::<Car>::new(
                 roll_acceleration,
                 0.12 * roll.sin() + yaw_rate * roll.cos() * roll_rate,
