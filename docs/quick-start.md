@@ -85,6 +85,12 @@ motion assumptions. The defaults are a starting profile for evaluation.
 contract and [Initialization](algorithms/initialization.md) explains the startup
 requirements.
 
+By default, vehicle constraints have a scheduled update opportunity every
+10 IMU intervals, approximately 10 Hz for a 100 Hz IMU. Every IMU interval still
+propagates, and GNSS timing is independent of this setting. The
+[demo guide](tools/visualizer.md#set-the-vehicle-constraint-update-rate) shows
+where to change the stride and compare runs.
+
 Pass physical IMU interval means to `process_imu` and receiver fixes to
 `process_gnss`. Keep sensor axes, units, acquisition timestamps, and missing
 velocity components intact at the adapter boundary. Inspect `Update.error`,

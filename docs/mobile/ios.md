@@ -45,10 +45,12 @@ receiver course at rest is not a heading observation. A trip that begins moving
 without a gravity qualification interval needs a supplied prior. Mounting must
 remain rigid during acquisition and subsequent navigation.
 
-The alignment snapshot exposes `tiltReady` and `yawReady` separately. Both must
-be true for `coarseReady`; neither replaces the separate `navigationUsable`
-health result. Gravity supplies the initial sensor tilt, while qualified
-gyro-turn observations refine mounting tilt after startup. Follow the same
+The alignment snapshot exposes the current `tiltReady` and `yawReady` criteria
+separately. Both must pass together to complete coarse alignment. `coarseReady`
+records that completion and remains true, while the current criteria can later
+change as uncertainty changes. `navigationUsable` is a separate health result.
+Gravity supplies the initial sensor tilt, while qualified gyro-turn
+observations refine mounting tilt after startup. Follow the same
 [initialization rules](../algorithms/initialization.md) in Swift presentation as
 in the Rust runtime.
 

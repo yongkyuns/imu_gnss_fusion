@@ -1,14 +1,20 @@
 # Replay performance validation
 
-This check measures CSV parsing, navigation updates, full-rate road analysis,
-plot construction and transport decimation. Core kernel timing and embedded
-stack qualification are covered in [](embedded-performance.md).
+This historical comparison measures CSV parsing, navigation updates, full-rate
+road analysis, plot construction and transport decimation at the source and
+library revisions named below. The timings and recorded-data outcomes predate
+the current constraint cadence; they are not measurements of the latest replay
+or a guarantee that rerunning current defaults reproduces the same trajectory.
+Use the [current replay guide](../tools/visualizer.md) for operation and
+[constraint cadence](../runtime-state-and-persistence.md#constraint-cadence) for
+the updated runtime contract. Core kernel timing and embedded stack
+qualification are covered in [](embedded-performance.md).
 
 ## Replay changes
 
-Road analysis now shares one nominal `NavigationMotion` snapshot, corrected car
-motion, car-frame velocity and horizontal speed. Full covariance is constructed
-only for retained plot epochs. The iOS FFI likewise uses nominal motion for
+The measured change made road analysis share one nominal `NavigationMotion`
+snapshot, corrected car motion, car-frame velocity and horizontal speed. Full
+covariance is constructed only for retained plot epochs. The iOS FFI likewise uses nominal motion for
 navigation snapshots and covariance marginals for mounting progress.
 
 The covered-parking recording produces 201,709 committed road-analysis samples.
@@ -60,7 +66,8 @@ prevent cross-checkout cache reuse.
 | Transport decimation | 0.104 s | 0.063 s | 0.088 s |
 | Total, excluding validation export | **74.163 s** | **11.056 s** | **17.864 s** |
 
-The complete replay is 6.71 times faster; the event loop is 6.87 times faster.
+In this comparison, the complete replay is 6.71 times faster; the event loop is
+6.87 times faster.
 Nominal output reuse removes another 6.69 seconds from the event loop after core
 optimization. These are single-run observations on a shared host, not worst-case
 execution times. Parsing and decompression are unchanged code paths; their small
@@ -122,7 +129,7 @@ motion trace lengths differ by one point, and a few nearly tied diagnostic
 correlations exchange rank. The exact same-core consumer comparison establishes
 that output caching and vector ownership changes do not cause these differences.
 
-## Recorded-data acceptance gates
+## Recorded-data acceptance results at the measured revision
 
 The existing release regression command is:
 
@@ -131,17 +138,17 @@ cargo test -p fusion_tools --release --test navigation_recorded --locked \
   -- --ignored --nocapture
 ```
 
-The four tests cover default startup on nine recordings, controlled installation
-convergence on those nine recordings, and detailed default-startup tracking
-bounds for covered parking and the large-mount stop-go recording. The controlled
+At the measured revision, the four tests covered default startup on nine
+recordings, controlled installation convergence on those nine recordings, and
+detailed default-startup tracking bounds for covered parking and the large-mount stop-go recording. The controlled
 installation experiment uses a mature reference prior plus the same five-degree
 roll perturbation in every recording; it is distinct from autonomous startup.
 Recorded reference estimates are comparison signals, not independent field
-ground truth. Acceptance bounds and filter settings remain unchanged.
+ground truth. The comparison kept acceptance bounds and filter settings unchanged.
 
-All four tests passed against the final typed, `std`-enabled core and pinned SDK,
+All four tests passed against the measured typed, `std`-enabled core and pinned SDK,
 using the unchanged test source in a minimal release harness. The actual replay
-modules also pass 33 unit checks, both replay-equivalence tests and all 11 mobile
+modules also passed 33 unit checks, both replay-equivalence tests and all 11 mobile
 FFI checks. Both nine-recording loops completed:
 
 | Recording | Default initialization epoch, s | Largest tail tilt in controlled experiment, degrees |

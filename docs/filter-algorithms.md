@@ -23,9 +23,14 @@ covariance.
 
 The {download}`mathematical formulation PDF <navigation-filter-formulation.pdf>`
 and {download}`LaTeX source <navigation-filter-formulation.tex>` contain the
-complete derivations. The pages above explain the implemented baseline and
-connect the equations to the code; no external reference repository is needed
-to follow them.
+per-interval reference derivations. The pages above connect those equations to
+the code and explain the current default
+[sparse constraint schedule](algorithms/navigation-filter.md#constraint-cadence).
+Every raw IMU interval predicts the state and covariance; valid vehicle
+constraints are evaluated every ten consumed intervals by default. Their
+representative weighting is an approximation to the per-interval likelihood.
+GNSS keeps its own acquisition timing. No external reference repository is
+needed to follow the formulation.
 
 ## Connect the model to an application
 

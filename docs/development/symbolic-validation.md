@@ -102,6 +102,14 @@ The suite checks the following expectations:
 - Positive covariance directions across large single-precision dynamic range.
 - Common-noise correlation and invariance under semantic row permutation.
 
+The reference-model comparisons use stride 1 to check the physical likelihood
+at each interval. Separate `pseudo_cadence` tests check the sparse schedule,
+per-family eligible duration, joint correction with coincident GNSS, and rollback
+of a failed step. Their constant-turn information test isolates independent
+constraint noise; it does not claim full sampling-rate invariance when dynamics,
+shared sensor noise, or observation gates change. See
+[constraint cadence and noise scaling](../algorithms/navigation-filter.md#noise-and-rate-semantics).
+
 The `Navigation mathematics and synthetic scenarios` CI job runs these checks
 and retains the comparison report. The normal Rust jobs run the production tests
 as part of workspace validation.
@@ -132,7 +140,8 @@ model's motion and sampling assumptions.
 
 The release-mode recorded gate runs the same public facade and
 `Config::default()` used by the demo. Every raw IMU aperture and receiver fix
-is retained. Reference outputs are loaded separately for comparison and never
+is retained for prediction or its own observation epoch; vehicle constraints
+use the configured stride. Reference outputs are loaded separately for comparison and never
 supply initialization or a filter update.
 
 All nine recordings must initialize and complete without a runtime error.
@@ -167,8 +176,8 @@ when velocity and later IMU updates are accepted.
 
 The numerical results and plots in this section were recorded with the startup
 fix in [revision `97a8290`](https://github.com/yongkyuns/imu_gnss_fusion/commit/97a82901187b2be75c3025cdab1dcc155522e341).
-They are retained as a historical comparison. Later algebra, covariance, and
-readiness changes can alter exact values and completion times. Run the
+They are retained as a historical comparison. Later algebra, covariance,
+readiness, and constraint-cadence changes can alter exact values and completion times. Run the
 recorded-data command in [Testing](../testing.md) for the current checkout;
 the owning tests define its acceptance bounds. In particular, current
 [coarse-alignment completion](../algorithms/initialization.md) requires

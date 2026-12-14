@@ -65,6 +65,13 @@ The actual computed covariance is retained at startup rather than replaced
 with that limit. Initial prior uncertainty is supplied separately through
 `prior_std` or the complete joint covariance.
 
+With sparse constraint updates, the facade accumulates turn angle across
+consecutive eligible IMU intervals. That pending angle counts toward readiness
+only when the scheduled gyro-turn block is accepted. Invalidation or rejection
+clears the pending angle without adding it to accepted excitation. The default
+stride therefore does not count skipped intervals as separately accepted
+observations.
+
 The transition from `Phase::CoarseAlignment` to `Phase::Navigation` changes
 neither observation equations nor gain. GNSS, rear-axle constraints and qualified
 turn observations use the full joint state in both phases. A small diagonal
@@ -335,8 +342,16 @@ attitude and measured-mean noise. The lower confidence bound must exceed
 The bound uses the sum of state-projected and mean-noise standard deviations.
 This remains conservative without assuming independence between the current
 state and the previous gyro mean. An isolated noisy sample cannot by itself
-qualify a sustained turn. Accepted observations still use each original IMU
-aperture, its actual duration and its shared-noise factor.
+qualify a sustained turn.
+
+Qualification and [constraint cadence](navigation-filter.md#constraint-cadence)
+have separate roles. Qualification determines which intervals are eligible.
+`filter.pseudo_measurement_stride` selects when an eligible constraint is
+evaluated; its default is every tenth consumed interval. The selected observation
+uses that original aperture, its actual duration and its shared-noise factor.
+Elapsed eligible time changes only the independent constraint covariance.
+Every IMU interval still propagates the navigation state. The earlier gravity
+and motion acquisition also continues to use every physical input aperture.
 
 Turn qualification establishes excitation. The configured motion assumptions
 must separately support small transverse body rates. Applications with vehicle,

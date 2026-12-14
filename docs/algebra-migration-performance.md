@@ -13,6 +13,12 @@ historical `SensorFusion` size must not be used to budget the updated facade.
 The separate **After startup integration** section records the later object-size
 and linked-image comparison against main `97a8290`.
 
+All later sections are historical follow-up comparisons at their named source
+and library revisions. They do not measure the current constraint cadence or
+latest object layouts. The [algebra cleanup measurements](algebra-api-performance.md)
+retain subsequent linked-size evidence; [algebra and typed quantities](algebra-migration.md)
+and [architecture](architecture.md) describe the current implementation.
+
 The host timing harness exercises `NavigationFilter::step` directly. It covers
 prediction, joint covariance construction, constraints, and GNSS conditioning;
 it does not time the streaming facade's startup or its new sustained-turn
@@ -231,7 +237,7 @@ startup fix integrated. The baseline sources came directly from that Git
 revision. Source hashes were recorded for each measured version; each version
 remained unchanged during its associated validation runs.
 
-### Current object storage
+### Object storage after the startup integration
 
 A small consumer imported both implementations and compared `size_of` on the
 same `x86_64-unknown-linux-gnu` host. All nine measured types match:
@@ -253,7 +259,7 @@ The new startup state increases the facade's size relative to the historical
 they exclude temporary stack frames and do not establish a complete embedded
 memory budget.
 
-### Current Cortex-M4 linked footprint
+### Cortex-M4 linked footprint after the startup integration
 
 The existing paired probe builder was rerun against these two source trees
 with `--fat-lto`, the same compiler, `thumbv7em-none-eabihf`, optimization level
@@ -275,7 +281,7 @@ The existing matrix inverse remained unchanged.
 | Read-only aggregate | 230,706 | 231,362 | 229,706 |
 | `.data` / `.bss` | 0 / 0 | 0 / 0 | 0 / 0 |
 
-The final integrated probe is **1,000 bytes smaller than current main, a 0.433%
+The final integrated probe is **1,000 bytes smaller than `97a8290`, a 0.433%
 reduction**. The two-call-site cleanup removed 1,656 bytes relative to the
 intermediate result, including the 1,592-byte standalone cosine body. The
 standalone sine routine remains in use by the left Jacobian, which evaluates

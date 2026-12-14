@@ -34,6 +34,11 @@ interval each mean represents. Instantaneous samples, overlapping means, and
 interval means have different noise relationships; changing a filename cannot
 make them interchangeable. See [API and conventions](api-and-conventions.md).
 
+Keep exporting every physical IMU interval when changing the runtime's
+[vehicle-constraint stride](tools/visualizer.md#set-the-vehicle-constraint-update-rate).
+That setting schedules constraint observations within the filter; the CSV
+sampling and each row's represented interval remain unchanged.
+
 ### GNSS samples
 
 `gnss.csv` begins with these 13 required columns, in this order:

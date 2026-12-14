@@ -24,6 +24,8 @@ result stays visible until the next evaluation succeeds.
 2. Wait for replay to finish. The recording label identifies the result now
    shown. The default wide layout places **Car heading** and **Mount pitch**
    beside the geographic map, with the shared timeline below.
+   If the app restores a different layout, select **Layout → Reset layout**
+   and **Plots → Default plots**, then close **Recording** before continuing.
 3. Move across either plot to inspect the same time on the map and other plots.
    Click to pin that time, move the pointer away, then press **Esc** to follow it
    again.
@@ -32,9 +34,6 @@ result stays visible until the next evaluation succeeds.
    clears the selection.
 5. Pin an interesting point and open **Inspect update** to examine the nearby
    measurement diagnostics. Use **±3σ** to show modeled uncertainty where available.
-
-The app restores display preferences. To match the walkthrough, select
-**Layout → Reset layout** and **Plots → Default plots**, then close **Recording**.
 
 ```{raw} html
 <figure class="demo-animation">
@@ -166,6 +165,24 @@ The app saves plot selection and order, layout, panel sizes, layers, map
 coloring, and uncertainty visibility on this device. Run data, pending filter
 settings, the baseline, and inspection time are session state. Browser theme
 and map-provider choices are saved separately.
+
+### Set the vehicle-constraint update rate
+
+Open **Configure → Navigation filter → Qualified vehicle constraints** and edit
+**Pseudo measurement stride [IMU intervals]**. This positive integer sets the
+number of IMU intervals between scheduled rear-axle and gyro-turn observation
+opportunities. The default is **10**, or approximately **10 Hz** with a 100 Hz
+IMU. A smaller value schedules these observations more often; **1** uses every
+interval. Motion qualification and measurement rejection can reduce the rate of
+accepted updates.
+
+Every physical IMU interval still propagates state and covariance, and GNSS
+fixes are processed at their own physical epochs. Keep the original input
+samples and timestamps when changing this setting. To compare settings,
+[save the current run as a baseline](#compare-a-configuration-change) before
+selecting **Run with changes**. The
+[navigation formulation](../algorithms/navigation-filter.md#noise-and-rate-semantics)
+explains how the represented constraint duration determines its noise model.
 
 ## Baseline comparison and export
 

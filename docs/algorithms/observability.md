@@ -137,6 +137,15 @@ observations that use the same IMU sample. This is essential even when every
 individual residual looks reasonable. Independent scalar processing without
 those shared columns would produce a different uncertainty model.
 
+The [sparse constraint schedule](navigation-filter.md#constraint-cadence) uses
+one selected aperture to represent a longer eligible span. Its duration scaling
+changes only the independent constraint-noise covariance. It does not average
+skipped sensor samples or preserve their complete likelihood. Motion and
+sensitivity changes between scheduled opportunities can therefore change
+identification and statistical rejection. Evaluate the selected stride with
+the motion assumptions and noise profile; equal elapsed time alone does not
+establish equal information.
+
 White-noise duration conversion is also conditional on the physical process.
 Persistent sideslip, road bank, suspension motion or receiver smoothing does
 not become independent white noise when variance is divided by an interval.

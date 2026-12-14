@@ -77,6 +77,34 @@ the same prediction from the original prior without that receiver observation.
 can still contribute. The receiver fix is consumed by that attempt; it is not
 conditioned again at a different time.
 
+### Constraint cadence
+
+Prediction consumes every valid IMU interval. The core separately schedules
+rear-axle and gyro-turn observations using
+`Config.filter.pseudo_measurement_stride`, a `NonZeroU16` whose default is 10.
+The first opportunity is the tenth successfully consumed interval, followed by
+every tenth interval. At a regular 100 Hz input rate, that gives 10 constraint
+opportunities per second. Buffering changes when those intervals are processed,
+not which ones are selected. A failed core step advances neither the schedule
+nor its stored eligible durations.
+
+Both families share that schedule, but each accumulates its own contiguous
+eligible duration $T$. An interval that invalidates one family clears only that
+family's accumulated duration. At each scheduled opportunity, both durations
+are cleared after the successful step, including when a block fails its gate.
+Between opportunities, the core evaluates no constraint residual or Jacobian.
+GNSS processing continues in its own aperture throughout.
+
+When a family is due and eligible, its model uses the current interval of duration
+$h$. The independent constraint covariance is $\mathcal R h^2/T$, where
+$\mathcal R$ is that family's configured spectral density. The skipped intervals
+supply eligible duration, not stored residuals or Jacobians. This is a sparse
+representative approximation; it is not an exact average of their observations.
+The physical IMU, prior, latent-drive and receiver factors keep their original
+scaling. See the [navigation formulation](algorithms/navigation-filter.md) for
+the derivation and limits. Setting the stride to one selects every eligible
+interval and gives $T=h$.
+
 ## Invalid input and rejected likelihoods
 
 A *likelihood* is the information supplied by one measurement together with its
@@ -93,10 +121,10 @@ consequences:
 | Core epoch, model or numerical failure | The core step leaves its prior unchanged. In the streaming wrapper, the original error stops further interval processing. |
 | `ImuGap` after initialization | The missing interval is outside the supported model. The wrapper stops processing and requires a new justified initialization. |
 
-`NavigationFilter::step()` commits the state, covariance and epoch only after
-all calculations succeed. A `SensorFusion` call may drain several buffered
-intervals before encountering an error, so **a failed wrapper call does not
-imply that no earlier interval was committed**. Inspect `Update.error` and the
+`NavigationFilter::step()` commits the state, covariance, epoch and cadence
+bookkeeping only after all calculations succeed. A `SensorFusion` call may
+drain several buffered intervals before encountering an error, so **a failed
+wrapper call does not imply that no earlier interval was committed**. Inspect `Update.error` and the
 retained result's epoch together.
 
 ### Recoverable packet errors and a stopped stream
@@ -146,7 +174,13 @@ The two current readiness criteria are independent:
 | `yaw_ready` | The mounting yaw error standard deviation is at most 8 degrees. |
 | `coarse_ready()` | Both criteria hold at the same epoch. |
 
-These are mounting-error coordinates in car axes, as defined in
+Eligible gyro-turn intervals accumulate pending turn angle. That angle counts
+toward readiness only when the next scheduled gyro-turn block is accepted.
+Invalidation or rejection clears the pending credit. A non-due interval can
+therefore contribute pending excitation without producing a gyro-turn
+diagnostic. The pending angle alone does not change readiness before acceptance.
+
+The uncertainty thresholds use mounting-error coordinates in car axes, as defined in
 [frames and notation](algorithms/frames.md); they are not Euler-angle errors.
 `alignment_readiness()` reports the current tests. `mount_ready()` reports the
 latched transition from `CoarseAlignment` to `Navigation`, which occurs once
@@ -190,7 +224,9 @@ report the estimator's condition; they do not change its gates or covariance.
 Once a state exists, call `end_trip()` after input has ended to drain the remaining
 physical IMU intervals. This removes the intentional waiting latency. It adds no
 stationary observations, extrapolates no unmeasured interval and does not
-authorize a later sensor gap as known motion.
+authorize a later sensor gap as known motion. The normal constraint schedule
+continues during draining; flushing does not force an extra constraint update
+for an unfinished cadence period.
 
 If startup never completed, pending input can make `end_trip()` report
 `RequiresInitialization`. The [replay example](api-and-conventions.md#handle-updates-and-finish-a-stream)
@@ -209,5 +245,8 @@ and replay configuration are separate from navigation-state persistence.
 
 Implementation and regression sources:
 [`fusion.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/fusion.rs),
-[`fusion_types.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/fusion_types.rs)
-and [`streaming_navigation.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/tests/streaming_navigation.rs).
+[`fusion_types.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/fusion_types.rs),
+[`filter.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/filter.rs)
+and the regressions in
+[`streaming_navigation.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/tests/streaming_navigation.rs)
+and [`pseudo_cadence.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/tests/pseudo_cadence.rs).

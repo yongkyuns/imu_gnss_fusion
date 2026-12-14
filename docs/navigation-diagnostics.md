@@ -41,9 +41,9 @@ for the recovery contract.
 | 3 | `GyroTurn` | 2 | Transverse car angular rate under the turn-model assumptions. |
 
 Each `BlockDiagnostic` contains `present`, `accepted`, `dimension` and
-`normalized_innovation_squared`. Read `present` first. An absent GNSS velocity
-or inapplicable constraint has no statistical result; its default numeric
-fields do not mean that a zero residual was measured.
+`normalized_innovation_squared`. Read `present` first. An absent GNSS velocity,
+inapplicable constraint or constraint that is not yet due has no statistical
+result; its default numeric fields do not mean that a zero residual was measured.
 
 | Example result | Interpretation |
 | --- | --- |
@@ -51,9 +51,17 @@ fields do not mean that a zero residual was measured.
 | `present = true`, `accepted = true` | The physical block passed its gate and its scalar rows contributed. |
 | `present = true`, `accepted = false` | The block exceeded its gate. Prediction and other accepted blocks can still proceed. |
 
+With the default stride of ten, constraints are absent on the nine intervening
+intervals even when their applicability conditions hold. `present = false`
+alone cannot distinguish that schedule from inapplicability. Each family's
+eligible duration is tracked internally and affects its next scheduled block;
+the report does not expose that accumulator. GNSS presence follows receiver
+availability in the current aperture. See [constraint cadence](runtime-state-and-persistence.md#constraint-cadence).
+
 `accepted_rows` counts scalar rows from all accepted physical blocks. It does
-not count states, noise columns or matrix-update calls. `accepted_mask()` and
-`rejected_mask()` use the block indices above as bit positions.
+not count represented IMU intervals, states, noise columns or matrix-update
+calls. `accepted_mask()` and `rejected_mask()` use the block indices above as
+bit positions.
 
 ### Normalized innovation squared
 
@@ -69,7 +77,10 @@ $$
 Here $\mathbf S$ includes predicted-state uncertainty and all noise sources
 represented by the block's common factor. The implementation computes this
 quantity through the factored covariance, with explicit treatment of singular
-or invalid numerical inputs.
+or invalid numerical inputs. For a scheduled constraint, the independent error
+term uses its represented eligible duration; the shared physical noise terms
+are unchanged. A gate result therefore belongs to that scheduled observation,
+not to a separate test of every skipped interval.
 
 Each block is tested in its original common-noise coordinates, before applying
 previous accepted scalar innovations. The default chi-square thresholds

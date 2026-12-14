@@ -37,9 +37,9 @@ points use the same core. Direct callers also own lifecycle reporting: calling
 
 The `sensor_fusion` crate has fixed storage and no allocator dependency. Its
 construction configuration remains immutable. The top-level configuration has
-five owners: `filter` for physical noise and models, `initialization` for the
-starting distribution, `timing` for buffering, `constraints` for applicability,
-and `health` for output usability. See [API and conventions](api-and-conventions.md)
+five owners: `filter` for physical noise, models and constraint cadence,
+`initialization` for the starting distribution, `timing` for buffering,
+`constraints` for applicability, and `health` for output usability. See [API and conventions](api-and-conventions.md)
 for input units and configuration contracts.
 
 ## One state and its views
@@ -98,23 +98,33 @@ A successful `NavigationFilter::step()` performs this sequence:
 3. **Build the common noise factors.** The prior, the six IMU sample-noise
    coordinates and the continuous correction/clock drives feed the predicted
    error factor. Observation factors refer to those same source columns.
-4. **Evaluate and gate each available physical block.** GNSS position, available
-   GNSS velocity, rear-axle velocity and gyro-turn each have their own residual,
-   covariance and statistical gate. An inapplicable or rejected block contributes
-   no correction.
+4. **Evaluate and gate the participating physical blocks.** GNSS position and
+   available velocity are evaluated in their own aperture. Rear-axle velocity
+   and gyro-turn are evaluated only when eligible and due under the constraint
+   schedule. Each block has its own residual, covariance and statistical gate.
+   An inapplicable, unscheduled or rejected block contributes no correction.
 5. **Condition accepted rows one at a time.** Earlier scalar innovation
    directions remain available when processing later correlated rows. One
    accumulated 21-coordinate correction contains their combined contribution.
 6. **Reset error coordinates and commit.** The two rotation-error blocks are
    reset on the error factor, the factor is compressed once to $\mathbf P=\mathbf U\mathbf D\mathbf U^{\mathsf T}$, and
    the correction is injected into the predicted nominal state. The persistent
-   state, covariance and epoch change only after the full calculation succeeds.
+   state, covariance, epoch and constraint-schedule state change only after the
+   full calculation succeeds.
 
-GNSS uses its physical epoch within the predicted trajectory. Constraints use
-their integrated physical-interval models. The current implementation processes
-eligible constraints on each raw interval; observation availability determines
-which blocks participate. The [navigation formulation](algorithms/navigation-filter.md)
-gives the corresponding equations and assumptions.
+Prediction processes every IMU interval. `FilterConfig.pseudo_measurement_stride`
+schedules vehicle constraints every ten successfully consumed intervals by
+default. Between those opportunities, the core tracks eligible duration for
+each constraint family without evaluating its residual or Jacobian. GNSS remains
+associated with its own physical epoch and does not wait for this schedule.
+
+A scheduled constraint uses the selected interval's integrated model. Its
+independent error covariance reflects the accumulated eligible duration; the
+shared IMU and other common noise sources retain their physical-interval
+meaning. This sparse representative model does not average the skipped
+residuals. See [constraint cadence](runtime-state-and-persistence.md#constraint-cadence)
+for the lifecycle rules and the [navigation formulation](algorithms/navigation-filter.md)
+for its approximation and noise scaling.
 
 ### Why the noise columns are shared
 
@@ -163,7 +173,7 @@ stream; see [timing and lifecycle](runtime-state-and-persistence.md).
 | `navigation/state.rs` | Nominal state, local error order, additive corrections, left rotation injection and reset. |
 | `navigation/prediction.rs` | ECEF dynamics, Heun integration, compact analytic Jacobian blocks and within-interval evaluation. |
 | `navigation/measurement/` | Antenna position/velocity, rear-axle velocity, gyro-turn and startup gravity predictions and Jacobians. |
-| `navigation/filter.rs` | Common factor assembly, physical epochs, correlation, timing retry and commit. |
+| `navigation/filter.rs` | Common factor assembly, physical epochs, constraint cadence and eligible duration, correlation, timing retry and commit. |
 | `navigation/estimation.rs` | Physical-block gates, scalar innovation history, considered-parameter policy and diagnostics. |
 | `navigation/initialization/` and `initialization.rs` | Gravity orientation seed, gravity/motion acquisition and refinement of an existing local prior. |
 | `navigation/geodetic.rs` | Application frame names, WGS84 conversions and re-exported algebra types. |

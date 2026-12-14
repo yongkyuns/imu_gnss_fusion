@@ -20,8 +20,9 @@ the demo:
    intervals. Automatic startup installs a local prior before normal draining.
 3. [`navigation/filter.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/filter.rs)
    implements `NavigationFilter::step()`. It validates a contiguous interval,
-   predicts, assembles the shared noise factors, conditions the available
-   observations and commits a successful result.
+   predicts every interval, schedules eligible constraints, assembles the shared
+   noise factors, conditions the participating observations and commits a
+   successful result. GNSS retains its own physical aperture.
 4. [`navigation/estimation.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/estimation.rs)
    contains `ObservationBlock`, `ScalarConditioner` and `InnovationHistory`.
    It gates each physical block before consuming its accepted scalar rows,
@@ -42,8 +43,9 @@ All paths in this table are under `sensor_fusion/src/`.
 | --- | --- | --- |
 | What is estimated, and how is a correction applied? | [`navigation/state.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/state.rs) | `NominalState`, `ErrorIndex`, `inject()`, `reset_jacobian()`. |
 | How do samples propagate the state? | [`navigation/prediction.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/prediction.rs) | `ImuInput`, `Prediction`, `DensePrediction`, analytic Heun derivatives. |
+| When are vehicle constraints evaluated? | [`navigation/filter.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/filter.rs) | The consumed-interval schedule, separate eligible durations and independent constraint-noise scaling. |
 | What does an observation predict? | [`navigation/measurement/`](https://github.com/yongkyuns/imu_gnss_fusion/tree/main/sensor_fusion/src/navigation/measurement) | `Model<M>`, `Geometry`, separate GNSS, rear-axle, gyro-turn and gravity modules. |
-| Where are noise units, gates and estimated/considered choices defined? | [`navigation/config.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/config.rs) | `SpectralDensity`, `MeasurementCovariance`, `NoiseModel`, `InnovationGates`, `CalibrationPolicy`. |
+| Where are noise units, gates, cadence and estimated/considered choices defined? | [`navigation/config.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/config.rs) | `SpectralDensity`, `MeasurementCovariance`, `NoiseModel`, `InnovationGates`, `CalibrationPolicy`, `FilterConfig.pseudo_measurement_stride`. |
 | Where are gravity orientation and prior refinement defined? | [`navigation/initialization.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/initialization.rs) | `gravity_alignment()`, `GravityObservation`, `refine_gravity_prior_with_policy()`. |
 | How is an automatic starting orientation found? | [`navigation/initialization/motion.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/initialization/motion.rs) | `MotionAlignment`, bounded preintegration, candidate covariance and yaw acceptance. |
 | Where is coupled startup geometry differentiated? | [`navigation/initialization/motion/geometry.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/initialization/motion/geometry.rs) | Sensor orientation, car direction and lever geometry. |
@@ -92,6 +94,7 @@ Use the test that owns the behavior under investigation, then follow the
 | Equations and analytic derivatives | [`tools/navigation_validation/model.py`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/tools/navigation_validation/model.py), `verify.py` and `symbolic_reference.csv`. |
 | Prediction, observation models and correlated updates | [`sensor_fusion/tests/navigation_theory.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/tests/navigation_theory.rs). |
 | Buffered timing, startup, missing velocity and recovery | [`sensor_fusion/tests/streaming_navigation.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/tests/streaming_navigation.rs). |
+| Constraint cadence, eligible duration, unchanged GNSS timing and failed-step rollback | [`sensor_fusion/tests/pseudo_cadence.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/tests/pseudo_cadence.rs). |
 | Reporting covariance and frame transformations | [`sensor_fusion/tests/navigation_output.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/tests/navigation_output.rs). |
 | Startup and tracking against recorded reference CSVs | [`tools/tests/navigation_recorded.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/tools/tests/navigation_recorded.rs). |
 | Linked cursor, layout and rendered workspace | [`tools/src/visualizer/ui/visual_test.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/tools/src/visualizer/ui/visual_test.rs) and the nearby UI modules. |

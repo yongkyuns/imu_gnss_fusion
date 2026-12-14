@@ -17,7 +17,7 @@ behind the current implementation.
 | Meaning of ECEF, NED, sensor and car frames; WGS84 conversion | `sensor_fusion::navigation::geodetic`. |
 | Gravity orientation seed and refinement of a local prior | `sensor_fusion::navigation::initialization`. |
 | State/error order, mechanization, noise units and observation Jacobians | Navigation state, prediction, configuration and measurement modules. |
-| Physical-block gates, considered parameters, timing retries, diagnostics and state commits | Navigation estimation/filter and the streaming wrapper. |
+| Constraint cadence, physical-block gates, considered parameters, timing retries, diagnostics and state commits | Navigation estimation/filter and the streaming wrapper. |
 
 `navigation::covariance` re-exports `Factor`, `Udu` and `NumericalError`.
 `navigation::geodetic` owns the application frame names and WGS84 conversions.
@@ -174,7 +174,9 @@ three for GNSS position or full velocity, and two for rear-axle velocity or
 gyro-turn. `MAX_BLOCK_ROWS = 3` bounds a **physical gate**. There is no aggregate
 observation-row capacity constant in the normal interval path.
 
-Each block is generated and statistically tested in its original common-noise
+Constraint blocks are generated only when their family is eligible and the
+configured cadence is due; intervening intervals still run prediction. Each
+participating block is statistically tested in its original common-noise
 coordinates. If accepted, its rows are consumed as scalar innovations.
 `InnovationHistory` retains the prepared directions from earlier accepted
 blocks so later residuals can remove the information already used. This
@@ -182,8 +184,8 @@ preserves shared IMU noise and correlated GNSS position/velocity errors across
 blocks.
 
 The runtime order is GNSS velocity, GNSS position, gyro-turn, then rear-axle
-velocity, skipping unavailable or inapplicable blocks. Within each block it
-consumes rows in reverse order. The gate remains a test of the original
+velocity, skipping unavailable, inapplicable or unscheduled blocks. Within each
+block it consumes rows in reverse order. The gate remains a test of the original
 physical block; this numerical order does not turn it into a set of independent
 one-dimensional acceptance tests.
 
@@ -210,6 +212,12 @@ The common-source width is separate from physical row count:
 The receiver case can split continuous-drive quadrature around an interior
 observation epoch, which accounts for its larger source capacity. These are
 independent uncertainty columns, not extra filter states or observation rows.
+Constraint cadence changes the scale of the independent constraint columns:
+for selected interval duration $h$ and represented eligible duration $T$, their
+factor is $\sqrt{h}\sqrt{h/T}\sqrt{\mathcal R}$. The prior, physical IMU,
+latent-drive and receiver columns retain their usual scaling. Skipped intervals
+add no constraint rows or factor columns; see [constraint cadence](runtime-state-and-persistence.md#constraint-cadence).
+
 The public `JointFactor<C, M>` inspection workspace takes both source-column
 capacity `C` and observation-row capacity `M`. Its `condition` helper permits
 up to `M` rows in one measurement kind and can return the dense gain. The

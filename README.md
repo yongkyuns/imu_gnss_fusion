@@ -50,8 +50,11 @@ time offset, antenna height, and rear-axle distance. The nominal state stores
 coordinates. Car axes are forward/right/down, and mounting `q_cs` maps sensor
 vectors into those axes. Local outputs use north/east/down coordinates.
 
-Prediction uses Heun RK2. Measurement models retain the physical IMU noise they
-share with prediction. Accepted observations are conditioned one scalar at a
+Prediction uses Heun RK2 on every IMU interval. The default profile evaluates
+eligible vehicle constraints every 10 intervals, about 10 Hz for a 100 Hz IMU;
+GNSS observations retain their own physical epochs. Measurement models retain
+the physical IMU noise they share with prediction. Accepted observations are
+conditioned one scalar at a
 time with those shared correlations, followed by one state correction. The
 covariance is stored as a UDU factor. See the
 [navigation reference](docs/algorithms/navigation-filter.md) and

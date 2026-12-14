@@ -179,6 +179,8 @@ pub struct NavigationFilter {
     epoch_s: f64,
     phase: Phase,
     last_gnss_stamp_s: Option<f64>,
+    intervals_since_pseudo: u16,
+    pseudo_valid_duration_s: [f32; 2],
 }
 
 impl NavigationFilter {
@@ -200,6 +202,8 @@ impl NavigationFilter {
             epoch_s,
             phase: Phase::CoarseAlignment,
             last_gnss_stamp_s: None,
+            intervals_since_pseudo: 0,
+            pseudo_valid_duration_s: [0.; 2],
         })
     }
 
@@ -244,7 +248,7 @@ impl NavigationFilter {
     pub(crate) fn step_with_aperture(
         &mut self,
         interval: ImuInterval,
-        observations: Observations,
+        mut observations: Observations,
         measured_aperture_s: f32,
     ) -> Result<StepReport, FilterError> {
         if !interval.start_s.is_finite()
@@ -286,8 +290,38 @@ impl NavigationFilter {
             None
         };
 
-        let mut correction_storage =
-            self.condition(prediction, observations, gnss_offset, measured_aperture_s);
+        // Track only elapsed eligible time. The skipped samples contribute no
+        // constraint residual, Jacobian or additional covariance factor.
+        let intervals = self.intervals_since_pseudo + 1;
+        let pseudo_due = intervals == self.config.pseudo_measurement_stride.get();
+        let valid = [
+            observations.constraints.rear_axle,
+            observations.constraints.gyro_turn,
+        ];
+        let valid_duration = core::array::from_fn(|family| {
+            if valid[family] {
+                self.pseudo_valid_duration_s[family] + dt
+            } else {
+                0.
+            }
+        });
+        if !valid_duration
+            .iter()
+            .all(|duration: &f32| duration.is_finite())
+        {
+            return Err(NumericalError::NonFinite.into());
+        }
+        if !pseudo_due {
+            observations.constraints = ConstraintValidity::default();
+        }
+
+        let mut correction_storage = self.condition(
+            prediction,
+            observations,
+            gnss_offset,
+            measured_aperture_s,
+            valid_duration,
+        );
         let mut correction = correction_storage.as_mut().map_err(|error| *error)?;
         let mut timing_rejected = false;
         if let Some(offset) = gnss_offset {
@@ -305,6 +339,7 @@ impl NavigationFilter {
                     },
                     None,
                     measured_aperture_s,
+                    valid_duration,
                 );
                 correction = correction_storage.as_mut().map_err(|error| *error)?;
                 timing_rejected = true;
@@ -315,6 +350,8 @@ impl NavigationFilter {
         self.state = candidate;
         self.covariance = correction.estimate.covariance;
         self.epoch_s = interval.end_s;
+        self.intervals_since_pseudo = if pseudo_due { 0 } else { intervals };
+        self.pseudo_valid_duration_s = if pseudo_due { [0.; 2] } else { valid_duration };
         if let Some(g) = observations.gnss {
             self.last_gnss_stamp_s = Some(g.stamp_s);
         }
@@ -332,6 +369,7 @@ impl NavigationFilter {
         observations: Observations,
         gnss_offset: Option<f32>,
         measured_aperture_s: f32,
+        pseudo_valid_duration_s: [f32; 2],
     ) -> Result<estimation::Correction<0>, FilterError> {
         if observations.gnss.is_some() {
             self.condition_with_capacity::<FACTOR_COLUMNS>(
@@ -339,6 +377,7 @@ impl NavigationFilter {
                 observations,
                 gnss_offset,
                 measured_aperture_s,
+                pseudo_valid_duration_s,
             )
         } else {
             self.condition_with_capacity::<IMU_FACTOR_COLUMNS>(
@@ -346,6 +385,7 @@ impl NavigationFilter {
                 observations,
                 None,
                 measured_aperture_s,
+                pseudo_valid_duration_s,
             )
         }
     }
@@ -358,6 +398,7 @@ impl NavigationFilter {
         observations: Observations,
         gnss_offset: Option<f32>,
         measured_aperture_s: f32,
+        pseudo_valid_duration_s: [f32; 2],
     ) -> Result<estimation::Correction<0>, FilterError> {
         let mut update = ScalarConditioner::<C>::new(self.config.calibration.considered());
         let prior = self.covariance.square_root();
@@ -391,6 +432,7 @@ impl NavigationFilter {
             prior: &prior,
             white: &white,
             mean_scale,
+            pseudo_valid_duration_s,
             latent: &latent,
             rear_column,
             turn_column,
@@ -516,7 +558,12 @@ impl NavigationFilter {
         } else {
             Matrix::zeros()
         };
-        let scale = prediction.dt.sqrt();
+        // A selected constraint average has independent covariance R/T.
+        // Its residual is integrated over the raw aperture h, giving the
+        // factor sqrt(h)*sqrt(h/T)*sqrt(R). Shared sources are unchanged.
+        let scale = |family: usize| {
+            prediction.dt.sqrt() * (prediction.dt / sources.pseudo_valid_duration_s[family]).sqrt()
+        };
         let gates = self.config.gates.limits();
 
         // Reverse physical and scalar order matches the existing conditioner.
@@ -531,7 +578,7 @@ impl NavigationFilter {
                 &self.config.noise.gyro_turn.factor(),
                 0,
                 sources.turn_column,
-                scale,
+                scale(1),
             );
             update.update(
                 &mut turn,
@@ -551,7 +598,7 @@ impl NavigationFilter {
                 &self.config.noise.rear_axle.factor(),
                 0,
                 sources.rear_column,
-                scale,
+                scale(0),
             );
             update.update(
                 &mut rear,
@@ -569,6 +616,7 @@ struct ApertureSources<'a> {
     prior: &'a Matrix<21, 21>,
     white: &'a Matrix<6, 6>,
     mean_scale: f32,
+    pseudo_valid_duration_s: [f32; 2],
     latent: &'a LatentQuadrature,
     rear_column: usize,
     turn_column: usize,
@@ -851,10 +899,16 @@ mod tests {
                 },
             };
             let small = filter
-                .condition(&prediction, observations, None, 0.01)
+                .condition(&prediction, observations, None, 0.01, [0.01; 2])
                 .unwrap();
             let full = filter
-                .condition_with_capacity::<FACTOR_COLUMNS>(&prediction, observations, None, 0.01)
+                .condition_with_capacity::<FACTOR_COLUMNS>(
+                    &prediction,
+                    observations,
+                    None,
+                    0.01,
+                    [0.01; 2],
+                )
                 .unwrap();
             assert_eq!(small.estimate.delta, full.estimate.delta);
             assert_eq!(

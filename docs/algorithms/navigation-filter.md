@@ -11,7 +11,9 @@ position/velocity solution, and the covariance describes small errors around
 nominal position, velocity, rotations and calibration values. The equations use
 [the site's frame and notation conventions](frames.md). The
 {download}`mathematical formulation <../navigation-filter-formulation.pdf>`
-contains the full derivative calculations.
+contains the full derivative calculations for the per-interval reference model.
+The current runtime also offers a sparse constraint schedule, described below;
+its default is one opportunity every ten consumed IMU intervals.
 
 ## One interval, one correction
 
@@ -19,8 +21,8 @@ An input aperture is the physical time interval over which an IMU sample was
 measured. `NavigationFilter::step` processes one nonoverlapping aperture:
 
 1. Predict the end state using its measured mean specific force and angular rate.
-2. Evaluate GNSS at its acquisition time and valid vehicle constraints over the
-   interval, using that same predicted trajectory.
+2. Evaluate GNSS at its acquisition time and, when scheduled, valid vehicle
+   constraints over the current interval, using that same predicted trajectory.
 3. Check each physical observation block against its predicted uncertainty.
 4. Accumulate accepted scalar innovations into one error correction.
 5. Apply the correction once, reset rotation-error coordinates and retain the
@@ -30,6 +32,8 @@ A scalar innovation is the part of one residual that has not already been
 explained by earlier accepted residuals. Processing scalar innovations saves
 work without treating correlated measurements as independent. The nominal
 trajectory stays fixed until the complete correction is ready.
+Prediction runs on every physical interval. Constraint scheduling does not
+combine those intervals into a longer prediction step or change GNSS timing.
 
 ## State
 
@@ -224,8 +228,8 @@ why rest does not. The complete model also includes gyro-correction and
 Earth-rate sensor-attitude terms. The accepted joint correction can reach
 other estimated coordinates through covariance; see [](observability.md).
 
-A valid constraint is integrated using the same two Heun stages as prediction.
-For either family $X$, the prediction and residual are
+On a selected interval, a valid constraint is integrated using the same two
+Heun stages as prediction. For either family $X$, the prediction and residual are
 
 $$
 \hat{\mathbf a}_{X,k}
@@ -235,10 +239,38 @@ $$
 $$
 
 The derivatives include each stage's dependence on the initial state and shared
-input. An invalid constraint contributes no rows. The baseline processes active
-constraints at the raw interval cadence; it has no independent pseudo-measurement
-rate setting. The sustained-turn qualification window selects applicability;
-it does not replace raw observation samples with a smoothed input.
+input. An invalid constraint contributes no rows.
+
+### Constraint cadence
+
+`FilterConfig.pseudo_measurement_stride` is a positive interval count, represented
+by `NonZeroU16`. Its default value of 10 schedules the vehicle constraints on
+every tenth successfully consumed IMU interval: approximately 10 Hz for regular
+100 Hz input. A value of 1 evaluates every valid interval. The count advances
+even when neither constraint is applicable, so it is a schedule of opportunities,
+not a count of accepted measurements.
+
+Every interval still propagates the state and covariance, and GNSS is evaluated
+in its own aperture regardless of this schedule. Between scheduled opportunities,
+the runtime skips constraint residual and Jacobian evaluation. At an opportunity,
+it uses only the current aperture's two Heun stages. It does not store or average
+the skipped constraint observations. If GNSS and constraints coincide, their
+accepted blocks still contribute to one joint correction and one state injection.
+
+Each constraint family $X$ tracks its own eligible duration $T_X$: the sum of
+interval durations since the previous scheduled opportunity or its most recent
+invalidation. An invalid interval clears only that family's duration. At a
+scheduled opportunity, a valid family uses its current residual over $h$ with
+independent constraint covariance $\boldsymbol{\mathcal R}_Xh^2/T_X$.
+The shared IMU and process-noise factors retain their actual physical-interval
+scaling. The [noise section](#noise-and-rate-semantics) explains this representative
+approximation and its limits.
+
+A successful scheduled step clears both duration counters, including when a
+block fails its statistical gate. Rejection does not carry that duration into
+the next opportunity. A final partial window is not forced into an extra update.
+The sustained-turn qualification window separately determines applicability;
+it does not replace raw IMU inputs with a smoothed measurement.
 
 ### GNSS time and partial velocity
 
@@ -436,10 +468,37 @@ performs an unspecified sensor-data-sheet conversion.
 | Quantity | Covariance used |
 | --- | --- |
 | White IMU mean over duration $h$ | $\mathbf Q_I/h$ |
-| Integrated white constraint over $h$ | $\boldsymbol{\mathcal R}h$ |
-| The same constraint expressed as an average | $\boldsymbol{\mathcal R}/h$, after dividing the residual and every factor row by $h$ |
+| Per-interval reference: integrated white constraint over $h$ | $\boldsymbol{\mathcal R}_Xh$ |
+| The same reference constraint expressed as an average | $\boldsymbol{\mathcal R}_X/h$, after dividing the residual and every factor row by $h$ |
+| Sparse representative constraint average | $\boldsymbol{\mathcal R}_X/T_X$, using that family's eligible duration |
+| Sparse representative constraint integrated over the selected aperture $h$ | $\boldsymbol{\mathcal R}_Xh^2/T_X$ |
 | Bias/clock random-walk increment | Driving intensity integrated through the dynamics |
 | One GNSS solution | Supplied per-fix covariance, including correlations; no inter-fix scaling |
+
+For the sparse schedule, the residual and its state/input derivatives still
+belong to the selected aperture of duration $h$. If
+$\mathbf F_X\mathbf F_X^{\mathsf T}=\boldsymbol{\mathcal R}_X$, the independent
+constraint-noise factor is
+
+$$
+\mathbf V_X=\frac{h}{\sqrt{T_X}}\mathbf F_X,
+\qquad
+\mathbf V_X\mathbf V_X^{\mathsf T}
+=\boldsymbol{\mathcal R}_X\frac{h^2}{T_X}.
+$$
+
+At stride 1, $T_X=h$ and this reduces to the paper's physical-interval covariance.
+At a larger stride, the selected interval represents a longer eligible span.
+This weighting approximates a continuous constraint penalty when the current
+model is representative of that span. It is **not the likelihood of all skipped
+observations**, and it does not imply equal total information across strides.
+Changing sensitivity, motion, outlier decisions and shared sensor uncertainty
+can change the estimate and covariance.
+
+Only the independent constraint-noise columns receive this scaling. The current
+IMU mean, latent process noise, their shared cross-covariances and receiver
+covariance are not rescaled. Qualify the chosen stride and physical noise profile
+against the motion and recordings relevant to the application.
 
 A shorter IMU averaging interval has a noisier mean, while its integrated
 velocity contribution becomes smaller. These two changes are accounted for
@@ -463,8 +522,9 @@ slip, bank, suspension motion or receiver smoothing into independent white noise
 
 A core step is transactional: invalid epochs, noncontiguous intervals,
 unsupported duration, invalid input or numerical failure leave its prior
-unchanged. Statistical rejection is different: it removes a physical
-observation while allowing prediction and other accepted observations.
+and cadence counters unchanged. Statistical rejection is different: it removes
+a physical observation while allowing prediction and other accepted observations.
+A rejected scheduled constraint still consumes its opportunity.
 
 The core supports one GNSS solution in an unconsumed interval. If the estimated
 delay correction would move that fix outside the interval, the receiver is

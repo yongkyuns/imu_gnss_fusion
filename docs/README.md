@@ -30,6 +30,22 @@ node scripts/validate_pages_static.mjs \
   --site-dir target/pages-site --require-wasm --require-docs
 ```
 
+## Rebuild the formulation PDF
+
+After changing `docs/navigation-filter-formulation.tex`, rebuild its downloadable
+PDF from the same source. With [Tectonic](https://tectonic-typesetting.github.io/)
+installed, run:
+
+```bash
+mkdir -p target/formulation-pdf
+tectonic --outdir target/formulation-pdf docs/navigation-filter-formulation.tex
+cp target/formulation-pdf/navigation-filter-formulation.pdf docs/
+```
+
+Inspect the rendered pages for clipped equations, broken references and awkward
+page breaks before committing both files. Keep the derivation's assumptions and
+the implemented policy explicit wherever they differ.
+
 ## Write from the source
 
 Give each page a clear job: a first task, a practical guide, a reference, or an

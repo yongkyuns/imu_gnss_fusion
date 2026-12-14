@@ -36,6 +36,14 @@ Choose **Recording → Synthetic** for a generated scenario, or **Recorded data*
 for a hosted recording. Local drops accept plain UTF-8 `imu.csv`, `gnss.csv`, and
 optional reference CSVs. Extract `.gz` packages before dropping them.
 
+The serialized navigation profile includes `pseudoMeasurementStride`, a
+positive integer with a default of `10`. It schedules rear-axle and gyro-turn
+observation opportunities in IMU intervals. Replay still consumes every physical
+IMU interval and processes GNSS at its own epochs. The
+[constraint update guide](../docs/tools/visualizer.md#set-the-vehicle-constraint-update-rate)
+shows the control under **Configure → Navigation filter → Qualified vehicle
+constraints** and explains how to compare settings.
+
 ## Theme, workspace, and map configuration
 
 Fresh sessions start with dark theme and 90% application scale. The shared Rust

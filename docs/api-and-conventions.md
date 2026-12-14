@@ -32,6 +32,7 @@ change its physical model mid-trip.
 | `filter.geometry` | Known fixed antenna and rear-axle lever components in car FRD. |
 | `filter.gates` | Squared Mahalanobis limits for original physical observation blocks. |
 | `filter.calibration` | Calibration means to estimate or deliberately hold fixed with retained uncertainty. |
+| `filter.pseudo_measurement_stride` | Positive `NonZeroU16` count of consumed IMU intervals between vehicle-constraint opportunities; default 10. |
 | `filter.max_interval_s` | Largest supported physical IMU interval. |
 | `initialization` | Initial uncertainty, mounting/geometry/clock priors, stationary qualification and separate tilt/yaw readiness criteria. |
 | `timing` | Fixed buffering latency for acquisition-time association. |
@@ -175,6 +176,14 @@ qualification. `process_imu_with_constraints` accepts explicit
 unsupported constraints. A small residual or large turn rate alone cannot prove
 absence of bank, suspension motion or slip.
 
+Supply applicability on every interval, including those between scheduled
+constraint updates. An invalid interval clears that constraint family's elapsed
+eligible duration. The default stride of 10 evaluates a valid constraint on every
+tenth consumed interval; a stride of 1 uses the per-interval reference model.
+Prediction and GNSS timing are unchanged. See
+[Constraint cadence](algorithms/navigation-filter.md#constraint-cadence) for the
+independent-noise scaling and the limits of the sparse approximation.
+
 Input timestamps must increase within each sensor stream. GNSS and IMU may
 arrive in different orders as long as acquisition epochs fit the configured
 buffering window. The [streaming contract](runtime-state-and-persistence.md)
@@ -269,7 +278,8 @@ pub fn replay(
 
 This adapter returns `None` if the recording never supplied enough information
 to initialize. Once a state exists, `end_trip()` processes buffered supported
-intervals; it does not invent stationary measurements or reset covariance.
+intervals; it does not force an extra constraint update for a final partial
+cadence window, invent stationary measurements or reset covariance.
 Calling `end_trip()` directly with pending input and no state can report
 `RequiresInitialization`. Statistical rejection is reported in diagnostics
 rather than as the same kind of error as invalid input.
@@ -300,6 +310,11 @@ within `max_interval_s`, and represent a new physical measured mean. GNSS must
 lie inside that interval after subtracting the nominal time offset. One step
 accepts at most one GNSS solution. Supplying the same mean as several independent
 intervals would change its noise model.
+
+`Observations.constraints` supplies per-interval applicability; it does not bypass
+the configured stride. On nonscheduled intervals, constraint residuals and
+Jacobians are not evaluated. When GNSS and scheduled constraints coincide,
+their accepted blocks share one correction.
 
 `Model.h` follows the 21-coordinate error ordering; `Model.d` refers to the same
 six input-noise coordinates as prediction. The
