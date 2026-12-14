@@ -310,6 +310,8 @@ impl Default for SensorFusionFfiNavigationSnapshot {
 pub struct SensorFusionFfiAlignProgress {
     pub valid: bool,
     pub coarse_ready: bool,
+    pub tilt_ready: bool,
+    pub yaw_ready: bool,
     pub roll_sigma_deg: f32,
     pub pitch_sigma_deg: f32,
     pub yaw_sigma_deg: f32,
@@ -1083,12 +1085,15 @@ pub unsafe extern "C" fn sensor_fusion_snapshot_align_progress(
     };
     let variances = navigation.covariance().variances();
     let ready = fusion.inner.mount_ready();
+    let readiness = fusion.inner.alignment_readiness();
     unsafe {
         ptr::write(
             out,
             SensorFusionFfiAlignProgress {
                 valid: true,
                 coarse_ready: ready,
+                tilt_ready: readiness.tilt_ready,
+                yaw_ready: readiness.yaw_ready,
                 progress: if ready { 1.0 } else { f32::NAN },
                 roll_sigma_deg: variances[15].sqrt().to_degrees(),
                 pitch_sigma_deg: variances[16].sqrt().to_degrees(),

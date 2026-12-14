@@ -128,6 +128,8 @@ typedef struct SensorFusionFfiNavigationSnapshot {
 typedef struct SensorFusionFfiAlignProgress {
     bool valid;
     bool coarse_ready;
+    bool tilt_ready;
+    bool yaw_ready;
     float roll_sigma_deg;
     float pitch_sigma_deg;
     float yaw_sigma_deg;

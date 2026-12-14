@@ -181,6 +181,12 @@ pub(super) fn draw_initialization_tuning(ui: &mut egui::Ui, cfg: &mut FusionTuni
         &mut cfg.initialization.coarse_tilt_sigma_rad,
         0.001,
     );
+    value(
+        ui,
+        "Coarse yaw uncertainty threshold [rad]",
+        &mut cfg.initialization.coarse_yaw_sigma_rad,
+        0.001,
+    );
     for (first, label, unit) in [
         (0, "Position", "m"),
         (3, "Velocity", "m/s"),

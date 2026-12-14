@@ -108,6 +108,7 @@ impl SensorFusion {
             i.stationary_gyro_change_gate,
             i.max_gravity_error_mps2,
             i.coarse_tilt_sigma_rad,
+            i.coarse_yaw_sigma_rad,
             i.minimum_turn_angle_rad,
             i.motion_yaw_sigma_rad,
             i.motion_window_max_s,
@@ -201,6 +202,18 @@ impl SensorFusion {
     pub fn mount_q_cs(&self) -> Option<Rotation<Car, Sensor>> {
         Some(self.filter.as_ref()?.state().q_cs)
     }
+    /// Current tilt and yaw readiness, evaluated independently. A supplied or
+    /// automatically initialized navigation state is required before either is ready.
+    pub fn alignment_readiness(&self) -> AlignmentReadiness {
+        self.filter
+            .as_ref()
+            .map_or_else(AlignmentReadiness::default, |filter| {
+                alignment_readiness(&self.config.initialization, filter, self.turn_angle_rad)
+            })
+    }
+
+    /// Whether both coarse criteria have been met together at least once.
+    /// Current uncertainty can still increase; use alignment_readiness for it.
     pub fn mount_ready(&self) -> bool {
         self.filter
             .as_ref()
@@ -1118,16 +1131,7 @@ impl SensorFusion {
             }
             self.distance_m += filter.state().v_e.as_vector().norm()
                 * (entry.interval.end_s - entry.interval.start_s) as f32;
-            if filter.phase() == Phase::CoarseAlignment
-                && self.turn_angle_rad >= self.config.initialization.minimum_turn_angle_rad
-            {
-                let variance = filter.covariance().variances();
-                if max_sigma(&variance.as_slice()[15..17])
-                    <= self.config.initialization.coarse_tilt_sigma_rad
-                {
-                    filter.set_phase(Phase::Navigation);
-                }
-            }
+            complete_coarse_alignment(filter, &self.config.initialization, self.turn_angle_rad);
             self.report = Some(report);
             if observation.is_some() {
                 self.pop_gnss();
@@ -1198,6 +1202,34 @@ fn stationary_gnss(sample: GnssSample, limit: f32) -> bool {
     };
     speed.is_finite() && speed <= limit
 }
+fn alignment_readiness(
+    config: &InitializationConfig,
+    filter: &NavigationFilter,
+    turn_angle_rad: f32,
+) -> AlignmentReadiness {
+    let variance = filter.covariance().variances();
+    let within = |v: f32, sigma: f32| v.is_finite() && v >= 0. && v <= sigma * sigma;
+    AlignmentReadiness {
+        tilt_ready: turn_angle_rad >= config.minimum_turn_angle_rad
+            && within(variance[15], config.coarse_tilt_sigma_rad)
+            && within(variance[16], config.coarse_tilt_sigma_rad),
+        yaw_ready: within(variance[17], config.coarse_yaw_sigma_rad),
+    }
+}
+
+fn complete_coarse_alignment(
+    filter: &mut NavigationFilter,
+    config: &InitializationConfig,
+    turn_angle_rad: f32,
+) {
+    if filter.phase() == Phase::CoarseAlignment
+        && turn_angle_rad >= config.minimum_turn_angle_rad
+        && alignment_readiness(config, filter, turn_angle_rad).coarse_ready()
+    {
+        filter.set_phase(Phase::Navigation);
+    }
+}
+
 fn max_sigma(v: &[f32]) -> f32 {
     crate::float::sqrtf(v.iter().copied().fold(0., f32::max))
 }
@@ -1298,6 +1330,60 @@ fn to_ecef(g: GnssSample) -> Result<GnssObservation, RuntimeError> {
 #[cfg(test)]
 mod turn_qualification_tests {
     use super::*;
+
+    #[test]
+    fn coarse_alignment_requires_independent_tilt_and_yaw_readiness() {
+        let config = Config::default();
+        let init = config.initialization;
+        assert_eq!(init.coarse_tilt_sigma_rad, 5.0_f32.to_radians());
+        assert_eq!(init.coarse_yaw_sigma_rad, 8.0_f32.to_radians());
+        assert!(init.motion_yaw_sigma_rad > init.coarse_yaw_sigma_rad);
+        assert_eq!(
+            SensorFusion::new().alignment_readiness(),
+            AlignmentReadiness::default()
+        );
+        let state = NominalState {
+            x_e: Position::new(6_378_137., 0., 0.),
+            v_e: Vector3::new(0., 0., 0.),
+            q_es: Rotation::identity(),
+            b_f: Vector3::new(0., 0., 0.),
+            b_omega: Vector3::new(0., 0., 0.),
+            q_cs: Rotation::identity(),
+            delay_s: 0.,
+            height_m: 0.,
+            rear_distance_m: 0.,
+        };
+        for (sigma_deg, turned, tilt_ready, yaw_ready) in [
+            ([4., 4., 7.], false, false, true),
+            ([4., 4., 9.], true, true, false),
+            ([6., 4., 7.], true, false, true),
+            ([4., 6., 7.], true, false, true),
+            ([6., 6., 9.], true, false, false),
+            ([5., 5., 8.], true, true, true),
+        ] {
+            let mut variances = [0.01; 21];
+            for (v, degrees) in variances[15..18].iter_mut().zip(sigma_deg) {
+                let sigma = f32::to_radians(degrees);
+                *v = sigma * sigma;
+            }
+            let prior = Udu::from_diagonal(Vector::from_array(variances)).unwrap();
+            let mut fusion = SensorFusion::from_prior(config, state, prior, 0.).unwrap();
+            fusion.turn_angle_rad = if turned {
+                init.minimum_turn_angle_rad
+            } else {
+                0.
+            };
+            let readiness = fusion.alignment_readiness();
+            assert_eq!(readiness.tilt_ready, tilt_ready);
+            assert_eq!(readiness.yaw_ready, yaw_ready);
+            assert!(!fusion.mount_ready());
+            let filter = fusion.filter.as_mut().unwrap();
+            complete_coarse_alignment(filter, &init, fusion.turn_angle_rad);
+            assert_eq!(filter.state(), &state);
+            assert_eq!(filter.covariance().to_covariance(), prior.to_covariance());
+            assert_eq!(fusion.mount_ready(), tilt_ready && yaw_ready);
+        }
+    }
 
     #[test]
     fn full_buffer_retry_counts_turn_aperture_once() {

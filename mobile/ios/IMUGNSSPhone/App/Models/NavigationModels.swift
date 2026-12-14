@@ -46,6 +46,8 @@ struct GeographicCoordinate: Equatable, Sendable {
 struct AlignProgressSnapshot: Equatable, Sendable {
     var isValid: Bool
     var coarseReady: Bool
+    var tiltReady: Bool
+    var yawReady: Bool
     var progress: Double?
     var rollSigmaDeg: Double?
     var pitchSigmaDeg: Double?
@@ -54,6 +56,8 @@ struct AlignProgressSnapshot: Equatable, Sendable {
     init(
         isValid: Bool = false,
         coarseReady: Bool = false,
+        tiltReady: Bool = false,
+        yawReady: Bool = false,
         progress: Double? = nil,
         rollSigmaDeg: Double? = nil,
         pitchSigmaDeg: Double? = nil,
@@ -61,6 +65,8 @@ struct AlignProgressSnapshot: Equatable, Sendable {
     ) {
         self.isValid = isValid
         self.coarseReady = coarseReady
+        self.tiltReady = tiltReady
+        self.yawReady = yawReady
         self.progress = Self.validProgress(progress)
         self.rollSigmaDeg = Self.validSigma(rollSigmaDeg)
         self.pitchSigmaDeg = Self.validSigma(pitchSigmaDeg)
