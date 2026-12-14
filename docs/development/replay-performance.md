@@ -70,6 +70,36 @@ Optional full `PlotData` JSON serialization plus gzip export takes about 3.1
 seconds per run. It is excluded from these totals and is not a browser transport
 measurement.
 
+## Bounded correlation diagnostics
+
+A follow-up comparison against `4b87830` replaces allocation and sorting of all
+60 candidate mount correlations with six borrowed candidate slots. Labels become
+owned strings only for retained results. Correlation arithmetic, absolute-value
+ranking, finite filtering and stable tie order are unchanged.
+
+Five native batches of 100,000 calls with Rust 1.100.1 and optimization level 3
+measure a median of 4.653 microseconds for the original helper and 1.491
+microseconds for the bounded selection. A separate instrumented build counts
+182 allocations and four reallocations per representative original call,
+versus 19 allocations and no reallocations afterward. Requested allocation
+bytes fall from 16,154 to 653; these totals are allocation traffic, not peak
+memory. All timing samples, including a slower baseline outlier, are retained
+in {download}`the helper measurements <../../tools/navigation_validation/performance/replay-correlations.json>`.
+
+The original six-element result retains vector capacity 64. On this native ABI,
+each entry occupies 80 bytes, so vector backing storage falls from 5,120 to
+480 bytes per result. For 5,605 such outputs with all candidates valid, this
+corresponds to 24.80 MiB less retained storage before transport decimation.
+That is a conditional storage calculation, not measured peak RSS or a WASM
+layout claim. Transport decimation clones selected samples; their cloned
+vectors already have capacity six in both versions.
+
+Both candidate implementations matched all output fields and floating-point
+bits on 1,024 positive-semidefinite fixtures, zero and identity matrices,
+nonfinite inputs and explicit ties spanning the six-result limit. The committed
+regression checks stable truncation, a stronger late candidate and invalid
+entries. These helper measurements do not establish an end-to-end replay gain.
+
 ## Output equivalence
 
 The same-core consumer comparison checks 1,864,100 numeric fields in complete

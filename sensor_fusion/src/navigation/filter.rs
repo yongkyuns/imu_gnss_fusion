@@ -7,7 +7,7 @@ use super::math::{EARTH_RATE, Ecef, IDENTITY3, Mat3, Ned, Position, Rotation, Ve
 use super::measurement::{self, Model};
 use super::prediction::{ImuInput, Prediction};
 use super::state::{ErrorState, ModelError, NominalState};
-use stack_algebra::{MapMut, Matrix, Vector, matmul_view_into, matvec_view};
+use stack_algebra::{MapMut, Matrix, MatrixWrite, Vector, matmul_view_into, matvec_view};
 
 /// Maximum common factor: prior21 + IMU6 + four Gauss nodes*latent7 + receiver6
 /// + constraint4. None of these temporary noise coordinates are filter states.
@@ -246,7 +246,10 @@ impl NavigationFilter {
         if dt > self.config.max_interval_s {
             return Err(FilterError::IntervalTooLong);
         }
-        let prediction = Prediction::new(&self.state, interval.input, dt)?;
+        // Borrow large successful payloads in their return storage instead of
+        // introducing additional matrix-sized locals on the embedded stack.
+        let prediction_storage = Prediction::new(&self.state, interval.input, dt);
+        let prediction = prediction_storage.as_ref().map_err(|error| *error)?;
         let gnss_offset = if let Some(g) = observations.gnss {
             if !g.stamp_s.is_finite()
                 || !g.position_e.is_finite()
@@ -266,8 +269,9 @@ impl NavigationFilter {
             None
         };
 
-        let mut correction =
-            self.condition(&prediction, observations, gnss_offset, measured_aperture_s)?;
+        let mut correction_storage =
+            self.condition(prediction, observations, gnss_offset, measured_aperture_s);
+        let mut correction = correction_storage.as_mut().map_err(|error| *error)?;
         let mut timing_rejected = false;
         if let Some(offset) = gnss_offset {
             let corrected_offset = offset - correction.estimate.delta[18];
@@ -276,15 +280,16 @@ impl NavigationFilter {
                 .any(|b| b.accepted);
             if receiver_accepted && !(0.0..=dt).contains(&corrected_offset) {
                 // Fixed-prior retry, not a second conditioning of the first posterior.
-                correction = self.condition(
-                    &prediction,
+                correction_storage = self.condition(
+                    prediction,
                     Observations {
                         gnss: None,
                         ..observations
                     },
                     None,
                     measured_aperture_s,
-                )?;
+                );
+                correction = correction_storage.as_mut().map_err(|error| *error)?;
                 timing_rejected = true;
             }
         }
@@ -319,15 +324,23 @@ impl NavigationFilter {
         let prior = self.covariance.square_root();
         let white = self.config.noise.imu.factor();
         let mean_scale = 1.0 / crate::float::sqrtf(measured_aperture_s);
+        // Only position, velocity and attitude evolve in the deterministic
+        // transition. Preserve every prior column, including correlations with
+        // calibration states, while copying the twelve identity rows directly.
         prior.upper_triangular().premul_into(
-            &prediction.transition,
-            &mut joint.error.block_mut_at::<21, 21, 0, 0>(),
+            &prediction.transition.block_at::<9, 21, 0, 0>(),
+            &mut joint.error.block_mut_at::<9, 21, 0, 0>(),
         );
+        joint
+            .error
+            .block_mut_at::<12, 21, 9, 0>()
+            .copy_from(&prior.block_at::<12, 21, 9, 0>());
         white.upper_triangular().premul_into(
-            &prediction.input_jacobian,
-            &mut joint.error.block_mut_at::<21, 6, 0, 21>(),
+            &prediction.input_jacobian.block_at::<9, 6, 0, 0>(),
+            &mut joint.error.block_mut_at::<9, 6, 0, 21>(),
         );
-        for row in joint.error.rows_mut() {
+        // JointFactor starts at zero; the remaining IMU-input rows stay zero.
+        for row in joint.error.rows_mut().take(9) {
             for value in &mut row[21..27] {
                 *value *= mean_scale;
             }
