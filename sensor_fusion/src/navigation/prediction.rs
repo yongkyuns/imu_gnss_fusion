@@ -95,14 +95,8 @@ impl DynamicJacobian {
         output: &mut Factor<21, C>,
     ) {
         let upper = prior.upper_triangular();
-        upper.premul_prefix_into(
-            &self.position,
-            &mut output.block_mut_at::<3, 21, 0, 0>(),
-        );
-        upper.premul_prefix_into(
-            &self.velocity,
-            &mut output.block_mut_at::<3, 21, 3, 0>(),
-        );
+        upper.premul_prefix_into(&self.position, &mut output.block_mut_at::<3, 21, 0, 0>());
+        upper.premul_prefix_into(&self.velocity, &mut output.block_mut_at::<3, 21, 3, 0>());
         upper.premul_split_into::<3, 6, 6, 3, 12>(
             &self.attitude,
             &mut output.block_mut_at::<3, 21, 6, 0>(),
