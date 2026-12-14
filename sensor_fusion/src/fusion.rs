@@ -293,8 +293,12 @@ impl SensorFusion {
         let c_nc = motion.q_nc.matrix();
         let mut factor = Factor::<21, 21>::zero();
         factor.copy_square_root_at::<0>(filter.covariance());
-        factor.block_mut_at::<3, 21, 0, 0>().left_mul_in_place(&c_ne);
-        factor.block_mut_at::<3, 21, 3, 0>().left_mul_in_place(&c_ne);
+        factor
+            .block_mut_at::<3, 21, 0, 0>()
+            .left_mul_in_place(&c_ne);
+        factor
+            .block_mut_at::<3, 21, 3, 0>()
+            .left_mul_in_place(&c_ne);
         let projected = c_ne * factor.block_at::<3, 21, 6, 0>();
         let mount = c_nc * factor.block_at::<3, 21, 15, 0>();
         factor
