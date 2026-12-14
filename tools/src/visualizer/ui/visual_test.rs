@@ -245,46 +245,379 @@ fn click_at(
     input_frame(app, context, tick, Vec::new())
 }
 
-#[test]
-fn pinned_cursor_stays_fixed_while_hover_tooltip_inspects_another_time() -> Result<()> {
-    fn visit(shape: &egui::Shape, f: &mut impl FnMut(&egui::Shape)) {
-        f(shape);
-        if let egui::Shape::Vec(shapes) = shape {
-            for shape in shapes {
-                visit(shape, f);
-            }
+fn drag_from_to(
+    app: &mut App,
+    context: &egui::Context,
+    tick: &mut u32,
+    from: egui::Pos2,
+    to: egui::Pos2,
+) -> egui::FullOutput {
+    input_frame(
+        app,
+        context,
+        tick,
+        vec![
+            egui::Event::PointerMoved(from),
+            egui::Event::PointerButton {
+                pos: from,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    input_frame(app, context, tick, vec![egui::Event::PointerMoved(to)]);
+    input_frame(
+        app,
+        context,
+        tick,
+        vec![egui::Event::PointerButton {
+            pos: to,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    input_frame(app, context, tick, Vec::new())
+}
+
+fn visit(shape: &egui::Shape, f: &mut impl FnMut(&egui::Shape)) {
+    f(shape);
+    if let egui::Shape::Vec(shapes) = shape {
+        for shape in shapes {
+            visit(shape, f);
         }
     }
-    fn cursor_columns(output: &egui::FullOutput, color: egui::Color32) -> Vec<(egui::Rect, f32)> {
-        let mut columns = Vec::new();
-        for clipped in &output.shapes {
+}
+fn cursor_columns(output: &egui::FullOutput, color: egui::Color32) -> Vec<(egui::Rect, f32)> {
+    let mut columns = Vec::new();
+    for clipped in &output.shapes {
+        visit(&clipped.shape, &mut |shape| {
+            if let egui::Shape::Circle(circle) = shape
+                && circle.fill == color
+                && circle.radius < 2.0
+                && clipped.clip_rect.contains(circle.center)
+                && !columns.iter().any(|(rect, x): &(egui::Rect, f32)| {
+                    *rect == clipped.clip_rect && (*x - circle.center.x).abs() < 0.1
+                })
+            {
+                columns.push((clipped.clip_rect, circle.center.x));
+            }
+        });
+    }
+    columns.sort_by(|a, b| a.0.center().x.total_cmp(&b.0.center().x));
+    columns
+}
+
+fn plot_memory(context: &egui::Context, plot: AnalysisPlot) -> egui_plot::PlotMemory {
+    egui_plot::PlotMemory::load(context, super::plots::time_series_plot_id(plot.title()))
+        .expect("selected plot was drawn")
+}
+
+fn timeline_time(output: &egui::FullOutput) -> f64 {
+    let y = painted_label_center(output, "Timeline").y;
+    output
+        .shapes
+        .iter()
+        .find_map(|clipped| {
+            let mut time = None;
             visit(&clipped.shape, &mut |shape| {
-                if let egui::Shape::Circle(circle) = shape
-                    && circle.fill == color
-                    && circle.radius < 2.0
-                    && clipped.clip_rect.contains(circle.center)
-                    && !columns.iter().any(|(rect, x): &(egui::Rect, f32)| {
-                        *rect == clipped.clip_rect && (*x - circle.center.x).abs() < 0.1
-                    })
-                {
-                    columns.push((clipped.clip_rect, circle.center.x));
+                if let egui::Shape::Text(text) = shape {
+                    let position = text.visual_bounding_rect().center();
+                    if (position.y - y).abs() < 2.0 && clipped.clip_rect.contains(position) {
+                        time = text
+                            .galley
+                            .text()
+                            .strip_suffix(" s")
+                            .and_then(|value| value.parse().ok());
+                    }
                 }
             });
-        }
-        columns.sort_by(|a, b| a.0.center().x.total_cmp(&b.0.center().x));
-        columns
-    }
+            time
+        })
+        .expect("timeline paints its selected time")
+}
 
+fn map_cursor_points(output: &egui::FullOutput, plot_frames: &[egui::Rect]) -> Vec<egui::Pos2> {
+    let timeline_y = painted_label_center(output, "Timeline").y;
+    let mut points = Vec::new();
+    for clipped in &output.shapes {
+        visit(&clipped.shape, &mut |shape| {
+            if let egui::Shape::Circle(circle) = shape
+                && (circle.radius - 5.0).abs() < 0.01
+                && circle.center.y < timeline_y - 20.0
+                && clipped.clip_rect.contains(circle.center)
+                && !plot_frames
+                    .iter()
+                    .any(|frame| frame.contains(circle.center))
+            {
+                points.push(circle.center);
+            }
+        });
+    }
+    points
+}
+
+#[test]
+fn hovering_either_plot_updates_timeline_other_plot_and_map_in_the_same_frame() -> Result<()> {
+    let (data, replay) = synthetic_result()?;
+    for layout in [WorkspaceLayout::MapAndPlots, WorkspaceLayout::SideBySide] {
+        let (mut app, context) = workspace(data.clone(), replay.clone(), UiTheme::Dark, layout);
+        settled_frame(&mut app, &context, VIEWPORT);
+        let mut tick = 0;
+        let mut previous_markers = None;
+        for (plot, fraction) in [
+            (AnalysisPlot::Heading, 0.31),
+            (AnalysisPlot::MountPitch, 0.72),
+        ] {
+            let transform = plot_memory(&context, plot).transform();
+            let frame = transform.frame();
+            // Inspection follows the x coordinate anywhere in the plot, without
+            // requiring the pointer to find one of the thin sampled curves.
+            let pointer = egui::pos2(
+                frame.left() + frame.width() * fraction,
+                frame.top() + frame.height() * 0.65,
+            );
+            let expected_time = transform.value_from_position(pointer).x;
+            let output = input_frame(
+                &mut app,
+                &context,
+                &mut tick,
+                vec![egui::Event::PointerMoved(pointer)],
+            );
+            assert!(
+                (app.active_cursor().expect("plot hover selects a time") - expected_time).abs()
+                    < 1.0e-6,
+                "{layout:?}: hover time should match the plot's horizontal axis"
+            );
+            assert_eq!(app.workspace.pinned_t_s, None);
+            assert!(
+                (timeline_time(&output) - expected_time).abs() <= 0.01,
+                "{layout:?}: the visible timeline must move in the pointer-input frame"
+            );
+            let cursors = cursor_columns(
+                &output,
+                super::colors::shared_cursor_color(&context.style().visuals),
+            );
+            let mut plot_frames = Vec::new();
+            for selected in [AnalysisPlot::Heading, AnalysisPlot::MountPitch] {
+                let transform = plot_memory(&context, selected).transform();
+                let frame = *transform.frame();
+                let x = transform.position_from_point_x(expected_time);
+                assert!(
+                    cursors.iter().any(|(clip, cursor_x)| {
+                        clip.intersects(frame) && (cursor_x - x).abs() < 0.5
+                    }),
+                    "{layout:?}: {selected:?} should paint the same inspection time"
+                );
+                plot_frames.push(frame);
+            }
+            let markers = map_cursor_points(&output, &plot_frames);
+            assert!(
+                !markers.is_empty(),
+                "{layout:?}: the map must paint an inspection marker in this frame"
+            );
+            if let Some(previous) = previous_markers {
+                assert_ne!(
+                    markers, previous,
+                    "map markers move with the inspected time"
+                );
+            }
+            previous_markers = Some(markers);
+
+            // Moving away lets the user read the values without resetting to zero.
+            let output = input_frame(
+                &mut app,
+                &context,
+                &mut tick,
+                vec![egui::Event::PointerMoved(egui::pos2(400.0, 65.0))],
+            );
+            assert!(
+                (timeline_time(&output) - expected_time).abs() <= 0.01,
+                "leaving the plot retains the last inspected time"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn plot_wheel_scrolls_the_dock_while_modified_wheel_zooms_the_plot() -> Result<()> {
+    let (data, replay) = synthetic_result()?;
+    let (mut app, context) = workspace(data, replay, UiTheme::Dark, WorkspaceLayout::SideBySide);
+    app.workspace.columns = 1;
+    app.workspace.plots = vec![
+        AnalysisPlot::Heading,
+        AnalysisPlot::MountPitch,
+        AnalysisPlot::Roll,
+        AnalysisPlot::Pitch,
+        AnalysisPlot::VelocityNorth,
+    ];
+    settled_frame(&mut app, &context, VIEWPORT);
+    let mut tick = 0;
+    let before = plot_memory(&context, AnalysisPlot::Heading);
+    let pointer = before.transform().frame().center();
+    input_frame(
+        &mut app,
+        &context,
+        &mut tick,
+        vec![
+            egui::Event::PointerMoved(pointer),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -6.0),
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    input_frame(&mut app, &context, &mut tick, Vec::new());
+    let scrolled = plot_memory(&context, AnalysisPlot::Heading);
+    assert!(
+        scrolled.transform().frame().top() < before.transform().frame().top() - 4.0,
+        "ordinary wheel movement should move the dock contents"
+    );
+    assert_eq!(
+        scrolled.bounds(),
+        before.bounds(),
+        "ordinary scrolling must leave both plot axes unchanged"
+    );
+
+    let pointer = scrolled.transform().frame().center();
+    input_frame(
+        &mut app,
+        &context,
+        &mut tick,
+        vec![
+            egui::Event::PointerMoved(pointer),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, 6.0),
+                modifiers: egui::Modifiers::COMMAND,
+            },
+        ],
+    );
+    input_frame(&mut app, &context, &mut tick, Vec::new());
+    let zoomed = plot_memory(&context, AnalysisPlot::Heading);
+    assert!(zoomed.bounds().width() < scrolled.bounds().width());
+    assert!(zoomed.bounds().height() < scrolled.bounds().height());
+    assert_eq!(
+        zoomed.transform().frame().top(),
+        scrolled.transform().frame().top(),
+        "a deliberate zoom gesture must not scroll the dock"
+    );
+    Ok(())
+}
+
+#[test]
+fn workspace_divider_plot_height_and_expansion_respond_to_direct_input() -> Result<()> {
+    let (data, replay) = synthetic_result()?;
+    for layout in [WorkspaceLayout::MapAndPlots, WorkspaceLayout::SideBySide] {
+        let (mut app, context) = workspace(data.clone(), replay.clone(), UiTheme::Dark, layout);
+        settled_frame(&mut app, &context, VIEWPORT);
+        let mut tick = 0;
+        let divider = context
+            .read_response(egui::Id::new("workspace_divider"))
+            .expect("workspace has a draggable divider")
+            .rect
+            .center();
+        let before = plot_memory(&context, AnalysisPlot::Heading).transform();
+        let old_fraction = app.workspace.map_fraction;
+        let offset = if layout == WorkspaceLayout::SideBySide {
+            egui::vec2(70.0, 0.0)
+        } else {
+            egui::vec2(0.0, -45.0)
+        };
+        drag_from_to(&mut app, &context, &mut tick, divider, divider + offset);
+        let after = plot_memory(&context, AnalysisPlot::Heading).transform();
+        if layout == WorkspaceLayout::SideBySide {
+            assert!(app.workspace.map_fraction > old_fraction);
+            assert!(after.frame().left() > before.frame().left() + 40.0);
+        } else {
+            assert!(app.workspace.map_fraction < old_fraction);
+            assert!(after.frame().top() < before.frame().top() - 25.0);
+        }
+
+        let height_grip = context
+            .read_response(egui::Id::new(("plot_height", AnalysisPlot::Heading)))
+            .expect("ordinary plot has a bottom resize grip")
+            .rect
+            .center();
+        let original_height = app.workspace.plot_height;
+        let mut output = drag_from_to(
+            &mut app,
+            &context,
+            &mut tick,
+            height_grip,
+            height_grip + egui::vec2(0.0, 35.0),
+        );
+        assert!(app.workspace.plot_height > original_height + 20.0);
+        assert!(app.workspace.plot_height < original_height + 45.0);
+        let saved_height = app.workspace.plot_height;
+        let saved_plots = app.workspace.plots.clone();
+        let saved_fraction = app.workspace.map_fraction;
+        let normal_height = plot_memory(&context, AnalysisPlot::Heading)
+            .transform()
+            .frame()
+            .height();
+
+        let position = painted_label_center(&output, "Arrange");
+        output = click_at(&mut app, &context, &mut tick, position);
+        let position = painted_label_center(&output, "Expand this plot");
+        output = click_at(&mut app, &context, &mut tick, position);
+        assert_eq!(app.workspace.focused_plot, Some(AnalysisPlot::Heading));
+        let expanded = plot_memory(&context, AnalysisPlot::Heading).transform();
+        let timeline = egui::containers::panel::PanelState::load(
+            &context,
+            egui::Id::new("recording_timeline"),
+        )
+        .expect("timeline was drawn")
+        .rect;
+        assert!(
+            expanded.frame().height() > normal_height + 35.0,
+            "{layout:?}: expanding a plot should give it useful extra height"
+        );
+        assert!(
+            (timeline.top() - expanded.frame().bottom()).abs() < 90.0,
+            "{layout:?}: the expanded plot should use the dock down to the timeline"
+        );
+        let position = painted_label_center(&output, "Show all plots");
+        click_at(&mut app, &context, &mut tick, position);
+        assert_eq!(app.workspace.focused_plot, None);
+        assert_eq!(app.workspace.plots, saved_plots);
+        assert_eq!(app.workspace.plot_height, saved_height);
+        assert_eq!(app.workspace.map_fraction, saved_fraction);
+        assert!(
+            (plot_memory(&context, AnalysisPlot::Heading)
+                .transform()
+                .frame()
+                .height()
+                - normal_height)
+                .abs()
+                < 1.0,
+            "restoring the arrangement returns the plot to its chosen height"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn pinned_cursor_stays_fixed_while_hover_tooltip_inspects_another_time() -> Result<()> {
     let (data, replay) = synthetic_result()?;
     let (mut app, context) = workspace(data, replay, UiTheme::Dark, WorkspaceLayout::MapAndPlots);
     let mut tick = 0;
-    let mut output = input_frame(&mut app, &context, &mut tick, Vec::new());
-    for _ in 0..3 {
-        output = input_frame(&mut app, &context, &mut tick, Vec::new());
+    for _ in 0..4 {
+        input_frame(&mut app, &context, &mut tick, Vec::new());
     }
-    let timeline = painted_label_center(&output, "Timeline") + egui::vec2(260.0, 0.0);
-    output = click_at(&mut app, &context, &mut tick, timeline);
-    let pinned = app.workspace.pinned_t_s.expect("timeline pinned a time");
+    let plot = plot_memory(&context, AnalysisPlot::Heading).transform();
+    let point = egui::pos2(
+        plot.frame().left() + plot.frame().width() * 0.25,
+        plot.frame().center().y,
+    );
+    let mut output = click_at(&mut app, &context, &mut tick, point);
+    let pinned = app
+        .workspace
+        .pinned_t_s
+        .expect("clicking a plot pins its time");
     let color = super::colors::shared_cursor_color(&context.style().visuals);
     let before = cursor_columns(&output, color);
     assert_eq!(before.len(), 2, "both selected plots paint a shared cursor");
@@ -352,6 +685,27 @@ fn pinned_cursor_stays_fixed_while_hover_tooltip_inspects_another_time() -> Resu
     }
     assert!(
         (inspected_time.expect("hover tooltip still reports its local time") - pinned).abs() > 1.0
+    );
+    let expected = plot_memory(&context, AnalysisPlot::MountPitch)
+        .transform()
+        .value_from_position(hover)
+        .x;
+    output = input_frame(
+        &mut app,
+        &context,
+        &mut tick,
+        vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert_eq!(app.workspace.pinned_t_s, None);
+    assert!(
+        (timeline_time(&output) - expected).abs() <= 0.01,
+        "Escape immediately resumes following the pointer over a plot"
     );
     Ok(())
 }
@@ -708,7 +1062,7 @@ fn first_geographic_frame_uses_the_requested_scaled_viewport_for_route_fit() -> 
     assert!(
         painted_label_position(
             &output,
-            "Click a trace to pin · Arrow keys step · Esc releases"
+            "Hover a plot to inspect · Click to pin · Arrow keys step · Esc follows pointer"
         )
         .is_some(),
         "the timeline's second row must be visible on the first frame"

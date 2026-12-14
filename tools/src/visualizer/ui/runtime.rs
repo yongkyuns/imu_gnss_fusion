@@ -197,6 +197,7 @@ pub(super) fn create_app(
             ..WebPerf::default()
         },
     };
+    app.restore_workspace_preferences(cc.storage);
     app.workspace.replace_recording(&app.data, false);
     if app.data.has_trace_points() {
         app.workspace.applied = Some(super::workspace_state::RunSnapshot {
@@ -355,7 +356,15 @@ pub(super) fn replay_run_key(replay: &ReplayState) -> String {
 }
 
 impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        self.save_workspace_preferences(storage);
+    }
+
+    fn persist_egui_memory(&self) -> bool {
+        false
+    }
+
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         #[cfg(target_arch = "wasm32")]
         self.consume_dropped_files(ctx);
 
@@ -371,6 +380,7 @@ impl eframe::App for App {
 
         #[cfg(target_os = "macos")]
         if ctx.input(|i| i.viewport().close_requested()) {
+            self.save_workspace_preferences_if_changed(ctx, frame);
             std::process::exit(0);
         }
 
@@ -399,6 +409,7 @@ impl eframe::App for App {
         }
 
         self.draw_current_page(ctx);
+        self.save_workspace_preferences_if_changed(ctx, frame);
     }
 }
 
