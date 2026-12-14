@@ -14,7 +14,12 @@ fn angular_rate_components<const N: usize, const FIRST: usize>(
     state: &NominalState,
     input: ImuInput,
 ) -> Model<N> {
-    let k = kinematics(state, input);
+    angular_rate_with_kinematics::<N, FIRST>(&kinematics(state, input))
+}
+
+pub(super) fn angular_rate_with_kinematics<const N: usize, const FIRST: usize>(
+    k: &LeverKinematics,
+) -> Model<N> {
     let attitude = -(*k.c_ce.as_matrix() * skew(EARTH_RATE.as_vector()));
     let mounting = -skew(k.rate_c.as_vector());
     let mut result = Model::zero();
