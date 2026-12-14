@@ -657,3 +657,56 @@ fn append_latent<const C: usize, const R: usize>(
     joint.columns += node_count * source_count;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn imu_only_workspace_matches_full_capacity() {
+        let mut values = [0.; 23];
+        values[0] = 6_378_137.;
+        values[3..6].copy_from_slice(&[1., 4., 0.2]);
+        values[6] = 1.;
+        values[16] = 1.;
+        let state = NominalState::from_array(values).unwrap();
+        let input = ImuInput {
+            specific_force: Vector3::new(9.8, 0.1, -0.2),
+            angular_rate: Vector3::new(0.01, 0.02, 0.2),
+        };
+        let config = crate::Config::default().filter;
+        let prior = Udu::from_diagonal(Vector::from_array([0.1; 21])).unwrap();
+        let filter = NavigationFilter::new(config, state, prior, 0.).unwrap();
+        let prediction = Prediction::new(&state, input, 0.01).unwrap();
+        for (rear_axle, gyro_turn) in [(false, false), (true, false), (false, true), (true, true)]
+        {
+            let observations = Observations {
+                gnss: None,
+                constraints: ConstraintValidity {
+                    rear_axle,
+                    gyro_turn,
+                },
+            };
+            let small = filter
+                .condition(&prediction, observations, None, 0.01)
+                .unwrap();
+            let full = filter
+                .condition_with_capacity::<FACTOR_COLUMNS, { estimation::MAX_JOINT_ROWS }>(
+                    &prediction,
+                    observations,
+                    None,
+                    0.01,
+                )
+                .unwrap();
+            assert_eq!(small.estimate.delta, full.estimate.delta);
+            assert_eq!(
+                small.estimate.covariance.to_covariance(),
+                full.estimate.covariance.to_covariance()
+            );
+            assert_eq!(
+                small.diagnostics.accepted_rows,
+                full.diagnostics.accepted_rows
+            );
+        }
+    }
+}
