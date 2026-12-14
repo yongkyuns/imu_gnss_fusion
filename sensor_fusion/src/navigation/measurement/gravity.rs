@@ -1,6 +1,7 @@
 //! A single stationary gravity likelihood for initialization, not recurring aiding.
 
 use super::*;
+use crate::navigation::state::ErrorIndex as E;
 
 pub fn gravity_initialization(
     state: &NominalState,
@@ -13,11 +14,17 @@ pub fn gravity_initialization(
     let attitude = -skew(force_e.as_vector());
     let mut result = Model::zero();
     result.value = (force_e + gravity).cast::<f64>().into_vector();
-    result.h.block_mut_at::<3, 3, 0, 0>().copy_from(&gradient);
-    result.h.block_mut_at::<3, 3, 0, 6>().copy_from(&attitude);
     result
         .h
-        .block_mut_at::<3, 3, 0, 9>()
+        .block_mut_at::<3, 3, 0, { E::POSITION }>()
+        .copy_from(&gradient);
+    result
+        .h
+        .block_mut_at::<3, 3, 0, { E::ATTITUDE }>()
+        .copy_from(&attitude);
+    result
+        .h
+        .block_mut_at::<3, 3, 0, { E::ACCEL_CORRECTION }>()
         .copy_from(c_es.as_matrix());
     result
         .d

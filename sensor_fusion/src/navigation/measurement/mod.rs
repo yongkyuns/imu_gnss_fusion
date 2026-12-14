@@ -45,20 +45,40 @@ impl<const M: usize> Model<M> {
 }
 
 pub fn constraints(state: &NominalState, input: ImuInput, geometry: &Geometry) -> Model<4> {
-    let n = rear_axle_velocity(state, input, geometry);
-    let t = gyro_turn(state, input, geometry);
+    constraints_selected(state, input, geometry, true, true)
+}
+
+/// Evaluate only the enabled observation blocks, with shared kinematics.
+pub(crate) fn constraints_selected(
+    state: &NominalState,
+    input: ImuInput,
+    geometry: &Geometry,
+    rear_axle: bool,
+    gyro_turn: bool,
+) -> Model<4> {
     let mut result = Model::<4>::zero();
-    *result.value.segment_mut_at::<2, 0>() = n.value;
-    *result.value.segment_mut_at::<2, 2>() = t.value;
-    result.h.block_mut_at::<2, 21, 0, 0>().copy_from(&n.h);
-    result.h.block_mut_at::<2, 21, 2, 0>().copy_from(&t.h);
-    result.d.block_mut_at::<2, 6, 0, 0>().copy_from(&n.d);
-    result.d.block_mut_at::<2, 6, 2, 0>().copy_from(&t.d);
+    if !rear_axle && !gyro_turn {
+        return result;
+    }
+    let k = kinematics(state, input);
+    if rear_axle {
+        let n = rear_axle::rear_axle_velocity_with_kinematics(state, geometry, &k);
+        *result.value.segment_mut_at::<2, 0>() = n.value;
+        result.h.block_mut_at::<2, 21, 0, 0>().copy_from(&n.h);
+        result.d.block_mut_at::<2, 6, 0, 0>().copy_from(&n.d);
+    }
+    if gyro_turn {
+        let t = gyro_turn::angular_rate_with_kinematics::<2, 0>(&k);
+        *result.value.segment_mut_at::<2, 2>() = t.value;
+        result.h.block_mut_at::<2, 21, 2, 0>().copy_from(&t.h);
+        result.d.block_mut_at::<2, 6, 2, 0>().copy_from(&t.d);
+    }
     result
 }
 pub fn gnss(state: &NominalState, input: ImuInput, geometry: &Geometry) -> Model<6> {
-    let p = antenna_position(state, input, geometry);
-    let v = antenna_velocity(state, input, geometry);
+    let k = kinematics(state, input);
+    let p = gnss_position::antenna_position_with_kinematics(state, geometry, &k);
+    let v = gnss_velocity::antenna_velocity_with_kinematics(state, geometry, &k);
     let mut result = Model::<6>::zero();
     *result.value.segment_mut_at::<3, 0>() = p.value;
     *result.value.segment_mut_at::<3, 3>() = v.value;
@@ -114,6 +134,39 @@ mod tests {
         a[22] = 2.;
         NominalState::from_array(a).unwrap()
     }
+    #[test]
+    fn selected_constraints_match_full_model_and_leave_inactive_rows_zero() {
+        let state = identity();
+        let geometry = Geometry::default();
+        let input = ImuInput {
+            specific_force: Vector3::new(0.2, -0.3, -9.8),
+            angular_rate: Vector3::new(0.01, -0.02, 0.2),
+        };
+        let full = constraints(&state, input, &geometry);
+        for (rear, turn) in [(true, false), (false, true), (false, false)] {
+            let selected = constraints_selected(&state, input, &geometry, rear, turn);
+            for row in 0..4 {
+                let enabled = if row < 2 { rear } else { turn };
+                assert_eq!(
+                    selected.value[row],
+                    if enabled { full.value[row] } else { 0. }
+                );
+                for col in 0..21 {
+                    assert_eq!(
+                        selected.h[(row, col)],
+                        if enabled { full.h[(row, col)] } else { 0. }
+                    );
+                }
+                for col in 0..6 {
+                    assert_eq!(
+                        selected.d[(row, col)],
+                        if enabled { full.d[(row, col)] } else { 0. }
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn lever_signs_and_unobservable_directions() {
         let state = identity();

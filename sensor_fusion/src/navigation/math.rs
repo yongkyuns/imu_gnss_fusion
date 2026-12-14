@@ -159,7 +159,7 @@ mod tests {
             // Both angular rates are along ECEF Z, so left yaw commutes with
             // every integration stage. Its derivative is one, irrespective
             // of the input magnitude; floating overflow must not make it zero.
-            assert!((*prediction.transition.at::<8, 8>() - 1.0).abs() < 1e-6);
+            assert!((*prediction.transition().at::<8, 8>() - 1.0).abs() < 1e-6);
         }
     }
 

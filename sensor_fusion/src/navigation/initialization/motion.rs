@@ -16,8 +16,8 @@ use crate::navigation::math::*;
 use crate::navigation::prediction::{ImuInput, Prediction, gravity};
 use crate::navigation::{GnssObservation, ImuInterval, NominalState, VelocityProjection};
 use crate::{Config, InitialTravelDirection, MountMode};
+use stack_algebra::Factor;
 use stack_algebra::robotics::{triad_rotation, triad_rotation_direction};
-use stack_algebra::{Factor, matmul_view_into};
 
 // [relative attitude, force integral, accelerometer correction, gyro correction,
 //  quiet corrected-force error, current clock, baseline clock,
@@ -472,16 +472,13 @@ impl MotionAlignment {
             // have dynamics, so unchanged rows retain their amplitudes exactly.
             for column in 0..OUT - 7 {
                 let original = Vector::<21>::from_fn(|r, _| factor[r][column]);
+                let mut transported = prediction.propagate_error(&original);
+                if (N..C).contains(&column) {
+                    let input = Vector::<6>::from_fn(|k, _| white[(k, column - N)]);
+                    transported += prediction.propagate_input(&input) * mean_scale;
+                }
                 for r in 0..9 {
-                    factor[r][column] = (0..21)
-                        .map(|k| prediction.transition[(r, k)] * original[k])
-                        .sum();
-                    if (N..C).contains(&column) {
-                        factor[r][column] += (0..6)
-                            .map(|k| prediction.input_jacobian[(r, k)] * white[(k, column - N)])
-                            .sum::<f32>()
-                            * mean_scale;
-                    }
+                    factor[r][column] = transported[r];
                 }
             }
             // sqrt(dt) (B + dt/2 A B), using the two nonzero rotation blocks.
@@ -517,8 +514,7 @@ fn receiver_factor(g: GnssObservation) -> Matrix<6, 6> {
     let raw = g.covariance.factor();
     let mut factor = raw;
     if !matches!(g.velocity_projection, VelocityProjection::Ecef) {
-        matmul_view_into(
-            &g.velocity_projection.matrix().T(),
+        g.velocity_projection.matrix().T().mul_into(
             &raw.block_at::<3, 6, 3, 0>(),
             &mut factor.block_mut_at::<3, 6, 3, 0>(),
         );
@@ -854,18 +850,19 @@ mod tests {
         }
         let p = initial.to_covariance();
         let got = actual.to_covariance();
+        let full_transition = prediction.transition();
         let mut left = [[0.0_f64; 21]; 21];
         for r in 0..21 {
             for c in 0..21 {
                 left[r][c] = (0..21)
-                    .map(|k| f64::from(prediction.transition[(r, k)]) * f64::from(p[(k, c)]))
+                    .map(|k| f64::from(full_transition[(r, k)]) * f64::from(p[(k, c)]))
                     .sum();
             }
         }
         let expected: [[f64; 21]; 21] = core::array::from_fn(|r| {
             core::array::from_fn(|c| {
                 (0..21)
-                    .map(|k| left[r][k] * f64::from(prediction.transition[(c, k)]))
+                    .map(|k| left[r][k] * f64::from(full_transition[(c, k)]))
                     .sum::<f64>()
                     + (0..7).map(|k| sources[r][k] * sources[c][k]).sum::<f64>()
             })

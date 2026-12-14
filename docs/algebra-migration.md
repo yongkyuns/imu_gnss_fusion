@@ -142,3 +142,56 @@ See [the measured migration results](algebra-migration-performance.md) for
 object sizes, linked Cortex-M code, compiler stack frames, host timing, and the
 limits of those measurements. Fixed storage and zero-cost field access do not
 by themselves establish whole-application execution time or peak stack usage.
+
+## Compact prediction and observation work
+
+The deterministic prediction stores three fixed-size blocks of the Heun RK2
+error Jacobian: position (3 by 12), velocity (3 by 15), and attitude (3 by 6,
+packed attitude and gyro-correction columns). Position has no gyro-correction
+sensitivity in this two-stage integration; attitude has no position, velocity,
+or accelerometer-correction sensitivity. The remaining twelve state rows are
+identity. These are structural zeros, not a magnitude threshold. The sampled
+IMU-input Jacobian reuses the correction columns.
+
+`Prediction::transition()` and `input_jacobian()` (also on
+`DensePrediction`) materialize the full matrices for reference tests and
+inspection. Runtime products skip absent blocks and preserve all prior factor
+columns, including correlations with calibration states. The stored Jacobian
+coefficients decrease from 2,268 to 396 bytes (99 single-precision values);
+the intermediate dense 9-by-15 representation would use 540 bytes. This
+arithmetic comparison is not a measured peak stack or cycle reduction.
+
+Every accepted observation is consumed as a scalar innovation. The physical
+block exists only for its chi-square gate: at most three rows for GNSS
+position or velocity, and two for rear-axle velocity or gyro turn. There is
+no joint observation row capacity in the runtime. Each block is generated
+and gated in its original common-noise coordinates, then its scalar rows
+are conditioned in reverse order, matching the previous reference.
+The prepared orthogonal scalar directions from earlier accepted blocks
+remain available to project later rows and their residuals. This preserves
+shared IMU and receiver noise correlations; treating the blocks as
+independent updates would change the estimator. The state factor is
+compressed once, after all accepted innovations and the coordinate reset.
+
+The source-factor capacity is independent of the measurement row count.
+IMU-only intervals reserve up to 45 source columns; receiver intervals
+reserve up to 65. Gravity initialization uses its three physical rows.
+The raw measurement factors are per-block (two or three rows), with
+previous accepted blocks retained as innovation directions until the final
+correlated update. This change removes the combined observation matrix and
+aggregate row-capacity constant; it is not a claim that the worst-case
+combined history occupies only three scalar rows.
+
+GNSS observation transport uses one product for both the dynamic error and
+shared sample-noise derivatives. Process-noise quadrature retains one source
+response at a time and preserves the original node-major output column order.
+
+Matrix-view products use the shared `mul_into` API, with ordinary operators
+where an owned result is useful and in-place small transforms where the
+source and destination share a covariance block. The existing numerical
+reference fixtures and tolerances remain unchanged.
+
+The streaming queue/lifecycle layout, health and diagnostics compatibility,
+and constraint update cadence are separate from this mathematical cleanup.
+A lower constraint update rate changes measurement information and shared
+noise correlations and requires separate numerical and device validation.
