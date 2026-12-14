@@ -44,5 +44,5 @@ The implementation uses double precision for global position and absolute
 epochs, and single precision for local state errors and covariance arithmetic.
 [Mathematical checks](../development/symbolic-validation.md),
 [recorded comparisons](../testing.md), and
-[embedded measurements](../development/embedded-performance.md) describe what
+[embedded qualification guide](../development/embedded-performance.md) describe what
 has been checked and what still depends on a deployment.
