@@ -691,6 +691,53 @@ mod tests {
     }
 
     #[test]
+    fn sparse_factor_propagation_matches_full_products() {
+        let mut values = [0.; 23];
+        values[0] = 6_378_137.;
+        values[3..6].copy_from_slice(&[8., -2., 1.]);
+        values[6..10].copy_from_slice(&[0.8, 0.2, -0.3, 0.4]);
+        values[16] = 1.;
+        let state = NominalState::from_array(values).unwrap();
+        let prediction = Prediction::new(
+            &state,
+            ImuInput {
+                specific_force: Vector3::new(0.4, -1.2, -9.2),
+                angular_rate: Vector3::new(0.2, -0.1, 0.3),
+            },
+            0.01,
+        )
+        .unwrap();
+        let prior = ErrorMatrix::from_fn(|r, c| {
+            if r <= c {
+                0.01 * (1 + r + c) as f32
+            } else {
+                0.
+            }
+        });
+        let white = Matrix::<6, 6>::from_fn(|r, c| {
+            if r <= c {
+                0.02 * (1 + r + c) as f32
+            } else {
+                0.
+            }
+        });
+        let mut factor = Factor::<21, 27>::zero();
+        prediction.propagate_factors(&prior, &white, &mut factor);
+        let expected_prior = prediction.transition() * prior;
+        let expected_input = prediction.input_jacobian() * white;
+        for row in 0..21 {
+            for col in 0..21 {
+                let want = expected_prior[(row, col)];
+                assert!((factor[row][col] - want).abs() <= 2e-6 + 4e-6 * want.abs());
+            }
+            for col in 0..6 {
+                let want = expected_input[(row, col)];
+                assert!((factor[row][21 + col] - want).abs() <= 2e-8 + 4e-6 * want.abs());
+            }
+        }
+    }
+
+    #[test]
     fn compact_gnss_transport_matches_full_matrix_products() {
         let mut values = [0.; 23];
         values[0] = 6_378_137.;
