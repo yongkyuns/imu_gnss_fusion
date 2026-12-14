@@ -17,6 +17,7 @@ python -m pip install -r tools/navigation_validation/requirements.txt
 python tools/navigation_validation/verify.py --check --report target/navigation-validation.json
 cargo test -p sensor_fusion --test navigation_theory --locked
 cargo test -p sensor_fusion --locked
+cargo test -p sensor_fusion --features std --locked
 ```
 
 The independent reference differentiates the equations with SymPy. Rust tests
@@ -62,6 +63,22 @@ It reports type sizes and elapsed host time. It does not measure target MCU
 flash, stack or latency. Numerical correctness and host resource checks do not
 establish field tuning; representative sensor/vehicle characterization remains
 required.
+
+Component, output and WebAssembly profiles are also reproducible:
+
+```bash
+cargo run -p sensor_fusion --release --features std --example navigation_kernel_profile
+cargo run -p sensor_fusion --release --features std --example navigation_output_profile
+cargo build -p sensor_fusion --release --features std --example navigation_wasm_profile \
+  --target wasm32-unknown-unknown
+node tools/navigation_validation/profile_wasm.mjs \
+  target/wasm32-unknown-unknown/release/examples/navigation_wasm_profile.wasm
+```
+
+Navigation CI runs both math backends, builds the Cortex-M core, and retains
+these release profiles with the independent mathematical report. Timing on a
+shared runner is an observation, not a fixed pass/fail latency budget. Numerical
+parity, recording accuracy and finite-result checks remain required gates.
 
 ## Data and site checks
 

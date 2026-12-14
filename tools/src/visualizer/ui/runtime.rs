@@ -185,10 +185,6 @@ pub(super) fn create_app(
         #[cfg(target_arch = "wasm32")]
         web_run_progress: 0.0,
         #[cfg(target_arch = "wasm32")]
-        web_run_started_time_s: 0.0,
-        #[cfg(target_arch = "wasm32")]
-        web_run_estimated_duration_s: 1.0,
-        #[cfg(target_arch = "wasm32")]
         web_status: "Drag imu.csv and gnss.csv onto the app, or run a built-in synthetic scenario."
             .to_string(),
         #[cfg(target_arch = "wasm32")]
@@ -361,8 +357,6 @@ impl eframe::App for App {
 
         #[cfg(target_arch = "wasm32")]
         self.poll_web_dataset_tasks(ctx);
-        #[cfg(target_arch = "wasm32")]
-        self.advance_web_run_progress();
         #[cfg(target_arch = "wasm32")]
         self.poll_web_replay_tasks();
 

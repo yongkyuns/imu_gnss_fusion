@@ -315,16 +315,17 @@ made for the streaming facade.
 
 ## API ergonomics follow-up
 
-This comparison isolates the later API cleanup from the separate covariance
-optimizations merged in stack-algebra PR #67. Both sides use that newer library
-foundation:
+This comparison isolates the API cleanup after integrating the separate
+performance work in stack-algebra PR #67 and fusion PR #10. Both sides include
+those optimizations:
 
-- Baseline: production Rust sources from fusion
-  `77655f0ba64b058b55863b0171524cecd7d704ee`, with only the dependency revision
-  changed to stack-algebra main `6c02fe40744ca73b2380f1dc4cc76d498e3dcd2f`.
+- Baseline: unmodified production Rust sources and dependency revision from
+  fusion main `94b6a1b0548ef1d804e046505f60e6d90be451b1`, using stack-algebra
+  `e667e0bf9aabc60d5960dea2e7173f55ced5fb58`. That library tree is identical to
+  its main merge commit `6c02fe40744ca73b2380f1dc4cc76d498e3dcd2f`.
 - Updated callers: this API cleanup, pinned to stack-algebra
-  `3f7ab1b0c764a4299e584d6b0f544a4fb9a9206f`, which includes the same main
-  foundation plus the ergonomic APIs.
+  `3f7ab1b0c764a4299e584d6b0f544a4fb9a9206f`, retaining the same filter and
+  library optimizations while adopting the ergonomic APIs.
 
 The builder supplied the same `migrated.rs` entrypoint to both consumers using
 `--baseline-fixture`. Both used Rust 1.100.1, LLVM 23.1.5,
@@ -336,25 +337,25 @@ measurement.
 
 ### Matched linked footprint
 
-| Linked section | Baseline on library main `6c02fe4`, bytes | API cleanup on `3f7ab1b`, bytes |
+| Linked section | Fusion main `94b6a1b`, bytes | API cleanup on library `3f7ab1b`, bytes |
 |---|---:|---:|
-| `.text` | 216,390 | 216,358 |
+| `.text` | 204,806 | 204,798 |
 | `.rodata` | 828 | 828 |
 | `.ARM.exidx` | 16 | 16 |
-| Read-only aggregate | 217,234 | 217,202 |
+| Read-only aggregate | 205,650 | 205,642 |
 | `.data` / `.bss` | 0 / 0 | 0 / 0 |
 
-The API cleanup is **32 bytes smaller** in this matched consumer. Neither
+The API cleanup is **8 bytes smaller** in this matched consumer. Neither
 linked symbol table contains Rust allocation entry points or `malloc`, `calloc`,
 `realloc`, or `free`. The probe stores its filter on the stack, so zero `.bss`
 does not imply zero runtime RAM use. These are linked-image measurements, not
 physical cycle counts or peak stack bounds.
 
-For context, adopting the newer shared library reduces the unchanged baseline
-from the preceding 229,706-byte result to 217,234 bytes. That **12,472-byte
-reduction belongs to the separately merged library work**, not to the ergonomic
-API changes. The final combined adoption is 12,504 bytes smaller than the
-preceding integrated image.
+Before fusion PR #10 merged, the same comparison on fusion `77655f0` measured
+217,234 bytes with library `6c02fe4` and 217,202 bytes with this API cleanup
+(32 bytes smaller). The earlier 12,472-byte reduction from adopting library
+PR #67, and the subsequent reduction from fusion PR #10, belong to those
+separate optimization changes. They are not attributed to this API cleanup.
 
 ### Changes retained after measuring the first port
 
@@ -391,30 +392,33 @@ The existing nine-type `size_of` probe was reused on
 
 | Type | Baseline bytes | API cleanup bytes |
 |---|---:|---:|
-| `NavigationFilter` | 2,480 | 2,480 |
-| `SensorFusion` | 15,576 | 15,576 |
-| `MotionAlignment` | 4,304 | 4,304 |
+| `NavigationFilter` | 2,408 | 2,408 |
+| `SensorFusion` | 15,136 | 15,136 |
+| `MotionAlignment` | 4,192 | 4,192 |
 | `NominalState` | 104 | 104 |
 | `Udu<21>` | 1,848 | 1,848 |
-| `FilterConfig` | 496 | 496 |
-| `Prediction` | 3,120 | 3,120 |
+| `FilterConfig` | 428 | 428 |
+| `Prediction` | 3,032 | 3,032 |
 | `JointFactor<65>` | 8,128 | 8,128 |
-| `Config` | 704 | 704 |
+| `Config` | 640 | 640 |
 
 All nine inline sizes are unchanged. This pass did not repeat the historical
 host timing experiment or measure physical MCU execution time or peak stack.
 
 ### Numerical regression checks
 
-The combined source passed all 77 navigation tests (32 unit, 15 theory, and 30
-streaming) and strict Clippy with `--all-targets -- -D warnings`. The existing
-runtime-profile test remained ignored.
+The combined source passed all 84 navigation tests (38 unit, one output
+projection, 15 theory, and 30 streaming) in both `no_std` and `std`
+configurations. Strict Clippy passed with
+`--all-targets --all-features -- -D warnings`.
+The existing runtime-profile test remained ignored.
 
-All four recorded release gates also passed: covered-parking startup, tracking,
-and outage recovery; default startup across nine recordings; known-prior local
-convergence across nine recordings; and slow-creep startup and tracking. The
-recorded test source and tolerances were unchanged from fusion `77655f0`. All
-45 dataset inputs used by those gates were checked against that revision, and
+All four recorded release gates also passed with `std`, matching the production
+tools: covered-parking startup, tracking, and outage recovery; default startup
+across nine recordings; known-prior local convergence across nine recordings;
+and slow-creep startup and tracking. The recorded test source and tolerances
+were unchanged from fusion main `94b6a1b`. All 45 dataset inputs used by those
+gates were checked against that revision, and
 the source and input snapshots remained unchanged throughout validation.
 These checks establish compliance with the existing regression tolerances;
 they do not assert bitwise equality across library revisions.

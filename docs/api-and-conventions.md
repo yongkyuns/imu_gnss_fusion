@@ -171,8 +171,12 @@ sensor density, receiver accuracy or Allan coefficient from unspecified units.
 physical likelihood is visible in block diagnostics; it is not a reason to
 silently replace the nominal state or reset its uncertainty.
 
-`solution()` computes a `NavigationSolution` in the fixed initial NED reporting
-frame, including its actual epoch, car attitude, mounting and covariance.
+`motion()` computes a `NavigationMotion` containing the actual epoch, local
+position and velocity, car attitude, mounting and IMU corrections. It performs
+no covariance work and is the appropriate snapshot for high-rate motion
+consumers. `solution()` adds the complete covariance in a `NavigationSolution`.
+Both use the fixed initial NED reporting frame. Request a full solution only at
+the rate needed by uncertainty consumers.
 The snapshot's attitude-error block describes that derived **car** attitude:
 $\psi_{nc}=C_{ne}\psi_e-C_{nc}\psi_c$. Its covariance transformation includes
 the mounting block and every cross-covariance. The core's attitude-error block
