@@ -13,6 +13,7 @@ import tomllib
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", type=Path, required=True)
+    parser.add_argument("--baseline-fixture", type=Path, help="Override the baseline entrypoint when comparing two typed API revisions")
     parser.add_argument("--migrated", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--target-dir", type=Path)
@@ -41,7 +42,8 @@ def main():
         features = [f.strip() for f in getattr(args, label + "_features").split(",") if f.strip()]
         folder = output / label
         folder.mkdir(exist_ok=True)
-        fixture = Path(__file__).with_name(label + ".rs").resolve()
+        fixture = (args.baseline_fixture if label == "baseline" and args.baseline_fixture
+                   else Path(__file__).with_name(label + ".rs")).resolve()
         generated = folder / "Cargo.toml"
         generated.write_text(
             f'[package]\nname="{label}-fusion-thumb-probe"\n'

@@ -18,12 +18,7 @@ fn angular_rate_components<const N: usize, const FIRST: usize>(
     let attitude = -(k.c_ce * skew(EARTH_RATE.as_vector()));
     let mounting = -skew(k.rate_c.as_vector());
     let mut result = Model::zero();
-    result.value = k
-        .rate_c
-        .as_vector()
-        .block_at::<N, 1, FIRST, 0>()
-        .to_matrix()
-        .map(f64::from);
+    result.value = k.rate_c.as_vector().segment_at::<N, FIRST>().map(f64::from);
     result
         .h
         .block_mut_at::<N, 3, 0, 6>()

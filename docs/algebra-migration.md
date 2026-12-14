@@ -88,6 +88,21 @@ where possible, avoiding repeated coefficient checks without exposing unsafe
 dynamic indexing. Valid shapes cannot prove that a covariance is positive
 semidefinite or a quaternion is finite; those numerical checks remain explicit.
 
+Fixed vector slices now use `segment_at::<LEN, START>()` and
+`segment_mut_at`, which borrow the existing `Vector` storage directly. Prediction,
+state correction, and measurement assembly use these fixed-size references in
+place of column-vector block copies where the receiving operation can borrow.
+Small local values remain where the Cortex-M measurement showed better inlining.
+Framed coordinate casts preserve their frame, and vector/point updates use the
+matching assignment operators.
+
+Innovation gating calls `Marginal::mahalanobis_squared` with residuals compacted
+into the selected row order. The marginal owns its active size and passes it to
+the shared numerical kernel. Full-capacity covariance construction infers the
+factor's column count, while constant square-root placement checks its output
+extent during compilation. This API cleanup keeps the filter equations,
+normalization stages, noise settings, and gates unchanged.
+
 If an input violates more than one numerical requirement, the first reported
 error can differ from the old implementation because shared conditioning owns
 its validation. Invalid updates still leave persistent filter state unchanged.

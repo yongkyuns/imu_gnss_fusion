@@ -255,7 +255,7 @@ impl MotionAlignment {
         self.gyro_sensitivity
             .block_mut_at::<3, 3, 3, 0>()
             .copy_from(&(old_force + vg + va * old_angle));
-        self.integral = self.integral + Vector3::from_vector((force0 + force1) * (0.5 * dt));
+        self.integral += Vector3::from_vector((force0 + force1) * (0.5 * dt));
         self.relative = relative;
         self.factor = factor;
         self.epoch_s = interval.end_s;
@@ -374,12 +374,12 @@ impl MotionAlignment {
                 }
             });
             let mut source = geometry::Source {
-                relative: Vector3::from_vector(z.block_at::<3, 1, 0, 0>().to_matrix()),
-                base_relative: Vector3::from_vector(z.block_at::<3, 1, 17, 0>().to_matrix()),
-                integral: Vector3::from_vector(z.block_at::<3, 1, 3, 0>().to_matrix()),
-                quiet_force: Vector3::from_vector(z.block_at::<3, 1, 12, 0>().to_matrix()),
-                gyro: Vector3::from_vector(z.block_at::<3, 1, 9, 0>().to_matrix()),
-                base_gyro: Vector3::from_vector(z.block_at::<3, 1, 20, 0>().to_matrix()),
+                relative: Vector3::from_vector(*z.segment_at::<3, 0>()),
+                base_relative: Vector3::from_vector(*z.segment_at::<3, 17>()),
+                integral: Vector3::from_vector(*z.segment_at::<3, 3>()),
+                quiet_force: Vector3::from_vector(*z.segment_at::<3, 12>()),
+                gyro: Vector3::from_vector(*z.segment_at::<3, 9>()),
+                base_gyro: Vector3::from_vector(*z.segment_at::<3, 20>()),
                 ..geometry::Source::default()
             };
             for r in 0..3 {
@@ -408,11 +408,10 @@ impl MotionAlignment {
                 }
             }
             if column == C + 17 && self.first.velocity_projection.dimensions() == 2 {
-                source.v0 =
-                    source.v0 + local_down(self.first)? * self.config.initialization.prior_std[5];
+                source.v0 += local_down(self.first)? * self.config.initialization.prior_std[5];
             }
             if column == C + 18 && last.velocity_projection.dimensions() == 2 {
-                source.v1 = source.v1 + local_down(last)? * self.config.initialization.prior_std[5];
+                source.v1 += local_down(last)? * self.config.initialization.prior_std[5];
             }
             match self.config.initialization.mount_mode {
                 MountMode::Auto => {
@@ -452,9 +451,7 @@ impl MotionAlignment {
             factor[18][column] = z[15];
             factor[19][column] = source.height;
             factor[20][column] = source.rear;
-            let yaw = up
-                .as_vector()
-                .dot(&parameters.block_at::<3, 1, 0, 0>().to_matrix());
+            let yaw = up.as_vector().dot(parameters.segment_at::<3, 0>());
             yaw_variance += yaw * yaw;
             course_variance += parameters.w * parameters.w;
         }
@@ -655,8 +652,7 @@ mod tests {
         fn input(&self, time: f32) -> ImuInput {
             let v = self.acceleration * time;
             let displacement = self.acceleration * 0.5 * time * time;
-            let position =
-                self.position + Vector3::from_vector(displacement.into_vector().cast::<f64>());
+            let position = self.position + displacement.cast::<f64>();
             let (g, _) = gravity(position);
             ImuInput {
                 specific_force: self.q_es.inverse()
@@ -1043,12 +1039,12 @@ mod tests {
         .unwrap();
         let mut alignment = motion.alignment(config);
         let mut initial_factor = alignment.factor;
-        let initial = Udu::from_factor_in_place(&mut initial_factor, C)
+        let initial = Udu::from_full_factor_in_place(&mut initial_factor)
             .unwrap()
             .to_covariance();
         integrate(&motion, &mut alignment, 12.);
         let mut final_factor = alignment.factor;
-        let final_covariance = Udu::from_factor_in_place(&mut final_factor, C)
+        let final_covariance = Udu::from_full_factor_in_place(&mut final_factor)
             .unwrap()
             .to_covariance();
         for r in 0..3 {
@@ -1094,7 +1090,7 @@ mod tests {
         assert_eq!(alignment.origin_s, 10.);
         assert_eq!(alignment.quiet_force, original_force);
         let mut factor = alignment.factor;
-        let p = Udu::from_factor_in_place(&mut factor, C)
+        let p = Udu::from_full_factor_in_place(&mut factor)
             .unwrap()
             .to_covariance();
         assert!((p[(0, 0)] - 0.0001).abs() < 1e-8);
@@ -1261,8 +1257,7 @@ mod tests {
         let (q_ec0, _, _, _, _) = kinematics(0.);
         let mut first = truth.receiver(0.);
         let initial_lever = q_ec0 * antenna;
-        first.position_e =
-            first.position_e + Vector3::from_vector(initial_lever.into_vector().cast::<f64>());
+        first.position_e += initial_lever.cast::<f64>();
         let quiet = truth.quiet();
         let mut alignment =
             MotionAlignment::new(first, quiet.specific_force, quiet.angular_rate, 1., config)
@@ -1305,14 +1300,13 @@ mod tests {
                     0.010001,
                 )
                 .unwrap();
-            position =
-                position + Vector3::from_vector(((v0 + v1) * 0.005).into_vector().cast::<f64>());
+            position += ((v0 + v1) * 0.005).cast::<f64>();
             if step == 99 {
                 let (q_ec, _, velocity, _, rate) = kinematics(t1);
                 let lever = q_ec * antenna;
                 let mut fix = truth.receiver(t1);
                 fix.stamp_s = end_s;
-                fix.position_e = position + Vector3::from_vector(lever.into_vector().cast::<f64>());
+                fix.position_e = position + lever.cast::<f64>();
                 fix.velocity_e = velocity + rate.cross(&lever);
                 let mut other = alignment.clone();
                 other.rebase(fix, end_s).unwrap();
@@ -1322,7 +1316,7 @@ mod tests {
         let (q_ec, q_es, velocity, _, rate) = kinematics(2.);
         let lever = q_ec * antenna;
         let mut last = truth.receiver(2.);
-        last.position_e = position + Vector3::from_vector(lever.into_vector().cast::<f64>());
+        last.position_e = position + lever.cast::<f64>();
         last.velocity_e = velocity + rate.cross(&lever);
         for alignment in [&alignment, rebased.as_ref().unwrap()] {
             let (state, covariance) = alignment.finish(last, 0.35, 12.).unwrap().unwrap();

@@ -103,13 +103,8 @@ impl Prediction {
     pub fn dense(&self, offset: f32) -> Result<DensePrediction, ModelError> {
         if offset == self.dt {
             let mut time_derivative = ErrorState::zeros();
-            time_derivative
-                .block_mut_at::<9, 1, 0, 0>()
-                .copy_from(&project_dynamics(
-                    &self.end,
-                    &self.end_normalization,
-                    self.k1,
-                ));
+            *time_derivative.segment_mut_at::<9, 0>() =
+                project_dynamics(&self.end, &self.end_normalization, self.k1);
             return Ok(DensePrediction {
                 state: self.end,
                 transition: self.transition,
@@ -153,9 +148,8 @@ impl Prediction {
         let derivative =
             Vector::from_fn(|i, _| (1. - fraction) * self.k0[i] + fraction * self.k1[i]);
         let mut time_derivative = ErrorState::zeros();
-        time_derivative
-            .block_mut_at::<9, 1, 0, 0>()
-            .copy_from(&project_dynamics(&state, normalization, derivative));
+        *time_derivative.segment_mut_at::<9, 0>() =
+            project_dynamics(&state, normalization, derivative);
         DensePrediction {
             state,
             transition,
@@ -256,11 +250,8 @@ impl Prediction {
         }
         let dq = self
             .euler_normalization
-            .apply(Quaternion::from_coefficients(
-                de.block_at::<4, 1, 6, 0>().to_matrix(),
-            ));
-        de.block_mut_at::<4, 1, 6, 0>()
-            .copy_from(&dq.into_coefficients());
+            .apply(Quaternion::from_coefficients(*de.segment_at::<4, 6>()));
+        *de.segment_mut_at::<4, 6>() = dq.into_coefficients();
         (d0, dk0, de)
     }
 }
@@ -350,37 +341,31 @@ impl DynamicsDerivative {
         let mut dynamics = StoredDerivative::zeros();
         let force = Vector3::<Ecef>::from_vector(c * f.into_vector());
         let acceleration = g + force - EARTH_RATE.cross(&state.v_e) * 2.;
-        dynamics
-            .block_mut_at::<3, 1, 0, 0>()
-            .copy_from(state.v_e.as_vector());
-        dynamics
-            .block_mut_at::<3, 1, 3, 0>()
-            .copy_from(acceleration.as_vector());
+        *dynamics.segment_mut_at::<3, 0>() = *state.v_e.as_vector();
+        *dynamics.segment_mut_at::<3, 3>() = *acceleration.as_vector();
         let qw = q * Quaternion::new(0., w.x, w.y, w.z);
         let eq = Quaternion::new(0., EARTH_RATE.x, EARTH_RATE.y, EARTH_RATE.z) * q;
-        dynamics
-            .block_mut_at::<4, 1, 6, 0>()
-            .copy_from(&((qw - eq) * 0.5).into_coefficients());
+        *dynamics.segment_mut_at::<4, 6>() = ((qw - eq) * 0.5).into_coefficients();
         (derivative, dynamics)
     }
     fn apply(&self, d: &StoredDirection) -> StoredDerivative {
         let mut out = StoredDerivative::zeros();
-        let position = d.block_at::<3, 1, 0, 0>().to_matrix();
-        let velocity = d.block_at::<3, 1, 3, 0>().to_matrix();
-        let attitude = d.block_at::<4, 1, 6, 0>().to_matrix();
-        let force = d.block_at::<3, 1, 10, 0>().to_matrix();
+        // Small values keep these fixed-size products inlined in Cortex-M builds.
+        let position = *d.segment_at::<3, 0>();
+        let velocity = *d.segment_at::<3, 3>();
+        let attitude = *d.segment_at::<4, 6>();
+        let force = *d.segment_at::<3, 10>();
         let acceleration = self.gamma * position - EARTH_RATE.as_vector().cross(&velocity) * 2.
             + self.c * force
             + self.jc * attitude;
-        out.block_mut_at::<3, 1, 0, 0>().copy_from(&velocity);
-        out.block_mut_at::<3, 1, 3, 0>().copy_from(&acceleration);
+        *out.segment_mut_at::<3, 0>() = velocity;
+        *out.segment_mut_at::<3, 3>() = acceleration;
         let dq = Quaternion::from_coefficients(attitude);
         let dw = Quaternion::new(0., d[13], d[14], d[15]);
         let qdw = self.q * dw;
         let dqw = dq * Quaternion::new(0., self.w.x, self.w.y, self.w.z);
         let eq = Quaternion::new(0., EARTH_RATE.x, EARTH_RATE.y, EARTH_RATE.z) * dq;
-        out.block_mut_at::<4, 1, 6, 0>()
-            .copy_from(&((qdw + dqw - eq) * 0.5).into_coefficients());
+        *out.segment_mut_at::<4, 6>() = ((qdw + dqw - eq) * 0.5).into_coefficients();
         out
     }
 }
@@ -390,10 +375,9 @@ fn advance(
     delta: StoredDerivative,
 ) -> Result<(NominalState, Quaternion), ModelError> {
     let mut next = *state;
-    next.x_e = next.x_e + Vector3::from_vector(delta.block_at::<3, 1, 0, 0>().to_matrix().cast());
-    next.v_e = next.v_e + Vector3::from_vector(delta.block_at::<3, 1, 3, 0>().to_matrix());
-    let qr = state.q_es.quaternion()
-        + Quaternion::from_coefficients(delta.block_at::<4, 1, 6, 0>().to_matrix());
+    next.x_e += Vector3::from_vector(delta.segment_at::<3, 0>().cast());
+    next.v_e += Vector3::from_vector(*delta.segment_at::<3, 3>());
+    let qr = state.q_es.quaternion() + Quaternion::from_coefficients(*delta.segment_at::<4, 6>());
     next.q_es = Rotation::from_quaternion(qr).ok_or(ModelError::InvalidState)?;
     next.validate()?;
     Ok((next, qr))
@@ -404,15 +388,11 @@ fn project_dynamics(
     direction: StoredDerivative,
 ) -> Vector<9> {
     let mut projected = Vector::<9>::zeros();
-    projected
-        .block_mut_at::<6, 1, 0, 0>()
-        .copy_from(&direction.block_at::<6, 1, 0, 0>());
+    *projected.segment_mut_at::<6, 0>() = *direction.segment_at::<6, 0>();
     let attitude = normalization.apply(Quaternion::from_coefficients(
-        direction.block_at::<4, 1, 6, 0>().to_matrix(),
+        *direction.segment_at::<4, 6>(),
     ));
-    projected
-        .block_mut_at::<3, 1, 6, 0>()
-        .copy_from(&left_project(state.q_es.quaternion(), attitude));
+    *projected.segment_mut_at::<3, 6>() = left_project(state.q_es.quaternion(), attitude);
     projected
 }
 

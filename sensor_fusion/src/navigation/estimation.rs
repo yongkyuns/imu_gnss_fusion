@@ -188,9 +188,7 @@ fn condition_impl<const C: usize, const GAIN_COLUMNS: usize>(
         for row in 0..marginal.len() {
             residual[row] = joint.residual[marginal.indices()[row]];
         }
-        let nis = marginal
-            .factor()
-            .mahalanobis_leading(&residual, marginal.len())?;
+        let nis = marginal.mahalanobis_squared(&residual)?;
         let accept = gate_limits[kind.index()].is_none_or(|limit| nis <= limit);
         diagnostics.blocks[kind.index()] = BlockDiagnostic {
             present: true,

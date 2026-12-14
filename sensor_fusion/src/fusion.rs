@@ -292,7 +292,7 @@ impl SensorFusion {
         let c_ne = self.anchor?.q_en.inverse().matrix();
         let c_nc = motion.q_nc.matrix();
         let mut factor = Factor::<21, 21>::zero();
-        filter.covariance().write_square_root(&mut factor, 0).ok()?;
+        factor.copy_square_root_at::<0>(filter.covariance());
         let mut projected = Matrix::<3, 21>::zeros();
         matmul_view_into(&c_ne, &factor.block_at::<3, 21, 0, 0>(), &mut projected);
         factor.block_mut_at::<3, 21, 0, 0>().copy_from(&projected);
@@ -467,8 +467,7 @@ impl SensorFusion {
                 && sample.gyro_radps.is_finite()
                 && sample.accel_mps2.is_finite()
             {
-                self.turn_qualification.integral =
-                    self.turn_qualification.integral + sample.gyro_radps * duration;
+                self.turn_qualification.integral += sample.gyro_radps * duration;
                 self.turn_qualification.duration_s += duration;
                 let window = self.turn_qualification;
                 if window.duration_s >= policy.turn_qualification_s {
@@ -669,8 +668,8 @@ impl SensorFusion {
             self.clear_gravity_qualification();
             return;
         }
-        self.gravity_sum = self.gravity_sum + sample.accel_mps2 * duration;
-        self.gravity_gyro_sum = self.gravity_gyro_sum + sample.gyro_radps * duration;
+        self.gravity_sum += sample.accel_mps2 * duration;
+        self.gravity_gyro_sum += sample.gyro_radps * duration;
         self.gravity_duration_s += duration;
         if self.gravity_duration_s >= i.gravity_duration_s {
             let window = GravityWindow {
@@ -986,15 +985,11 @@ impl SensorFusion {
         let projection = observation.velocity_projection.matrix();
         let velocity_projector = projection.T() * projection;
         let position_residual =
-            observation.position_e.as_vector() - model.value.block_at::<3, 1, 0, 0>().to_matrix();
-        let velocity_residual = observation.velocity_e.as_vector()
-            - model
-                .value
-                .block_at::<3, 1, 3, 0>()
-                .to_matrix()
-                .cast::<f32>();
-        state.x_e = state.x_e + Vector3::<Ecef, f64>::from_vector(position_residual);
-        state.v_e = state.v_e + Vector3::from_vector(velocity_projector * velocity_residual);
+            observation.position_e.as_vector() - model.value.segment_at::<3, 0>();
+        let velocity_residual =
+            observation.velocity_e.as_vector() - model.value.segment_at::<3, 3>().cast::<f32>();
+        state.x_e += Vector3::<Ecef, f64>::from_vector(position_residual);
+        state.v_e += Vector3::from_vector(velocity_projector * velocity_residual);
         let mut map = Matrix::<21, 21>::eye();
         map.block_mut_at::<3, 21, 0, 0>()
             .copy_from(&Matrix::zeros());
@@ -1016,10 +1011,10 @@ impl SensorFusion {
             .map_err(|e| RuntimeError::Filter(navigation::FilterError::Model(e)))?
             .time_derivative;
         let time_derivative = model.h * derivative;
-        let position_time = map.block_at::<3, 1, 0, 18>().to_matrix()
-            + time_derivative.block_at::<3, 1, 0, 0>().to_matrix();
+        let position_time =
+            map.block_at::<3, 1, 0, 18>().to_matrix() + time_derivative.segment_at::<3, 0>();
         let velocity_time = map.block_at::<3, 1, 3, 18>().to_matrix()
-            + velocity_projector * time_derivative.block_at::<3, 1, 3, 0>().to_matrix();
+            + velocity_projector * time_derivative.segment_at::<3, 3>();
         map.block_mut_at::<3, 1, 0, 18>().copy_from(&position_time);
         map.block_mut_at::<3, 1, 3, 18>().copy_from(&velocity_time);
         let base = prior.square_root();
@@ -1041,7 +1036,7 @@ impl SensorFusion {
         factor
             .block_mut_at::<3, 6, 3, 27>()
             .copy_from(&velocity_imu);
-        let prior = Udu::from_factor_in_place(&mut factor, 33).map_err(numeric)?;
+        let prior = Udu::from_full_factor_in_place(&mut factor).map_err(numeric)?;
         self.install_initial_prior(
             state,
             prior,
@@ -1184,7 +1179,7 @@ fn stationary_gyro_compatible(
         .copy_from(&(imu.block_at::<3, 6, 3, 0>().to_matrix() * mean_scale));
     rows.block_mut_at::<3, 7, 0, 6>()
         .copy_from(&(bias_clock.block_at::<3, 7, 3, 0>().to_matrix() * bias_scale));
-    let Ok(covariance) = Udu::from_factor_in_place(&mut rows, 13) else {
+    let Ok(covariance) = Udu::from_full_factor_in_place(&mut rows) else {
         return false;
     };
     let residual = next.mean_angular_rate - previous.mean_angular_rate;

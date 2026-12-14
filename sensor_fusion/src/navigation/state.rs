@@ -132,21 +132,17 @@ impl NominalState {
             return Err(ModelError::InvalidState);
         }
         let mut s = *self;
-        s.x_e = s.x_e + Vector3::from_vector(dx.block_at::<3, 1, 0, 0>().to_matrix().cast());
-        s.v_e = s.v_e + Vector3::from_vector(dx.block_at::<3, 1, 3, 0>().to_matrix());
-        s.b_f = s.b_f + Vector3::from_vector(dx.block_at::<3, 1, 9, 0>().to_matrix());
-        s.b_omega = s.b_omega + Vector3::from_vector(dx.block_at::<3, 1, 12, 0>().to_matrix());
+        s.x_e += Vector3::from_vector(dx.segment_at::<3, 0>().cast());
+        s.v_e += Vector3::from_vector(*dx.segment_at::<3, 3>());
+        s.b_f += Vector3::from_vector(*dx.segment_at::<3, 9>());
+        s.b_omega += Vector3::from_vector(*dx.segment_at::<3, 12>());
         s.q_es = self
             .q_es
-            .corrected(Vector3::from_vector(
-                dx.block_at::<3, 1, 6, 0>().to_matrix(),
-            ))
+            .corrected(Vector3::from_vector(*dx.segment_at::<3, 6>()))
             .ok_or(ModelError::InvalidState)?;
         s.q_cs = self
             .q_cs
-            .corrected(Vector3::from_vector(
-                dx.block_at::<3, 1, 15, 0>().to_matrix(),
-            ))
+            .corrected(Vector3::from_vector(*dx.segment_at::<3, 15>()))
             .ok_or(ModelError::InvalidState)?;
         s.delay_s += *dx.at::<18, 0>();
         s.height_m += *dx.at::<19, 0>();
@@ -155,14 +151,8 @@ impl NominalState {
         Ok(s)
     }
     pub(crate) fn lift(&self, e: &ErrorState) -> StoredDirection {
-        let q = left_lift(
-            self.q_es.quaternion(),
-            &e.block_at::<3, 1, 6, 0>().to_matrix(),
-        );
-        let m = left_lift(
-            self.q_cs.quaternion(),
-            &e.block_at::<3, 1, 15, 0>().to_matrix(),
-        );
+        let q = left_lift(self.q_es.quaternion(), e.segment_at::<3, 6>());
+        let m = left_lift(self.q_cs.quaternion(), e.segment_at::<3, 15>());
         Vector::from_array([
             e[0], e[1], e[2], e[3], e[4], e[5], q[0], q[1], q[2], q[3], e[9], e[10], e[11], e[12],
             e[13], e[14], m[0], m[1], m[2], m[3], e[18], e[19], e[20],
@@ -171,11 +161,11 @@ impl NominalState {
     pub(crate) fn project(&self, d: &StoredDirection) -> ErrorState {
         let q = left_project(
             self.q_es.quaternion(),
-            Quaternion::from_coefficients(d.block_at::<4, 1, 6, 0>().to_matrix()),
+            Quaternion::from_coefficients(*d.segment_at::<4, 6>()),
         );
         let m = left_project(
             self.q_cs.quaternion(),
-            Quaternion::from_coefficients(d.block_at::<4, 1, 16, 0>().to_matrix()),
+            Quaternion::from_coefficients(*d.segment_at::<4, 16>()),
         );
         Vector::from_array([
             d[0], d[1], d[2], d[3], d[4], d[5], q[0], q[1], q[2], d[10], d[11], d[12], d[13],
@@ -187,14 +177,12 @@ impl NominalState {
 /// Full rotation-chart reset for both attitude and mounting corrections.
 pub fn reset_jacobian(correction: &ErrorState) -> ErrorMatrix {
     let mut reset = Matrix::eye();
-    reset.block_mut_at::<3, 3, 6, 6>().copy_from(&left_jacobian(
-        &correction.block_at::<3, 1, 6, 0>().to_matrix(),
-    ));
+    reset
+        .block_mut_at::<3, 3, 6, 6>()
+        .copy_from(&left_jacobian(correction.segment_at::<3, 6>()));
     reset
         .block_mut_at::<3, 3, 15, 15>()
-        .copy_from(&left_jacobian(
-            &correction.block_at::<3, 1, 15, 0>().to_matrix(),
-        ));
+        .copy_from(&left_jacobian(correction.segment_at::<3, 15>()));
     reset
 }
 

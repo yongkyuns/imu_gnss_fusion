@@ -202,10 +202,9 @@ impl<'a> Problem<'a> {
         let antenna_origin = q_ec_origin * antenna_c;
         let antenna1 = q_ec1 * antenna_c;
         let rear1 = q_ec1 * rear_c;
-        let p0 = a.first.position_e - Vector3::from_vector(antenna0.as_vector().cast::<f64>());
-        let p1 = self.last.position_e - Vector3::from_vector(antenna1.as_vector().cast::<f64>());
-        let p_origin =
-            a.origin.position_e - Vector3::from_vector(antenna_origin.as_vector().cast::<f64>());
+        let p0 = a.first.position_e - antenna0.cast::<f64>();
+        let p1 = self.last.position_e - antenna1.cast::<f64>();
+        let p_origin = a.origin.position_e - antenna_origin.cast::<f64>();
         let gyro_bias = a.gyro_correction + earth_s;
         let rate_e = q_es * (a.last_input.angular_rate + gyro_bias) - EARTH_RATE;
         let velocity1 = self.last.velocity_e - rate_e.cross(&antenna1);
@@ -287,7 +286,7 @@ impl<'a> Problem<'a> {
         parameters: Vector<4>,
         s: &Source,
     ) -> Result<Direction, InitializationError> {
-        let dr = Vector3::<Ecef>::from_vector(parameters.block_at::<3, 1, 0, 0>().to_matrix());
+        let dr = Vector3::<Ecef>::from_vector(*parameters.segment_at::<3, 0>());
         let earth_bias = Vector3::<Sensor>::from_vector(c.earth_derivative * dr.as_vector());
         let relative = c.relative_transport * s.relative.as_vector()
             + c.relative_bias_jacobian * earth_bias.as_vector();
