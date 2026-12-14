@@ -161,19 +161,26 @@ coefficients decrease from 2,268 to 396 bytes (99 single-precision values);
 the intermediate dense 9-by-15 representation would use 540 bytes. This
 arithmetic comparison is not a measured peak stack or cycle reduction.
 
-The covariance update already conditions one scalar innovation at a time,
-orthogonalizing all remaining accepted rows in the shared noise-source
-coordinates before consuming them. Each physical gate needs at most three
-rows (GNSS position or velocity). The common joint workspace needs up to ten
-rows (three position, three velocity, two rear-axle and two gyro-turn).
-Independently updating each block without its remaining cross-correlations
-would change the estimator. Gravity initialization uses three rows; IMU-only
-intervals use at most four constraint rows and 45 common-source columns.
-Intervals with a receiver fix retain the ten-row, 65-column capacity.
-The raw factor coefficients on the IMU-only path decrease from
-`(21 + 10) * 65 * 4 = 8,060` to `(21 + 4) * 45 * 4 = 4,500` bytes.
-The three-row physical gate uses bounded marginal storage independently of
-the joint workspace. No observation is dropped to achieve these savings.
+Every accepted observation is consumed as a scalar innovation. The physical
+block exists only for its chi-square gate: at most three rows for GNSS
+position or velocity, and two for rear-axle velocity or gyro turn. There is
+no joint observation row capacity in the runtime. Each block is generated
+and gated in its original common-noise coordinates, then its scalar rows
+are conditioned in reverse order, matching the previous reference.
+The prepared orthogonal scalar directions from earlier accepted blocks
+remain available to project later rows and their residuals. This preserves
+shared IMU and receiver noise correlations; treating the blocks as
+independent updates would change the estimator. The state factor is
+compressed once, after all accepted innovations and the coordinate reset.
+
+The source-factor capacity is independent of the measurement row count.
+IMU-only intervals reserve up to 45 source columns; receiver intervals
+reserve up to 65. Gravity initialization uses its three physical rows.
+The raw measurement factors are per-block (two or three rows), with
+previous accepted blocks retained as innovation directions until the final
+correlated update. This change removes the combined observation matrix and
+aggregate row-capacity constant; it is not a claim that the worst-case
+combined history occupies only three scalar rows.
 
 GNSS observation transport uses one product for both the dynamic error and
 shared sample-noise derivatives. Process-noise quadrature retains one source
