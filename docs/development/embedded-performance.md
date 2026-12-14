@@ -239,8 +239,8 @@ column is retained, including correlations with calibration coordinates. IMU
 input noise also acts only on the first nine rows; independent bias and clock
 driving factors are appended afterward.
 
-Using the existing typed block and triangular-product APIs reduces the prior
-and IMU product multiplication count from 5,292 to 2,268. On the same native
+Using the existing typed block APIs reduces the multiplication terms in the two
+triangular products from 5,292 to 2,268. On the same native
 host and compiler, five batches of 30,000 calls measure a median of
 2.223 microseconds for the original products and 0.803 microseconds for the
 restricted products. Eighteen correlated, mixed-scale and partly singular
@@ -262,6 +262,56 @@ A separate prototype split factor construction into another function. Its gate
 branch used less stack, but its largest resolved path through construction and
 dense prediction required 32,480 bytes. That extra function boundary was not
 adopted because it did not improve the largest observed chain.
+
+## Integrated follow-up and covariance correctness
+
+The final follow-up pins shared-library revision
+`19e57b12ede3e6ad001f14dad9428d2ec484e6d0`. Its factorization uses a complete
+second modified Gram–Schmidt sweep and exact trailing source-support bounds.
+A power-of-two amplitude normalization handles subnormal squared norms without
+using a rounded tiny variance as a projection denominator. Scalar conditioning
+converts normalized coefficients back to physical measurement units. These
+changes retain single-precision arithmetic and introduce no covariance floor
+or numerical rank cutoff.
+
+The library also rejects certified proportional observation pairs. Its generic
+conditioning API requires full row rank; these bounded checks do not constitute
+a general exact-rank test for arbitrary dense dependencies involving three or
+more observations. Positive independent measurement-noise blocks provide the
+required rank in ordinary navigation configurations. Custom PSD/noiseless noise
+models must still supply independent selected observation rows.
+
+The correctness changes have a measurable cost in isolated numerical kernels.
+Five matched native batches of 10,000 calls, using the default `no_std` math
+backend, change the 21 by 41 factorization median from 27.944 to 29.159
+microseconds and the 21-state, 10-observation conditioner without gain reporting
+from 45.557 to 48.394 microseconds. All samples are retained in
+{download}`the covariance comparison <../../tools/navigation_validation/performance/covariance-fix-native.csv>`.
+
+A separate matched comparison runs the existing public navigation profile with
+both the transport optimizations and corrected library. The baseline is
+navigation `4b87830` with library `3f7ab1b`; both variants enable `std`, use
+Rust 1.100.1 and the same native release profile. After one warmup per variant,
+five alternating pairs each run 2,000 physical intervals per workload.
+
+| Public navigation workload | Baseline median, µs/step | Updated median, µs/step |
+| --- | ---: | ---: |
+| Prediction only | 22.620 | 21.602 |
+| Constraints and 10 Hz GNSS | 35.166 | 34.740 |
+
+Prediction time decreases by 4.5% in this fixture. The aided median differs by
+only 1.2%, with overlapping run ranges; treat that result as approximately
+unchanged rather than evidence of a reliable aided-navigation speedup. These
+are complete core-step timings on a shared native host, not recorded-replay,
+browser or MCU timings. The previous product-only speedup must not be applied
+to the complete filter. Raw samples are available in
+{download}`the integrated profile <../../tools/navigation_validation/performance/native-followup-integrated.csv>`.
+
+The preceding 32,464-byte gate-chain measurement uses library `3f7ab1b`.
+A build with the corrected library preserves the step and private condition
+reservations, but changes the gate marginal's explicit reservation from 3,196
+to 3,332 bytes and saved registers from 44 to 60 bytes. Do not treat the earlier
+chain total as a complete stack bound for the corrected library or firmware.
 
 ## Linked Cortex-M footprint
 
