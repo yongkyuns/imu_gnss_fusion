@@ -73,10 +73,10 @@ pub fn refine_gravity_prior_with_policy(
         &joint.error.block_at::<21, 21, 0, 0>(),
         &mut joint.observation.block_mut_at::<3, 21, 0, 0>(),
     );
-    model.d.block_at::<3, 3, 0, 0>().mul_into(
-        &noise,
-        &mut joint.observation.block_mut_at::<3, 3, 0, 21>(),
-    );
+    model
+        .d
+        .block_at::<3, 3, 0, 0>()
+        .mul_into(&noise, &mut joint.observation.block_mut_at::<3, 3, 0, 21>());
     joint.rows = 3;
     joint.columns = 24;
     let update = estimation::condition_initialization(&mut joint, &calibration.considered())?;
