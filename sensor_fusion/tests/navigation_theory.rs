@@ -468,6 +468,99 @@ mod scenarios {
     }
 
     #[test]
+    fn prediction_preserves_correlated_calibration_covariance_against_dense_reference() {
+        let data = fixtures();
+        let standard_deviations = prior().pivots().map(f32::sqrt);
+        let source = Factor::<21, 21>::from_fn(|row, column| {
+            let coefficient = if column < row {
+                0.
+            } else if row == column {
+                1.
+            } else {
+                0.02 * (((3 * row + column) % 9) as f32 - 4.)
+            };
+            standard_deviations[row] * coefficient
+        });
+        let p: [[f64; 21]; 21] = core::array::from_fn(|i| {
+            core::array::from_fn(|j| {
+                (0..21)
+                    .map(|k| f64::from(source[i][k]) * f64::from(source[j][k]))
+                    .sum()
+            })
+        });
+        // Every calibration coordinate has covariance with evolving states.
+        // Copying only a diagonal or dropping the last prior columns must fail.
+        for calibration in 9..21 {
+            assert!((0..9).any(|row| p[row][calibration] != 0.));
+        }
+        let mut scratch = source;
+        let prior = Udu::from_factor_in_place(&mut scratch, 21).unwrap();
+        let noise_root: [[f64; 6]; 6] = core::array::from_fn(|row| {
+            core::array::from_fn(|column| {
+                let scale = if row < 3 { 0.1 } else { 0.001 };
+                scale
+                    * if column < row {
+                        0.
+                    } else if row == column {
+                        1.
+                    } else {
+                        0.05 * (row + column + 1) as f64
+                    }
+            })
+        });
+        let q: [[f64; 6]; 6] = core::array::from_fn(|i| {
+            core::array::from_fn(|j| (0..6).map(|k| noise_root[i][k] * noise_root[j][k]).sum())
+        });
+        let mut cfg = config();
+        cfg.noise.imu =
+            SpectralDensity::correlated(Matrix::from_fn(|i, j| q[i][j] as f32)).unwrap();
+        // The helper's bias/clock intensity is zero, isolating the deterministic
+        // prior transport and the covariance of the held physical IMU mean.
+        for case in 0..6 {
+            let get = |key: &str| &data[&(case, key.to_owned())].values;
+            let state = NominalState::from_array(get("state").clone().try_into().unwrap()).unwrap();
+            let raw = input(get("input"));
+            let dt = get("dt")[0];
+            // These f64 F/G values come from the committed independent symbolic
+            // derivatives, not the production sparse transport being tested.
+            let f = get("transition");
+            let g = get("input_jacobian");
+            let fp: [[f64; 21]; 21] = core::array::from_fn(|i| {
+                core::array::from_fn(|j| (0..21).map(|k| f[i * 21 + k] * p[k][j]).sum())
+            });
+            let expected: [[f64; 21]; 21] = core::array::from_fn(|i| {
+                core::array::from_fn(|j| {
+                    let transported: f64 = (0..21).map(|k| fp[i][k] * f[j * 21 + k]).sum();
+                    let driven: f64 = (0..6)
+                        .map(|k| {
+                            (0..6)
+                                .map(|l| g[i * 6 + k] * q[k][l] * g[j * 6 + l])
+                                .sum::<f64>()
+                        })
+                        .sum();
+                    transported + driven / dt
+                })
+            });
+            let mut filter = NavigationFilter::new(cfg, state, prior, 0.).unwrap();
+            let report = filter
+                .step(interval(&filter, raw, dt), Observations::default())
+                .unwrap();
+            assert_eq!(report.correction, Vector::zeros());
+            let actual = filter.covariance().to_covariance();
+            for i in 0..21 {
+                for j in 0..21 {
+                    let scale = (expected[i][i] * expected[j][j]).sqrt();
+                    let error = (f64::from(actual[(i, j)]) - expected[i][j]).abs();
+                    assert!(
+                        error <= 5e-5 * scale + 1e-12,
+                        "case {case} covariance[{i},{j}] error={error}, scale={scale}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn outage_grows_uncertainty_and_gnss_restores_information_without_moving_truth() {
         let (state, raw) = stationary();
         // This scenario has surveyed, colocated geometry. Unknown antenna height

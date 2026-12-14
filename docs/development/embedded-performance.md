@@ -159,7 +159,7 @@ object does not establish peak stack use.
 ## ARM compiler frame evidence
 
 Release assembly for `thumbv7em-none-eabihf`, with the same Rust compiler,
-optimization level 3, 16 codegen units and no LTO, reserves the following space
+optimization level 3, 16 codegen units and no cross-crate LTO, reserves the following space
 in individual functions. Both columns were rebuilt with these explicit matched
 settings, and all emitted assembly fragments were inspected. The updated column
 includes the typed algebra integration and final startup return-buffer cleanup.
@@ -169,6 +169,7 @@ includes the typed algebra integration and final startup return-buffer cleanup.
 | `Prediction::new` | 6,620 | 6,252 |
 | `Prediction::dense` | 5,684 | 2,532 |
 | `NavigationFilter::step_with_aperture` | 15,972 | 10,388 |
+| Private `NavigationFilter::condition` | 22,364 | 18,908 |
 | `SensorFusion::try_initialize` | 32,836 | 10,804 |
 | `MotionAlignment::advance` | 18,564 | 7,476 |
 | `MotionAlignment::finish` | 26,044 | 11,252 |
@@ -182,10 +183,34 @@ from 58,880 to 22,056 bytes, a 62.54% reduction. The separate manual initializer
 has a 29,772-byte reservation. Startup still requires substantially more than
 an 8 KB task stack in this build; no target stack budget has been assumed.
 
-The public gain-reporting condition function has an 18,908-byte reservation.
-The runtime uses the compact private path inlined into `step_with_aperture`,
-so the streaming measurement in the table is the relevant one for ordinary
-updates. Keeping a public inspection API does not add its stack to every update.
+The 18,908-byte condition frame belongs to the private runtime function. It is
+called out of line by `step_with_aperture`; both frames remain live while gates
+and conditioning execute. An earlier version of this report incorrectly
+attributed it to the public gain-reporting API.
+
+The saved assembly for the updated implementation contains this nested gate
+path, with ordinary calls between each pair of functions:
+
+| Function | Explicit reservation | Saved registers | Total |
+| --- | ---: | ---: | ---: |
+| `NavigationFilter::step_with_aperture` | 10,388 | 68 | 10,456 |
+| Private `NavigationFilter::condition` | 18,908 | 100 | 19,008 |
+| `estimation::condition_navigation<65>` | 4,652 | 36 | 4,688 |
+| `covariance::marginal<10,65>` | 3,196 | 44 | 3,240 |
+| `covariance::compensated_dot` | 48 | 32 | 80 |
+| **Observed chain, bytes** | **37,192** | **280** | **37,472** |
+
+This is a partial call-chain measurement for navigation revision `fbd47af` and
+shared-library revision `e667e0b`, not a complete worst-case bound. It excludes
+outer facade frames, interrupt storage and other callees. The table establishes
+that ordinary updates also need substantially more than an 8 KB task stack in
+this build. Later source revisions and compiler profiles require fresh
+measurements.
+
+Cargo's [LTO settings](https://doc.rust-lang.org/cargo/reference/profiles.html#lto)
+specify that `lto = false` disables cross-crate LTO but can retain local ThinLTO
+between codegen units. It differs from `lto = "off"`; the commands below preserve
+the original measured profile.
 
 The assembly can be regenerated with:
 
@@ -204,11 +229,45 @@ interrupt use and startup, with the actual firmware compiler and task layout.
 These compiler reservations are memory evidence; they make no claim about
 on-device execution time.
 
+## Further transport and stack reductions
+
+A subsequent comparison uses navigation baseline `4b87830` and shared-library
+revision `3f7ab1b`. The deterministic transition evolves nine error coordinates;
+the remaining twelve rows are the identity. The factor transport multiplies
+only those nine rows and copies the twelve unchanged prior rows. Every prior
+column is retained, including correlations with calibration coordinates. IMU
+input noise also acts only on the first nine rows; independent bias and clock
+driving factors are appended afterward.
+
+Using the existing typed block and triangular-product APIs reduces the prior
+and IMU product multiplication count from 5,292 to 2,268. On the same native
+host and compiler, five batches of 30,000 calls measure a median of
+2.223 microseconds for the original products and 0.803 microseconds for the
+restricted products. Eighteen correlated, mixed-scale and partly singular
+input-factor fixtures produce equal factor values and agree with an independent
+double-precision covariance calculation. These are isolated product timings,
+not complete filter or MCU speedups. Raw samples, including smaller gate
+workspace experiments that were not adopted, are retained in
+{download}`the follow-up measurements <../../tools/navigation_validation/performance/native-followup.csv>`.
+
+Borrowing successful prediction and correction payloads from their `Result`
+storage avoids additional large locals. A fresh matched ARM build of both
+changes reduces the step's explicit reservation from 10,388 to 5,380 bytes.
+The private condition reservation remains 18,908 bytes. The observed nested
+gate chain decreases from 37,472 to 32,464 bytes including saved registers,
+a reduction of 5,008 bytes (13.36%). These measurements retain the same
+limitations as the preceding call-chain analysis.
+
+A separate prototype split factor construction into another function. Its gate
+branch used less stack, but its largest resolved path through construction and
+dense prediction required 32,480 bytes. That extra function boundary was not
+adopted because it did not improve the largest observed chain.
+
 ## Linked Cortex-M footprint
 
 The committed link-only probes exercise construction, supplied-prior startup,
 IMU/GNSS processing, solution and mounting health. They use the same
-`thumbv7em-none-eabihf` compiler, optimization level 3, 16 codegen units, no LTO,
+`thumbv7em-none-eabihf` compiler, optimization level 3, 16 codegen units, no cross-crate LTO,
 panic abort, and disabled debug assertions and overflow checks for both versions.
 The probes link the original `97a8290` core and the final typed implementation;
 they are not flashable firmware images.

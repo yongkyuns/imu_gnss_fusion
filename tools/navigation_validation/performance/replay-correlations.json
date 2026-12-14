@@ -1,0 +1,61 @@
+{
+  "main_sha": "4b87830",
+  "replay_source_matches": "69051e7",
+  "iterations_per_sample": 100000,
+  "repetitions": 5,
+  "optimization": "opt-level=3, debuginfo=0, edition=2024; no custom target CPU/LTO/fast-math",
+  "timings_are_isolated_helper_not_full_replay": true,
+  "normal_build_samples_ns": {
+    "baseline": [
+      4320.971,
+      7841.61,
+      4652.977,
+      4886.306,
+      4478.896
+    ],
+    "candidate": [
+      1974.016,
+      1951.309,
+      1876.274,
+      2023.481,
+      1958.196
+    ],
+    "bounded": [
+      1418.289,
+      1447.241,
+      1493.4,
+      1504.175,
+      1491.268
+    ]
+  },
+  "medians_ns": {
+    "baseline": 4652.977,
+    "candidate": 1958.196,
+    "bounded": 1491.268
+  },
+  "counted_build": {
+    "baseline": {
+      "allocations": 182,
+      "reallocations": 4,
+      "requested_bytes": 16154,
+      "retained": 6
+    },
+    "candidate": {
+      "allocations": 20,
+      "reallocations": 4,
+      "requested_bytes": 7597,
+      "retained": 6
+    },
+    "bounded": {
+      "allocations": 19,
+      "reallocations": 0,
+      "requested_bytes": 653,
+      "retained": 6
+    }
+  },
+  "speedups": {
+    "baseline": 1.0,
+    "candidate": 2.376154889500336,
+    "bounded": 3.1201480887405886
+  }
+}
