@@ -378,14 +378,7 @@ impl<'a> Problem<'a> {
                 matrix[(r, k)] -= output[r];
             }
         }
-        if matrix.iter().any(|value| !value.is_finite()) {
-            return Ok(None);
-        }
-        let inverse = matrix.inverse();
-        Ok(inverse
-            .iter()
-            .all(|value| value.is_finite())
-            .then_some(inverse))
+        Ok(matrix.try_inverse().ok())
     }
 
     fn course(&self, velocity_n: Vector3<Ned>) -> Option<f32> {

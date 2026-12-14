@@ -70,25 +70,25 @@ pub fn gnss(state: &NominalState, input: ImuInput, geometry: &Geometry) -> Model
 }
 
 pub(crate) struct LeverKinematics {
-    pub c_cs: Mat3,
-    pub c_ec: Mat3,
-    pub c_ce: Mat3,
+    pub c_cs: RotationMatrix<Car, Sensor>,
+    pub c_ec: RotationMatrix<Ecef, Car>,
+    pub c_ce: RotationMatrix<Car, Ecef>,
     pub rate_c: Vector3<Car>,
     pub velocity_c: Vector3<Car>,
 }
 pub(crate) fn kinematics(state: &NominalState, input: ImuInput) -> LeverKinematics {
-    let c_cs = state.q_cs.matrix();
-    let c_es = state.q_es.matrix();
-    let c_ce = c_cs * c_es.T();
-    let c_ec = c_ce.T();
+    let c_cs = state.q_cs.to_rotation_matrix();
+    let c_es = state.q_es.to_rotation_matrix();
+    let c_ce = c_cs * c_es.inverse();
+    let c_ec = c_ce.inverse();
     let w = input.angular_rate + state.b_omega;
-    let earth_s = Vector3::<Sensor>::from_vector(c_es.T() * EARTH_RATE.as_vector());
+    let earth_s = c_es.inverse() * EARTH_RATE;
     LeverKinematics {
         c_cs,
         c_ec,
         c_ce,
-        rate_c: Vector3::from_vector(c_cs * (w - earth_s).as_vector()),
-        velocity_c: Vector3::from_vector(c_ce * state.v_e.as_vector()),
+        rate_c: c_cs * (w - earth_s),
+        velocity_c: c_ce * state.v_e,
     }
 }
 pub(crate) fn antenna_lever(state: &NominalState, g: &Geometry) -> Vector3<Car> {

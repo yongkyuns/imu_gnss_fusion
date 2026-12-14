@@ -3,8 +3,9 @@
 //! Reusable vectors, rotations and rotation calculus come from stack-algebra.
 
 pub use stack_algebra::robotics::{
-    QuaternionNormalization, Rotation, Vector3, left_jacobian, left_lift, left_project,
-    quaternion_product, rotation_derivative, rotation_matrix, rotation_vector_quaternion, skew,
+    QuaternionNormalization, Rotation, RotationMatrix, Vector3, left_jacobian, left_lift,
+    left_project, quaternion_product, rotation_derivative, rotation_matrix,
+    rotation_vector_quaternion, skew,
 };
 pub use stack_algebra::{Matrix, Quaternion, Vector};
 
