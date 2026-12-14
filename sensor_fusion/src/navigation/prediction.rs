@@ -64,20 +64,27 @@ impl DynamicJacobian {
     }
 
     fn transition(&self) -> ErrorMatrix {
-        let mut transition = ErrorMatrix::eye();
+        let mut transition = ErrorMatrix::zeros();
+        self.write_transition(|row, column, value| transition[(row, column)] = value);
         transition
-            .block_mut_at::<3, 12, 0, 0>()
-            .copy_from(&self.position);
-        transition
-            .block_mut_at::<3, 15, 3, 0>()
-            .copy_from(&self.velocity);
-        transition
-            .block_mut_at::<3, 3, 6, 6>()
-            .copy_from(&self.attitude.block_at::<3, 3, 0, 0>());
-        transition
-            .block_mut_at::<3, 3, 6, 12>()
-            .copy_from(&self.attitude.block_at::<3, 3, 0, 3>());
-        transition
+    }
+
+    fn write_transition(&self, mut write: impl FnMut(usize, usize, f32)) {
+        for row in 0..3 {
+            for column in 0..12 {
+                write(row, column, self.position[(row, column)]);
+            }
+            for column in 0..15 {
+                write(3 + row, column, self.velocity[(row, column)]);
+            }
+            for column in 0..3 {
+                write(6 + row, 6 + column, self.attitude[(row, column)]);
+                write(6 + row, 12 + column, self.attitude[(row, 3 + column)]);
+            }
+        }
+        for axis in 9..21 {
+            write(axis, axis, 1.0);
+        }
     }
 
     fn input_jacobian(&self) -> InputJacobian {
@@ -111,6 +118,11 @@ impl DynamicJacobian {
             .block_mut_at::<12, 21, 9, 0>()
             .copy_from(&prior.block_at::<12, 21, 9, 0>());
 
+        self.propagate_white(white, output);
+    }
+
+    #[inline]
+    fn propagate_white<const C: usize>(&self, white: &Matrix<6, 6>, output: &mut Factor<21, C>) {
         let upper = white.upper_triangular();
         upper.premul_prefix_into(
             &self.position.block_at::<3, 3, 0, 9>(),
@@ -247,18 +259,16 @@ pub struct Prediction {
 
 impl Prediction {
     pub fn new(state: &NominalState, input: ImuInput, dt: f32) -> Result<Self, ModelError> {
-        state.validate()?;
-        if !dt.is_finite() || dt <= 0. {
-            return Err(ModelError::InvalidDuration);
-        }
-        if !input.is_finite() {
-            return Err(ModelError::InvalidInput);
-        }
-        let (derivative_start, k0) = DynamicsDerivative::new(state, input);
-        let (euler, raw_euler) = advance(state, k0.map(|x| dt * x))?;
-        let (derivative_euler, k1) = DynamicsDerivative::new(&euler, input);
-        let delta = Vector::from_fn(|i, _| 0.5 * dt * (k0[i] + k1[i]));
-        let (end, raw_end) = advance(state, delta)?;
+        let Mechanized {
+            derivative_start,
+            derivative_euler,
+            k0,
+            k1,
+            euler,
+            raw_euler,
+            end,
+            raw_end,
+        } = mechanize(state, input, dt)?;
         let mut p = Self {
             start: *state,
             euler,
@@ -296,6 +306,17 @@ impl Prediction {
         output: &mut Factor<21, C>,
     ) {
         self.dynamic.propagate_factors(prior, white, output);
+    }
+
+    /// Fill the transition and sampled IMU noise into a zeroed forecast factor.
+    pub(crate) fn forecast_factors<const C: usize>(
+        &self,
+        white: &Matrix<6, 6>,
+        output: &mut Factor<21, C>,
+    ) {
+        self.dynamic
+            .write_transition(|row, column, value| output[(row, column)] = value);
+        self.dynamic.propagate_white(white, output);
     }
 
     pub(crate) fn propagate_error(&self, error: &ErrorState) -> Vector<9> {
@@ -626,6 +647,51 @@ impl DynamicsDerivative {
         *out.segment_mut_at::<4, 6>() = ((qdw + dqw - eq) * 0.5).into_coefficients();
         out
     }
+}
+
+struct Mechanized {
+    derivative_start: DynamicsDerivative,
+    derivative_euler: DynamicsDerivative,
+    k0: StoredDerivative,
+    k1: StoredDerivative,
+    euler: NominalState,
+    raw_euler: Quaternion,
+    end: NominalState,
+    raw_end: Quaternion,
+}
+
+#[inline]
+fn mechanize(state: &NominalState, input: ImuInput, dt: f32) -> Result<Mechanized, ModelError> {
+    state.validate()?;
+    if !dt.is_finite() || dt <= 0. {
+        return Err(ModelError::InvalidDuration);
+    }
+    if !input.is_finite() {
+        return Err(ModelError::InvalidInput);
+    }
+    let (derivative_start, k0) = DynamicsDerivative::new(state, input);
+    let (euler, raw_euler) = advance(state, k0.map(|x| dt * x))?;
+    let (derivative_euler, k1) = DynamicsDerivative::new(&euler, input);
+    let delta = Vector::from_fn(|i, _| 0.5 * dt * (k0[i] + k1[i]));
+    let (end, raw_end) = advance(state, delta)?;
+    Ok(Mechanized {
+        derivative_start,
+        derivative_euler,
+        k0,
+        k1,
+        euler,
+        raw_euler,
+        end,
+        raw_end,
+    })
+}
+
+pub(crate) fn nominal_end(
+    state: &NominalState,
+    input: ImuInput,
+    dt: f32,
+) -> Result<NominalState, ModelError> {
+    Ok(mechanize(state, input, dt)?.end)
 }
 
 fn advance(

@@ -338,8 +338,11 @@ $$
 \mathbf S=\mathbf L_y\mathbf L_y^{\mathsf T}.
 $$
 
-The factor's columns are temporary noise coordinates, not additional estimated
-states. The maximum production factor has 65 columns: 21 prior, six IMU,
+The implementation keeps the prior as a symmetric matrix. It combines the
+prior term `J P Jᵀ` with the products of the shared physical noise columns.
+The propagation kernel traverses the fixed nonzero transition blocks and
+uses the identity rows for the twelve static coordinates. The columns
+describe sources of uncertainty while the estimator state stays 21-dimensional. The maximum production factor has 65 columns: 21 prior, six IMU,
 28 drift-quadrature, six receiver and four constraint columns. Without a
 receiver, the implementation uses a smaller 45-column capacity. Active column
 counts also reflect which constraints and drift sources are present.
@@ -362,18 +365,16 @@ $$
 \Delta\mathbf y_J^{\mathsf T}\mathbf S_{JJ}^{-1}\Delta\mathbf y_J.
 $$
 
-Factor-based solves evaluate this quantity without forming an inverse.
+A small triangular solve evaluates this quantity without forming an inverse.
 GNSS position, GNSS velocity, rear-axle velocity and gyro turn have separate
 gates. Each gate uses the original block covariance and residual before any
 earlier scalar innovations are applied. A rejected block contributes no rows;
 other valid blocks and prediction can proceed.
 
 The largest physical gate has three rows, so `MAX_BLOCK_ROWS` is 3. With full
-GNSS and both constraints, ten residual coordinates may contribute to a step,
-but the runtime does not assemble a ten-row joint observation or gain matrix.
-`ObservationBlock<C, M>` holds one physical block; accepted innovation
-directions are retained only as needed to account for correlation with later
-blocks.
+GNSS and both constraints, up to ten accepted residuals contribute to the
+joint covariance. `ObservationBlock<C, M>` holds one physical block while
+the gate checks it.
 
 ### Condition one scalar innovation at a time
 
@@ -383,26 +384,14 @@ $$
 \mathbf K=\mathbf C_{ey}\mathbf S^{-1}.
 $$
 
-`ScalarConditioner` computes the same correction through scalar projections.
-After projecting an observation row against earlier accepted directions, let
-its factor row be $\mathbf a$ and its remaining residual be $r$. Then
-
-$$
-s=\mathbf a\mathbf a^{\mathsf T},\qquad
-\mathbf k=\mathbf L_e\mathbf a^{\mathsf T}/s,
-$$
-
-$$
-\widehat{\delta\mathbf z}\leftarrow
-\widehat{\delta\mathbf z}+\mathbf k r,\qquad
-\mathbf L_e\leftarrow\mathbf L_e-\mathbf k\mathbf a.
-$$
-
-Later residuals and factor rows receive matching projections against that
-innovation. Reorthogonalization reduces the loss of orthogonality in `f32`.
-All rows still refer to the same prior and physical noise columns. Scalar
-processing therefore preserves receiver position/velocity correlation and
-shared IMU/process noise.
+The conditioner assembles one triangle for the state and accepted residuals.
+For each scalar residual $r$, let $s$ be its conditional variance and
+$mathbf c$ its conditional cross-covariance with the state. It applies
+$mathbf k=mathbf c/s$ to the residual and updates the state covariance
+and the lower triangle for the remaining residuals. Later residuals use
+the updated conditional variances and covariances. Each physical gate
+uses the original joint distribution, preserving correlations from shared
+IMU and process noise and from the supplied GNSS covariance.
 
 There are no measurement-type or alignment-phase gain masks. Every estimated
 coordinate uses its complete covariance with the accepted observations. An
@@ -412,8 +401,8 @@ its complete gain row is zero for every observation, rather than its
 measurement sensitivity being removed.
 
 The public `condition` inspection API can return the gain in the original
-residual coordinates. Production uses the streamed blocks and does not compute
-that unused matrix.
+residual coordinates. The navigation filter accumulates the correction from
+the scalar gains as they are applied.
 
 ### Inject once and reset rotation errors
 
@@ -443,20 +432,29 @@ otherwise identity reset $\mathbf J$. The stored covariance is
 $$
 \mathbf P^+
 =(\mathbf J\mathbf L_{\mathrm{err}})
- (\mathbf J\mathbf L_{\mathrm{err}})^{\mathsf T}
-=\mathbf U\mathbf D\mathbf U^{\mathsf T}.
+ (\mathbf J\mathbf L_{\mathrm{err}})^{\mathsf T}.
 $$
 
-Here $\mathbf U$ is unit upper triangular and $\mathbf D$ is diagonal. Its
-nonnegative entries are factor pivots, not the marginal state variances; those
-come from the diagonal of the reconstructed $\mathbf P^+$.
+The implementation applies the reset to the symmetric posterior covariance
+without constructing the intermediate posterior factor. It checks the
+computed covariance for finite entries and nonnegative marginal variances.
+`NavigationFilter::step` commits the state and covariance together after
+the step succeeds.
 
-`ScalarConditioner::finish` applies this reset to the factor and performs one
-final UDU compression. `NavigationFilter::step` commits the corrected state and
-covariance together after all calculations succeed. The UDU backend uses
-positive sums and reorthogonalized reverse modified Gram–Schmidt; it avoids a
-subtractive dense covariance update. An invalid numerical result is reported,
-without eigenvalue clipping or arbitrary diagonal noise.
+### Prediction-only batching
+
+The nominal state advances on every IMU interval. By default, the filter
+can defer covariance propagation for up to five prediction-only intervals.
+On a flush it evaluates the transition and process-noise quadrature with
+the duration-weighted mean IMU input over the pending intervals. This is an
+approximation for changing angular rate and acceleration. A stride of one
+evaluates covariance on every interval.
+
+A prediction commit or a completed aiding update clears the pending batch.
+Aiding, a partial aperture or the interval limit can force an earlier flush.
+An observation still uses its own physical aperture and timing. The
+vehicle-constraint counter advances on consumed IMU intervals independently
+of covariance commits and defaults to a stride of ten.
 
 ## Noise and rate semantics
 

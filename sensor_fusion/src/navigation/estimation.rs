@@ -9,7 +9,9 @@
 use super::covariance::{Factor, NumericalError};
 use super::state::{ERROR_DIM, ErrorState};
 use stack_algebra::Vector;
-use stack_algebra::covariance::{self, Conditioned, ScalarInnovation};
+#[cfg(test)]
+use stack_algebra::covariance::ScalarInnovation;
+use stack_algebra::covariance::{self, Conditioned};
 use stack_algebra::robotics::left_jacobian;
 
 /// Largest individual physical observation (GNSS position or velocity).
@@ -287,12 +289,12 @@ fn condition_selected<const C: usize, const M: usize, const GAIN_COLUMNS: usize>
     Ok(result)
 }
 
-/// A single physical observation block. Only the gated raw rows are stored;
-/// after conditioning they contain orthogonal scalar innovation directions.
+/// A physical observation block with rows in the common state and noise coordinates.
 pub(crate) struct ObservationBlock<const C: usize, const M: usize> {
     pub factor: Factor<M, C>,
     pub residual: Vector<M>,
     pub rows: usize,
+    #[cfg(test)]
     prepared: [Option<ScalarInnovation>; M],
 }
 
@@ -306,6 +308,7 @@ impl<const C: usize, const M: usize> ObservationBlock<C, M> {
             factor: Factor::zero(),
             residual: Vector::zeros(),
             rows,
+            #[cfg(test)]
             prepared: [None; M],
         }
     }
@@ -313,10 +316,12 @@ impl<const C: usize, const M: usize> ObservationBlock<C, M> {
 
 /// Earlier scalar innovations are retained only to condition later correlated
 /// measurements. They are not a jointly gated measurement or a dense gain.
+#[cfg(test)]
 pub(crate) trait InnovationHistory {
     fn project(&self, row: &mut [f32], residual: &mut f32) -> Result<(), NumericalError>;
 }
 
+#[cfg(test)]
 impl InnovationHistory for () {
     #[inline]
     fn project(&self, _: &mut [f32], _: &mut f32) -> Result<(), NumericalError> {
@@ -324,6 +329,7 @@ impl InnovationHistory for () {
     }
 }
 
+#[cfg(test)]
 impl<A: InnovationHistory, B: InnovationHistory> InnovationHistory for (&A, &B) {
     #[inline]
     fn project(&self, row: &mut [f32], residual: &mut f32) -> Result<(), NumericalError> {
@@ -332,6 +338,7 @@ impl<A: InnovationHistory, B: InnovationHistory> InnovationHistory for (&A, &B) 
     }
 }
 
+#[cfg(test)]
 impl<const C: usize, const M: usize> InnovationHistory for ObservationBlock<C, M> {
     fn project(&self, row: &mut [f32], residual: &mut f32) -> Result<(), NumericalError> {
         for i in (0..self.rows).rev() {
@@ -345,6 +352,7 @@ impl<const C: usize, const M: usize> InnovationHistory for ObservationBlock<C, M
 
 /// All observations use the same independent source columns for this aperture.
 /// The error factor is updated in place and compressed only once at the end.
+#[cfg(test)]
 pub(crate) struct ScalarConditioner<const C: usize> {
     pub error: Factor<ERROR_DIM, C>,
     pub columns: usize,
@@ -354,6 +362,7 @@ pub(crate) struct ScalarConditioner<const C: usize> {
     support: [bool; C],
 }
 
+#[cfg(test)]
 impl<const C: usize> ScalarConditioner<C> {
     pub fn new(considered: [bool; ERROR_DIM]) -> Self {
         Self {
