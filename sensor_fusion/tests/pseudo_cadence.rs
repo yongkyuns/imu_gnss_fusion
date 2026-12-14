@@ -206,9 +206,9 @@ fn invalid_family_resets_only_its_own_eligible_duration() {
                 .step(interval(&reference, raw), constraints(reference_valid))
                 .unwrap();
             assert_eq!(
-            actual.diagnostics.accepted_rows,
-            expected.diagnostics.accepted_rows
-        );
+                actual.diagnostics.accepted_rows,
+                expected.diagnostics.accepted_rows
+            );
             assert_same_outcome(&filter, &reference);
         }
     }
