@@ -11,7 +11,7 @@ use crate::navigation::{
     NavigationFilter, NominalState, Observations, Phase, StepReport,
 };
 use stack_algebra::robotics::Point3;
-use stack_algebra::{Factor, Matrix, MatrixWrite, Vector, matmul_view_into, vector};
+use stack_algebra::{Factor, Matrix, MatrixWrite, Vector, vector};
 
 const IMU_CAPACITY: usize = 64;
 const GNSS_CAPACITY: usize = 8;
@@ -293,14 +293,10 @@ impl SensorFusion {
         let c_nc = motion.q_nc.matrix();
         let mut factor = Factor::<21, 21>::zero();
         factor.copy_square_root_at::<0>(filter.covariance());
-        let mut projected = Matrix::<3, 21>::zeros();
-        matmul_view_into(&c_ne, &factor.block_at::<3, 21, 0, 0>(), &mut projected);
-        factor.block_mut_at::<3, 21, 0, 0>().copy_from(&projected);
-        matmul_view_into(&c_ne, &factor.block_at::<3, 21, 3, 0>(), &mut projected);
-        factor.block_mut_at::<3, 21, 3, 0>().copy_from(&projected);
-        matmul_view_into(&c_ne, &factor.block_at::<3, 21, 6, 0>(), &mut projected);
-        let mut mount = Matrix::<3, 21>::zeros();
-        matmul_view_into(&c_nc, &factor.block_at::<3, 21, 15, 0>(), &mut mount);
+        factor.block_mut_at::<3, 21, 0, 0>().left_mul_in_place(&c_ne);
+        factor.block_mut_at::<3, 21, 3, 0>().left_mul_in_place(&c_ne);
+        let projected = c_ne * factor.block_at::<3, 21, 6, 0>();
+        let mount = c_nc * factor.block_at::<3, 21, 15, 0>();
         factor
             .block_mut_at::<3, 21, 6, 0>()
             .copy_from(&(projected - mount));
@@ -995,8 +991,7 @@ impl SensorFusion {
             .copy_from(&Matrix::zeros());
         map.block_mut_at::<3, 15, 0, 6>()
             .copy_from(&-model.h.block_at::<3, 15, 0, 6>().to_matrix());
-        matmul_view_into(
-            &-velocity_projector,
+        (-velocity_projector).mul_into(
             &model.h.block_at::<3, 21, 3, 0>(),
             &mut map.block_mut_at::<3, 21, 3, 0>(),
         );
@@ -1022,16 +1017,15 @@ impl SensorFusion {
         let imu_noise = self.config.filter.noise.imu.factor();
         let mean_scale = 1. / crate::float::sqrtf(startup_imu.measured_aperture_s);
         let mut factor = Factor::<21, 33>::zero();
-        matmul_view_into(&map, &base, &mut factor.block_mut_at::<21, 21, 0, 0>());
+        map.mul_into(&base, &mut factor.block_mut_at::<21, 21, 0, 0>());
         factor
             .block_mut_at::<3, 6, 0, 21>()
             .copy_from(&receiver.block_at::<3, 6, 0, 0>());
-        matmul_view_into(
-            &projection.T(),
+        projection.T().mul_into(
             &receiver.block_at::<3, 6, 3, 0>(),
             &mut factor.block_mut_at::<3, 6, 3, 21>(),
         );
-        let shared_imu = model.d.block_at::<3, 6, 3, 0>().to_matrix() * imu_noise;
+        let shared_imu = model.d.block_at::<3, 6, 3, 0>() * imu_noise;
         let velocity_imu = -(velocity_projector * shared_imu) * mean_scale;
         factor
             .block_mut_at::<3, 6, 3, 27>()
