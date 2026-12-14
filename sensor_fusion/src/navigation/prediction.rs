@@ -9,11 +9,30 @@ use super::measurement::{self, Geometry, Model};
 use super::state::{
     ErrorMatrix, ErrorState, InputJacobian, ModelError, NominalState, StoredDirection,
 };
-use stack_algebra::Quaternion;
+use stack_algebra::{MatrixRead, MatrixWrite, Quaternion};
 
 // Only position, velocity and the sensor quaternion have continuous dynamics.
 // Calibration, mounting and geometry coordinates remain constant in this map.
 type StoredDerivative = Vector<10>;
+
+// Only these rows and columns contain computed coefficients. The final
+// twelve transition rows are identity; the sampled input Jacobian is the
+// accelerometer/gyro correction subset of this same block.
+type DynamicJacobian = Matrix<9, 15>;
+
+fn full_transition(dynamic: &DynamicJacobian) -> ErrorMatrix {
+    let mut transition = ErrorMatrix::eye();
+    transition.block_mut_at::<9, 15, 0, 0>().copy_from(dynamic);
+    transition
+}
+
+fn full_input_jacobian(dynamic: &DynamicJacobian) -> InputJacobian {
+    let mut input = InputJacobian::zeros();
+    input
+        .block_mut_at::<9, 6, 0, 0>()
+        .copy_from(&dynamic.block_at::<9, 6, 0, 9>());
+    input
+}
 
 /// Fixed-calibrated interval means in sensor axes, SI units.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -31,10 +50,21 @@ impl ImuInput {
 #[derive(Clone, Copy, Debug)]
 pub struct DensePrediction {
     pub state: NominalState,
-    pub transition: ErrorMatrix,
-    pub input_jacobian: InputJacobian,
+    dynamic: DynamicJacobian,
     /// Tangent representation J_minus times the stored-coordinate time derivative.
     pub time_derivative: ErrorState,
+}
+
+impl DensePrediction {
+    /// Full local-error transition, materialized for inspection.
+    pub fn transition(&self) -> ErrorMatrix {
+        full_transition(&self.dynamic)
+    }
+
+    /// Full sampled-input Jacobian, materialized for inspection.
+    pub fn input_jacobian(&self) -> InputJacobian {
+        full_input_jacobian(&self.dynamic)
+    }
 }
 
 /// One two-stage prediction; no history or independent copies of sample noise.
@@ -43,8 +73,7 @@ pub struct Prediction {
     pub start: NominalState,
     pub euler: NominalState,
     pub end: NominalState,
-    pub transition: ErrorMatrix,
-    pub input_jacobian: InputJacobian,
+    dynamic: DynamicJacobian,
     pub input: ImuInput,
     pub dt: f32,
     k0: StoredDerivative,
@@ -75,8 +104,7 @@ impl Prediction {
             end,
             derivative_start,
             derivative_euler,
-            transition: Matrix::zeros(),
-            input_jacobian: Matrix::zeros(),
+            dynamic: Matrix::zeros(),
             input,
             dt,
             k0,
@@ -86,18 +114,29 @@ impl Prediction {
             end_normalization: QuaternionNormalization::new(raw_end)
                 .ok_or(ModelError::InvalidState)?,
         };
-        let d = p.linearize_at(dt, end, &p.end_normalization);
-        p.transition = d.transition;
-        p.input_jacobian = d.input_jacobian;
-        if !p
-            .transition
-            .iter()
-            .chain(p.input_jacobian.iter())
-            .all(|x| x.is_finite())
-        {
+        p.dynamic = p.dynamic_at(dt, &end, &p.end_normalization);
+        if !p.dynamic.iter().all(|x| x.is_finite()) {
             return Err(ModelError::InvalidState);
         }
         Ok(p)
+    }
+
+    /// Full local-error transition, materialized for inspection.
+    pub fn transition(&self) -> ErrorMatrix {
+        full_transition(&self.dynamic)
+    }
+
+    /// Full sampled-input Jacobian, materialized for inspection.
+    pub fn input_jacobian(&self) -> InputJacobian {
+        full_input_jacobian(&self.dynamic)
+    }
+
+    pub(crate) fn dynamic_transition(&self) -> &DynamicJacobian {
+        &self.dynamic
+    }
+
+    pub(crate) fn dynamic_input(&self) -> impl MatrixRead<9, 6, f32> + '_ {
+        self.dynamic.block_at::<9, 6, 0, 9>()
     }
 
     pub fn dense(&self, offset: f32) -> Result<DensePrediction, ModelError> {
@@ -107,8 +146,7 @@ impl Prediction {
                 project_dynamics(&self.end, &self.end_normalization, self.k1);
             return Ok(DensePrediction {
                 state: self.end,
-                transition: self.transition,
-                input_jacobian: self.input_jacobian,
+                dynamic: self.dynamic,
                 time_derivative,
             });
         }
@@ -117,33 +155,39 @@ impl Prediction {
         Ok(self.linearize_at(offset, state, &normalization))
     }
 
-    fn linearize_at(
+    fn dynamic_at(
         &self,
         offset: f32,
-        state: NominalState,
+        state: &NominalState,
         normalization: &QuaternionNormalization,
-    ) -> DensePrediction {
+    ) -> DynamicJacobian {
         let beta = if offset == self.dt {
             0.5 * self.dt
         } else {
             offset * offset / (2. * self.dt)
         };
-        let mut transition = ErrorMatrix::eye();
-        let mut input_jacobian = Matrix::zeros();
+        let mut dynamic = DynamicJacobian::zeros();
         // The first fifteen coordinates cover every dynamic direction. Inputs
         // enter through their sum with the six correction coordinates.
         for col in 0..15 {
             let (d0, dk0, de) = self.euler_direction(col);
             let dk1 = self.derivative_euler.apply(&de);
             let dr = Vector::from_fn(|i, _| d0[i] + (offset - beta) * dk0[i] + beta * dk1[i]);
-            let tangent = project_dynamics(&state, normalization, dr);
+            let tangent = project_dynamics(state, normalization, dr);
             for r in 0..9 {
-                transition[(r, col)] = tangent[r];
-                if col >= 9 {
-                    input_jacobian[(r, col - 9)] = tangent[r];
-                }
+                dynamic[(r, col)] = tangent[r];
             }
         }
+        dynamic
+    }
+
+    fn linearize_at(
+        &self,
+        offset: f32,
+        state: NominalState,
+        normalization: &QuaternionNormalization,
+    ) -> DensePrediction {
+        let dynamic = self.dynamic_at(offset, &state, normalization);
         let fraction = offset / self.dt;
         let derivative =
             Vector::from_fn(|i, _| (1. - fraction) * self.k0[i] + fraction * self.k1[i]);
@@ -152,8 +196,7 @@ impl Prediction {
             project_dynamics(&state, normalization, derivative);
         DensePrediction {
             state,
-            transition,
-            input_jacobian,
+            dynamic,
             time_derivative,
         }
     }
@@ -257,17 +300,23 @@ impl Prediction {
     }
 
     /// Transport an already evaluated instantaneous observation.
-    pub(crate) fn transport_gnss(
-        dense: &DensePrediction,
-        instantaneous: &Model<6>,
-    ) -> Model<6> {
+    pub(crate) fn transport_gnss(dense: &DensePrediction, instantaneous: &Model<6>) -> Model<6> {
         let mut result = Model::zero();
         result.value = instantaneous.value;
-        instantaneous.h.mul_into(&dense.transition, &mut result.h);
-        instantaneous
-            .h
-            .mul_into(&dense.input_jacobian, &mut result.d);
+        // H * Phi uses only the nine dynamic rows plus the unchanged
+        // calibration/geometry rows. The sampled-input product is exactly
+        // columns 9..15 of the dynamic product, before the identity terms.
+        instantaneous.h.block_at::<6, 9, 0, 0>().mul_into(
+            &dense.dynamic,
+            &mut result.h.block_mut_at::<6, 15, 0, 0>(),
+        );
+        result.d.copy_from(&result.h.block_at::<6, 6, 0, 9>());
         result.d += instantaneous.d;
+        for column in 9..21 {
+            for row in 0..6 {
+                result.h[(row, column)] += instantaneous.h[(row, column)];
+            }
+        }
         let delay_derivative = instantaneous.h.matvec(&dense.time_derivative);
         for r in 0..6 {
             result.h[(r, 18)] -= delay_derivative[r];
@@ -493,14 +542,16 @@ mod tests {
         }
         let endpoint = prediction.dense(prediction.dt).unwrap();
         assert_eq!(endpoint.state.to_array(), prediction.end.to_array());
-        assert_eq!(endpoint.transition, prediction.transition);
-        assert_eq!(endpoint.input_jacobian, prediction.input_jacobian);
+        let transition = prediction.transition();
+        let input_jacobian = prediction.input_jacobian();
+        assert_eq!(endpoint.transition(), transition);
+        assert_eq!(endpoint.input_jacobian(), input_jacobian);
         for r in 9..21 {
             for c in 0..21 {
-                assert_eq!(prediction.transition[(r, c)], if r == c { 1. } else { 0. });
+                assert_eq!(transition[(r, c)], if r == c { 1. } else { 0. });
             }
             for c in 0..6 {
-                assert_eq!(prediction.input_jacobian[(r, c)], 0.);
+                assert_eq!(input_jacobian[(r, c)], 0.);
             }
         }
     }
