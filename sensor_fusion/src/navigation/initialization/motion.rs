@@ -473,12 +473,15 @@ impl MotionAlignment {
             for column in 0..OUT - 7 {
                 let original = Vector::<21>::from_fn(|r, _| factor[r][column]);
                 for r in 0..9 {
-                    factor[r][column] = (0..21)
-                        .map(|k| prediction.transition[(r, k)] * original[k])
+                    factor[r][column] = (0..15)
+                        .map(|k| prediction.dynamic_transition()[(r, k)] * original[k])
                         .sum();
                     if (N..C).contains(&column) {
                         factor[r][column] += (0..6)
-                            .map(|k| prediction.input_jacobian[(r, k)] * white[(k, column - N)])
+                            .map(|k| {
+                                prediction.dynamic_transition()[(r, 9 + k)]
+                                    * white[(k, column - N)]
+                            })
                             .sum::<f32>()
                             * mean_scale;
                     }
@@ -853,18 +856,19 @@ mod tests {
         }
         let p = initial.to_covariance();
         let got = actual.to_covariance();
+        let full_transition = prediction.transition();
         let mut left = [[0.0_f64; 21]; 21];
         for r in 0..21 {
             for c in 0..21 {
                 left[r][c] = (0..21)
-                    .map(|k| f64::from(prediction.transition[(r, k)]) * f64::from(p[(k, c)]))
+                    .map(|k| f64::from(full_transition[(r, k)]) * f64::from(p[(k, c)]))
                     .sum();
             }
         }
         let expected: [[f64; 21]; 21] = core::array::from_fn(|r| {
             core::array::from_fn(|c| {
                 (0..21)
-                    .map(|k| left[r][k] * f64::from(prediction.transition[(c, k)]))
+                    .map(|k| left[r][k] * f64::from(full_transition[(c, k)]))
                     .sum::<f64>()
                     + (0..7).map(|k| sources[r][k] * sources[c][k]).sum::<f64>()
             })
