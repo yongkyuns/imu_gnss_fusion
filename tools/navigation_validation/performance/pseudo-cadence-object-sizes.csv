@@ -1,0 +1,13 @@
+variant,type,bytes
+old,NavigationFilter,2408
+old,SensorFusion,15136
+old,NominalState,104
+old,Udu21,1848
+old,Config,640
+old,RuntimeJointFactor,8128
+new,NavigationFilter,4760
+new,SensorFusion,17496
+new,NominalState,104
+new,Udu21,1848
+new,Config,640
+new,RuntimeJointFactor,12528

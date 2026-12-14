@@ -431,6 +431,7 @@ mod scenarios {
             geometry: Geometry::default(),
             gates: InnovationGates::probability_999(),
             calibration: CalibrationPolicy::estimate_all(),
+            pseudo_measurement_stride: core::num::NonZeroU16::MIN,
             max_interval_s: 0.2,
         }
     }
@@ -875,6 +876,7 @@ mod scenarios {
                 gyro_turn: 1e6,
             },
             calibration,
+            pseudo_measurement_stride: core::num::NonZeroU16::MIN,
             max_interval_s: 0.2,
         };
         let prior_variances = core::array::from_fn(|i| get("joint_prior_variances")[i] as f32);
@@ -1131,8 +1133,10 @@ mod scenarios {
         let receiver =
             MeasurementCovariance::diagonal(Vector::from_array([1., 1., 1., 0.04, 0.04, 0.04]))
                 .unwrap();
-        for aided in [false, true] {
-            let mut filter = NavigationFilter::new(config(), state, prior(), 0.).unwrap();
+        for (aided, stride) in [(false, 1), (true, 1), (false, 10), (true, 10)] {
+            let mut config = config();
+            config.pseudo_measurement_stride = core::num::NonZeroU16::new(stride).unwrap();
+            let mut filter = NavigationFilter::new(config, state, prior(), 0.).unwrap();
             filter.set_phase(Phase::Navigation);
             let start = Instant::now();
             let count = 2000;
@@ -1164,7 +1168,7 @@ mod scenarios {
             }
             let micros = start.elapsed().as_secs_f64() * 1e6 / f64::from(count);
             println!(
-                "host_profile,{},{} steps,{micros:.3} us/step",
+                "host_profile,{},stride{stride},{} steps,{micros:.3} us/step",
                 if aided {
                     "constraints+10HzGNSS"
                 } else {

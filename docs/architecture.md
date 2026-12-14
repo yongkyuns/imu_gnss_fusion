@@ -20,7 +20,8 @@ directly. Both paths use the same navigation equations and covariance update.
 | `navigation/initialization.rs` | One stationary gravity likelihood applied to a supplied local joint prior. |
 | `navigation/initialization/motion.rs` | Global gravity and matched-velocity alignment, bounded preintegration and shared initial uncertainty. |
 | `navigation/initialization/motion/geometry.rs` | Coupled sensor orientation, car course and lever geometry with analytic derivatives. |
-| `navigation/filter.rs` | One joint physical-interval factor, process/measurement noise correlation, acquisition epochs and atomic state commits. |
+| `navigation/filter.rs` | Raw-interval transport, pseudo cadence, process/measurement noise correlation, acquisition epochs and atomic state commits. |
+| `navigation/accumulation.rs` | Pending constraint integrals, separate prior/process factors and current covariance access. |
 | `navigation/estimation.rs` | Physical-block editing, considered-parameter selection, rotation reset and diagnostics; shared numerical conditioning preserves the full accepted joint correction. |
 | `navigation/covariance.rs` | Re-exports the shared fixed-size covariance types; no duplicate numerical implementation. |
 | `diagnostics.rs` | Lifecycle and uncertainty reporting; no separate estimation equations. |
@@ -46,11 +47,12 @@ The [algebra dependency guide](algebra-migration.md) describes typed public
 quantities, frame checks, constant-coordinate access and array boundaries.
 
 Configuration is supplied at creation. Continuous intensities, receiver
-covariance, installed geometry, initial uncertainty, considered parameters and
-motion applicability have explicit owners. The default IMU white and gyro-drift
-intensities are a baseline supported by the committed automotive recordings;
-receiver, installation and constraint models still require deployment-specific
-characterization. See [](development/recorded-noise-profile.md). There are no
+covariance, installed geometry, initial uncertainty, considered parameters,
+pseudo cadence and motion applicability have explicit owners. The default IMU
+white and gyro-drift intensities are a baseline supported by the committed
+automotive recordings; receiver, installation and constraint models still
+require deployment-specific characterization. See
+[](development/recorded-noise-profile.md). There are no
 hidden per-observation tuning multipliers or repeated input smoothing inside the core.
 
 (target-navigation-filter-formulation)=
@@ -80,9 +82,20 @@ model extension; selecting a correlation time does not silently activate it.
 
 One nonoverlapping IMU interval contributes one measured mean. Prediction and
 all observations using that input share its six noise coordinates. The runtime
-constructs a common factor for the endpoint error and accepted observations,
-including correlated receiver position/velocity, constraint-error intensities
-and bias/clock drift. A single correction is injected after statistical editing.
+retains raw-rate RK2 prediction and accumulates each eligible constraint's
+integral and complete Jacobians. `FilterConfig::pseudo_measurement_stride` is a
+positive interval count: the default 10 gives approximately 10 Hz corrections
+from 100 Hz IMU input; 1 selects correction on every raw interval. The same
+physical intensities apply at either cadence.
+At a correction, the common factor includes correlated receiver
+position/velocity, accumulated constraint errors and bias/clock drift.
+
+The full prior is transported separately from a packed process-noise factor
+with four pending integral coordinates and 16 driven navigation coordinates.
+The integrals are temporary observation quantities, not new physical states.
+GNSS conditions their joint mean and covariance when it arrives within a
+pseudo window. Current covariance reporting combines both factors at the
+reported epoch; it does not expose an older block-start covariance.
 
 Receiver velocity may be three-dimensional, horizontal only, or unavailable.
 The selected rows of the physical antenna model and every shared factor are
@@ -98,7 +111,7 @@ coordinates. Coarse alignment is lifecycle metadata and does not change the
 gain. An explicit considered-parameter policy may hold selected means fixed;
 the covariance uses the gain actually applied and retains their uncertainty.
 
-The covariance is stored as $P=UDU^T$. After physical-block editing, accepted
+Process covariance uses $P=UDU^T$. After physical-block editing, accepted
 observations are orthogonalized and conditioned one scalar innovation at a time.
 Every row retains the common noise columns, including process/observation and
 receiver position/velocity correlation. The rotation reset acts on the resulting

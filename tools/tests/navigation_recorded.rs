@@ -9,6 +9,7 @@
 
 use std::fs::File;
 use std::io::Read;
+use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -164,8 +165,16 @@ impl TrackingSummary {
 /// Match the demo acquisition ordering, without input decimation, a supplied
 /// installation, or a reference-derived heading. Observers only evaluate the
 /// completed navigation state and cannot change the filter's inputs or prior.
-fn replay_default(recording: &Recording, mut observe: impl FnMut(&SensorFusion)) -> SensorFusion {
-    let mut fusion = SensorFusion::with_config(Config::default()).unwrap();
+fn replay_default(recording: &Recording, observe: impl FnMut(&SensorFusion)) -> SensorFusion {
+    replay_with_config(recording, Config::default(), observe)
+}
+
+fn replay_with_config(
+    recording: &Recording,
+    config: Config,
+    mut observe: impl FnMut(&SensorFusion),
+) -> SensorFusion {
+    let mut fusion = SensorFusion::with_config(config).unwrap();
     let mut imu_index = 0;
     let mut receiver_index = 0;
     let mut last_epoch = None;
@@ -272,12 +281,17 @@ fn default_startup_completes_all_bundled_recordings() {
 /// at rest, and cannot supply an independent heading observation.
 #[test]
 #[ignore = "committed default-startup full-navigation regression; run dedicated release CI command"]
-#[allow(clippy::assertions_on_constants)]
 fn covered_parking_default_startup_tracks_recorded_navigation() {
+    check_covered_parking_tracks_recorded_navigation(Config::default());
+}
+
+#[allow(clippy::assertions_on_constants)]
+fn check_covered_parking_tracks_recorded_navigation(config: Config) {
     assert!(
         !cfg!(debug_assertions),
         "run this recorded-data gate with --release"
     );
+    let pseudo_stride = config.filter.pseudo_measurement_stride.get();
     let recording =
         Recording::load(&dataset_root().join("covered-parking-urban-drive-gnss-outage-001"))
             .unwrap();
@@ -297,7 +311,7 @@ fn covered_parking_default_startup_tracks_recorded_navigation() {
     let mut recovered_fix_s = None;
     let final_epoch = recording.imu.last().unwrap().time;
 
-    replay_default(&recording, |fusion| {
+    replay_with_config(&recording, config, |fusion| {
         let filter = fusion.navigation().unwrap();
         let epoch = filter.epoch_s();
         if initialized_s.is_none() {
@@ -412,7 +426,7 @@ fn covered_parking_default_startup_tracks_recorded_navigation() {
         );
     });
     println!(
-        "covered parking default: initialized={initialized_s:?}, ready={ready_s:?}, \
+        "covered parking, pseudo stride {pseudo_stride}: initialized={initialized_s:?}, ready={ready_s:?}, \
         initial accelerometer correction={initial_accelerometer_correction}, \
         receiver blocks [accepted,rejected]={gnss_blocks:?}, timing_rejected={timing_rejected}, \
         recovered fix={recovered_fix_s:?}\nstartup={startup:?}\npreoutage={preoutage:?}\noutage={outage:?}\n\
@@ -478,6 +492,22 @@ fn covered_parking_default_startup_tracks_recorded_navigation() {
         outage.horizontal_m.samples >= 120,
         "outage trajectory missing"
     );
+    // The recorded reference estimator defines a regression envelope, not
+    // independent field ground truth. Previously validated replay measured
+    // 6.36 m horizontal RMS, 19.16 m peak and 9.57 m vertical RMS. Every pseudo
+    // cadence uses these same acceptance limits.
+    assert!(
+        outage.horizontal_m.rms() < 10.,
+        "outage horizontal RMS: {outage:?}"
+    );
+    assert!(
+        outage.horizontal_m.maximum < 30.,
+        "outage horizontal maximum: {outage:?}"
+    );
+    assert!(
+        outage.vertical_m.rms() < 15.,
+        "outage vertical RMS: {outage:?}"
+    );
     assert!(
         recovered_fix_s.is_some(),
         "receiver did not recover within 30 seconds"
@@ -499,12 +529,17 @@ fn covered_parking_default_startup_tracks_recorded_navigation() {
 /// while rebasing velocity differences, rather than wait for the next stop.
 #[test]
 #[ignore = "committed slow-creep startup regression; run dedicated release CI command"]
-#[allow(clippy::assertions_on_constants)]
 fn stop_go_default_alignment_survives_slow_creep_before_acceleration() {
+    check_stop_go_alignment_and_tracking(Config::default());
+}
+
+#[allow(clippy::assertions_on_constants)]
+fn check_stop_go_alignment_and_tracking(config: Config) {
     assert!(
         !cfg!(debug_assertions),
         "run this recorded-data gate with --release"
     );
+    let pseudo_stride = config.filter.pseudo_measurement_stride.get();
     let recording = Recording::load(&dataset_root().join("urban-stop-go-large-mount-001")).unwrap();
     let mut initialized_s = None;
     let mut ready_s = None;
@@ -517,7 +552,7 @@ fn stop_go_default_alignment_survives_slow_creep_before_acceleration() {
     let mut gnss_blocks = [[0_usize; 2]; 2];
     let final_epoch = recording.imu.last().unwrap().time;
 
-    let fusion = replay_default(&recording, |fusion| {
+    let fusion = replay_with_config(&recording, config, |fusion| {
         let filter = fusion.navigation().unwrap();
         let epoch = filter.epoch_s();
         let state = filter.state();
@@ -597,7 +632,7 @@ fn stop_go_default_alignment_survives_slow_creep_before_acceleration() {
         );
     });
     println!(
-        "stop-go default: initialized={initialized_s:?}, ready={ready_s:?}, \
+        "stop-go, pseudo stride {pseudo_stride}: initialized={initialized_s:?}, ready={ready_s:?}, \
         initial accelerometer correction={initial_accelerometer_correction}, \
         receiver blocks [accepted,rejected]={gnss_blocks:?}\nstartup={startup:?}\n\
         tracking={tracking:?}\nmoving heading={moving_heading_deg:?}, \
@@ -639,6 +674,17 @@ fn stop_go_default_alignment_survives_slow_creep_before_acceleration() {
         );
     }
     assert!(fusion.health().navigation_usable);
+}
+
+/// Keep the physical noise profile and reference bounds unchanged when selecting
+/// the optional correction on every raw IMU interval instead of the default stride.
+#[test]
+#[ignore = "committed raw-rate pseudo tracking regression; run dedicated release CI command"]
+fn raw_rate_pseudo_updates_retain_recorded_tracking() {
+    let mut config = Config::default();
+    config.filter.pseudo_measurement_stride = NonZeroU16::MIN;
+    check_covered_parking_tracks_recorded_navigation(config);
+    check_stop_go_alignment_and_tracking(config);
 }
 
 fn norm(vector: [f32; 3]) -> f64 {

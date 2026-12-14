@@ -1,5 +1,6 @@
-//! One physical aperture, one common covariance factor, one correction.
+//! Raw IMU prediction, accumulated vehicle constraints and joint correction.
 
+use super::accumulation::{Accumulation, NavigationCovariance, PROCESS_NAV_INDICES};
 use super::config::{ConfigError, FilterConfig, MeasurementCovariance};
 use super::covariance::{NumericalError, Udu};
 use super::estimation::{self, JointFactor, MeasurementKind, UpdateDiagnostics};
@@ -9,9 +10,10 @@ use super::prediction::{ImuInput, Prediction};
 use super::state::{ErrorState, ModelError, NominalState};
 use stack_algebra::{MapMut, Matrix, MatrixWrite, Vector, matmul_view_into, matvec_view};
 
-/// Maximum common factor: prior21 + IMU6 + four Gauss nodes*latent7 + receiver6
-/// + constraint4. None of these temporary noise coordinates are filter states.
-pub const FACTOR_COLUMNS: usize = 65;
+/// Joint prior25, accumulated process20, current IMU6, four Gauss nodes*7,
+/// independent constraints4 and receiver6. Pending integrals are temporary
+/// observation accumulators, not additional physical navigation states.
+pub const FACTOR_COLUMNS: usize = 89;
 
 /// Initialization lifecycle status. Both phases condition the same complete
 /// joint state on all accepted observations; phase never masks gain entries.
@@ -158,7 +160,8 @@ pub struct StepReport {
 pub struct NavigationFilter {
     config: FilterConfig,
     state: NominalState,
-    covariance: Udu<21>,
+    accumulation: Accumulation,
+    intervals_since_pseudo: u16,
     epoch_s: f64,
     phase: Phase,
     last_gnss_stamp_s: Option<f64>,
@@ -179,7 +182,8 @@ impl NavigationFilter {
         Ok(Self {
             config,
             state,
-            covariance: prior,
+            accumulation: Accumulation::new(&prior),
+            intervals_since_pseudo: 0,
             epoch_s,
             phase: Phase::CoarseAlignment,
             last_gnss_stamp_s: None,
@@ -189,8 +193,8 @@ impl NavigationFilter {
     pub fn state(&self) -> &NominalState {
         &self.state
     }
-    pub fn covariance(&self) -> &Udu<21> {
-        &self.covariance
+    pub fn covariance(&self) -> NavigationCovariance<'_> {
+        self.accumulation.covariance()
     }
     pub fn config(&self) -> &FilterConfig {
         &self.config
@@ -269,18 +273,30 @@ impl NavigationFilter {
             None
         };
 
-        let mut correction_storage =
-            self.condition(prediction, observations, gnss_offset, measured_aperture_s);
-        let mut correction = correction_storage.as_mut().map_err(|error| *error)?;
+        let intervals = self.intervals_since_pseudo + 1;
+        let pseudo_due = intervals == self.config.pseudo_measurement_stride.get();
+        // A single unpublished output is reused by a timing retry. Returning
+        // the complete accumulation through Result would copy a large payload.
+        let mut trial = TrialStep {
+            accumulation: Accumulation::zero(),
+            correction: ErrorState::zeros(),
+            diagnostics: UpdateDiagnostics::default(),
+        };
+        self.advance(
+            prediction,
+            observations,
+            gnss_offset,
+            measured_aperture_s,
+            pseudo_due,
+            &mut trial,
+        )?;
         let mut timing_rejected = false;
         if let Some(offset) = gnss_offset {
-            let corrected_offset = offset - correction.estimate.delta[18];
-            let receiver_accepted = correction.diagnostics.blocks[..2]
-                .iter()
-                .any(|b| b.accepted);
+            let corrected_offset = offset - trial.correction[18];
+            let receiver_accepted = trial.diagnostics.blocks[..2].iter().any(|b| b.accepted);
             if receiver_accepted && !(0.0..=dt).contains(&corrected_offset) {
-                // Fixed-prior retry, not a second conditioning of the first posterior.
-                correction_storage = self.condition(
+                // Recompute from the same prior, including the pending integral.
+                self.advance(
                     prediction,
                     Observations {
                         gnss: None,
@@ -288,96 +304,148 @@ impl NavigationFilter {
                     },
                     None,
                     measured_aperture_s,
-                );
-                correction = correction_storage.as_mut().map_err(|error| *error)?;
+                    pseudo_due,
+                    &mut trial,
+                )?;
                 timing_rejected = true;
             }
         }
-        let candidate = prediction.end.inject(&correction.estimate.delta)?;
-        // Commit only after all state and factor calculations succeed.
+        let candidate = prediction.end.inject(&trial.correction)?;
+        // The complete accumulation and schedule share the state transaction.
         self.state = candidate;
-        self.covariance = correction.estimate.covariance;
+        self.accumulation = trial.accumulation;
+        self.intervals_since_pseudo = if pseudo_due { 0 } else { intervals };
         self.epoch_s = interval.end_s;
         if let Some(g) = observations.gnss {
             self.last_gnss_stamp_s = Some(g.stamp_s);
         }
         Ok(StepReport {
             epoch_s: self.epoch_s,
-            diagnostics: correction.diagnostics,
+            diagnostics: trial.diagnostics,
             timing_rejected,
-            correction: correction.estimate.delta,
+            correction: trial.correction,
         })
     }
 
-    #[expect(
-        clippy::op_ref,
-        reason = "borrow large Copy matrices to avoid transient input storage"
-    )]
-    fn condition(
+    /// Keep block-start uncertainty separate from new process noise. The latter
+    /// has sixteen driven navigation coordinates and four pending integrals.
+    fn advance(
         &self,
         prediction: &Prediction,
         observations: Observations,
         gnss_offset: Option<f32>,
         measured_aperture_s: f32,
-    ) -> Result<estimation::Correction<0>, FilterError> {
-        let mut joint = JointFactor::<FACTOR_COLUMNS>::zero();
-        let prior = self.covariance.square_root();
+        pseudo_due: bool,
+        trial: &mut TrialStep,
+    ) -> Result<(), FilterError> {
+        let mut joint = JointFactor::<FACTOR_COLUMNS, 25>::zero();
+        let prior = &self.accumulation.prior;
+        let process = self.accumulation.process.square_root();
         let white = self.config.noise.imu.factor();
         let mean_scale = 1.0 / crate::float::sqrtf(measured_aperture_s);
-        // Only position, velocity and attitude evolve in the deterministic
-        // transition. Preserve every prior column, including correlations with
-        // calibration states, while copying the twelve identity rows directly.
-        prior.upper_triangular().premul_into(
-            &prediction.transition.block_at::<9, 21, 0, 0>(),
-            &mut joint.error.block_mut_at::<9, 21, 0, 0>(),
+        let valid = [
+            observations.constraints.rear_axle,
+            observations.constraints.gyro_turn,
+        ];
+        let mut constraints = if valid.iter().any(|x| *x) {
+            prediction.integrated_constraints(&self.config.geometry)
+        } else {
+            Model::zero()
+        };
+        for axis in 0..4 {
+            if !valid[axis / 2] {
+                constraints.value[axis] = 0.;
+                for col in 0..21 {
+                    constraints.h[(axis, col)] = 0.;
+                }
+                for col in 0..6 {
+                    constraints.d[(axis, col)] = 0.;
+                }
+            }
+        }
+        let integral = Vector::<4>::from_fn(|axis, _| {
+            if valid[axis / 2] {
+                self.accumulation.integral[axis] + constraints.value[axis] as f32
+            } else {
+                0.
+            }
+        });
+
+        // Pending observations never drive navigation dynamics. Their four
+        // conditional prior columns therefore stay absent from navigation rows.
+        matmul_view_into(
+            &prediction.transition.block_at::<9, 15, 0, 0>(),
+            &prior.block_at::<15, 21, 4, 4>(),
+            &mut joint.error.block_mut_at::<9, 21, 4, 4>(),
         );
         joint
             .error
-            .block_mut_at::<12, 21, 9, 0>()
-            .copy_from(&prior.block_at::<12, 21, 9, 0>());
+            .block_mut_at::<12, 21, 13, 4>()
+            .copy_from(&prior.block_at::<12, 21, 13, 4>());
+        matmul_view_into(
+            &constraints.h,
+            &prior.block_at::<21, 21, 4, 4>(),
+            &mut joint.error.block_mut_at::<4, 21, 0, 4>(),
+        );
+        for axis in 0..4 {
+            if valid[axis / 2] {
+                for c in 0..25 {
+                    joint.error[(axis, c)] += prior[(axis, c)];
+                }
+            }
+        }
+
+        // All previous state/integral cross-covariances remain in these columns.
+        matmul_view_into(
+            &prediction.transition.block_at::<9, 15, 0, 0>(),
+            &process.block_at::<15, 20, 4, 0>(),
+            &mut joint.error.block_mut_at::<9, 20, 4, 25>(),
+        );
+        for (i, &nav) in PROCESS_NAV_INDICES.iter().enumerate().skip(9) {
+            for c in 0..20 {
+                joint.error[(4 + nav, 25 + c)] = process[(4 + i, c)];
+            }
+        }
+        let h_process = Matrix::<4, 16>::from_fn(|r, c| constraints.h[(r, PROCESS_NAV_INDICES[c])]);
+        matmul_view_into(
+            &h_process,
+            &process.block_at::<16, 20, 4, 0>(),
+            &mut joint.error.block_mut_at::<4, 20, 0, 25>(),
+        );
+        for axis in 0..4 {
+            if valid[axis / 2] {
+                for c in 0..20 {
+                    joint.error[(axis, 25 + c)] += process[(axis, c)];
+                }
+            }
+        }
         white.upper_triangular().premul_into(
             &prediction.input_jacobian.block_at::<9, 6, 0, 0>(),
-            &mut joint.error.block_mut_at::<9, 6, 0, 21>(),
+            &mut joint.error.block_mut_at::<9, 6, 4, 45>(),
         );
-        // JointFactor starts at zero; the remaining IMU-input rows stay zero.
-        for row in joint.error.rows_mut().take(9) {
-            for value in &mut row[21..27] {
+        white.upper_triangular().premul_into(
+            &constraints.d,
+            &mut joint.error.block_mut_at::<4, 6, 0, 45>(),
+        );
+        for row in joint.error.rows_mut().take(13) {
+            for value in &mut row[45..51] {
                 *value *= mean_scale;
             }
         }
-        joint.columns = 27;
-        let constraints =
-            if observations.constraints.rear_axle || observations.constraints.gyro_turn {
-                prediction.integrated_constraints(&self.config.geometry)
-            } else {
-                Model::zero()
-            };
+        joint.columns = 51;
         let mut constraint_rows = [None; 4];
-        for (valid, first, kind) in [
-            (
-                observations.constraints.rear_axle,
-                0,
-                MeasurementKind::RearAxleVelocity,
-            ),
-            (
-                observations.constraints.gyro_turn,
-                2,
-                MeasurementKind::GyroTurn,
-            ),
-        ] {
-            if valid {
-                for axis in first..first + 2 {
-                    let row = append_row(
-                        &mut joint,
-                        &constraints,
-                        axis,
-                        -constraints.value[axis] as f32,
-                        kind,
-                        &prior,
-                        &white,
-                        mean_scale,
-                    );
+        if pseudo_due {
+            for axis in 0..4 {
+                if valid[axis / 2] {
+                    let row = joint.rows;
                     constraint_rows[axis] = Some(row);
+                    joint.residual[row] = -integral[axis];
+                    joint.kinds[row] = if axis < 2 {
+                        MeasurementKind::RearAxleVelocity
+                    } else {
+                        MeasurementKind::GyroTurn
+                    };
+                    joint.rows += 1;
                 }
             }
         }
@@ -388,31 +456,56 @@ impl NavigationFilter {
             let mut model = prediction.gnss_from_dense(&dense, &self.config.geometry);
             gnss.velocity_projection.apply(&mut model);
             let projection = gnss.velocity_projection.matrix();
-            let projected_velocity = if gnss.velocity_projection.dimensions() > 0 {
+            let velocity = if gnss.velocity_projection.dimensions() > 0 {
                 projection * gnss.velocity_e.as_vector()
             } else {
                 Vector::zeros()
             };
             for axis in 0..3 + gnss.velocity_projection.dimensions() {
-                let residual = if axis < 3 {
+                let row = joint.rows;
+                gnss_rows[axis] = Some(row);
+                joint.residual[row] = if axis < 3 {
                     (gnss.position_e[axis] - model.value[axis]) as f32
                 } else {
-                    projected_velocity[axis - 3] - model.value[axis] as f32
+                    velocity[axis - 3] - model.value[axis] as f32
                 };
-                let kind = if axis < 3 {
+                joint.kinds[row] = if axis < 3 {
                     MeasurementKind::GnssPosition
                 } else {
                     MeasurementKind::GnssVelocity
                 };
-                gnss_rows[axis] = Some(append_row(
-                    &mut joint, &model, axis, residual, kind, &prior, &white, mean_scale,
-                ));
+                let h = model.h.block::<1, 21>(axis, 0).expect("receiver row");
+                let h_process =
+                    Matrix::<1, 16>::from_fn(|_, c| model.h[(axis, PROCESS_NAV_INDICES[c])]);
+                let d = model.d.block::<1, 6>(axis, 0).expect("receiver row");
+                let destination = joint.observation.row_mut(row);
+                matmul_view_into(
+                    &h,
+                    &prior.block_at::<21, 25, 4, 0>(),
+                    &mut MapMut::<1, 25, _>::from_slice(&mut destination[..25])
+                        .expect("prior columns"),
+                );
+                matmul_view_into(
+                    &h_process,
+                    &process.block_at::<16, 20, 4, 0>(),
+                    &mut MapMut::<1, 20, _>::from_slice(&mut destination[25..45])
+                        .expect("process columns"),
+                );
+                white.upper_triangular().premul_into(
+                    &d,
+                    &mut MapMut::<1, 6, _>::from_slice(&mut destination[45..51])
+                        .expect("IMU columns"),
+                );
+                for value in &mut destination[45..51] {
+                    *value *= mean_scale;
+                }
+                joint.rows += 1;
             }
             let mut instantaneous =
                 measurement::gnss(&dense.state, prediction.input, &self.config.geometry);
             gnss.velocity_projection.apply(&mut instantaneous);
             gnss_local_h = instantaneous.h;
-            let timing_derivative = &gnss_local_h * &dense.time_derivative;
+            let timing_derivative = gnss_local_h.matvec(&dense.time_derivative);
             for (row, derivative) in timing_derivative.iter().enumerate() {
                 gnss_local_h[(row, 18)] -= derivative;
             }
@@ -421,38 +514,59 @@ impl NavigationFilter {
             &mut joint,
             prediction,
             &self.config,
-            constraint_rows,
+            valid,
             gnss_rows,
             gnss_offset,
             gnss_local_h,
         )?;
-        let integral_scale = crate::float::sqrtf(prediction.dt);
-        for (first, factor) in [
-            (0, self.config.noise.rear_axle.factor()),
-            (2, self.config.noise.gyro_turn.factor()),
-        ] {
-            if constraint_rows[first].is_some() {
+        // Include the actual independent constraint error at every raw step.
+        // It separates integral directions that can otherwise be exact linear
+        // combinations of driven navigation errors in stationary motion.
+        for (family, factor) in [
+            self.config.noise.rear_axle.factor(),
+            self.config.noise.gyro_turn.factor(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if valid[family] {
+                let scale = crate::float::sqrtf(prediction.dt);
                 for axis in 0..2 {
-                    if let Some(row) = constraint_rows[first + axis] {
-                        for c in 0..2 {
-                            joint.observation[row][joint.columns + c] =
-                                factor[(axis, c)] * integral_scale;
-                        }
+                    for c in 0..2 {
+                        joint.error[(family * 2 + axis, joint.columns + c)] =
+                            factor[(axis, c)] * scale;
                     }
                 }
                 joint.columns += 2;
             }
+        }
+        if joint.rows == 0 {
+            // Only the new-noise part is compressed at the raw sample rate.
+            // There are twenty old process columns, six raw IMU columns and
+            // fourteen latent and four constraint columns; the full prior is not refactored.
+            trial
+                .accumulation
+                .accumulate(&joint.error, joint.columns, integral)?;
+            trial.correction = ErrorState::zeros();
+            trial.diagnostics = UpdateDiagnostics::default();
+            return Ok(());
         }
         if let Some(gnss) = observations.gnss {
             let factor = gnss.covariance.factor();
             for axis in 0..6 {
                 if let Some(row) = gnss_rows[axis] {
                     for c in 0..6 {
-                        joint.observation[row][joint.columns + c] = factor[(axis, c)];
+                        joint.observation[(row, joint.columns + c)] = factor[(axis, c)];
                     }
                 }
             }
             joint.columns += 6;
+        }
+        for (axis, selected) in constraint_rows.iter().enumerate() {
+            if let Some(row) = *selected {
+                joint.observation.row_mut(row)[..joint.columns]
+                    .copy_from_slice(&joint.error.row(axis)[..joint.columns]);
+            }
         }
         let mut gates = self.config.gates.limits();
         if observations
@@ -461,59 +575,47 @@ impl NavigationFilter {
         {
             gates[1] = self.config.gates.gnss_horizontal_velocity;
         }
-        Ok(estimation::condition_navigation(
+        let clear = [pseudo_due; 4];
+        let mut result = estimation::Correction::zero();
+        estimation::condition_accumulated_into(
             &mut joint,
             gates.map(Some),
             &self.config.calibration.considered(),
-        )?)
+            clear,
+            &mut result,
+        )?;
+        let correction = *result.estimate.delta.segment_at::<21, 4>();
+        let integral = Vector::from_fn(|i, _| {
+            if clear[i] {
+                0.
+            } else {
+                integral[i] + result.estimate.delta[i]
+            }
+        });
+        trial
+            .accumulation
+            .rebase(&result.estimate.covariance, integral)?;
+        trial.correction = correction;
+        trial.diagnostics = result.diagnostics;
+        Ok(())
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn append_row<const M: usize>(
-    joint: &mut JointFactor<FACTOR_COLUMNS>,
-    model: &Model<M>,
-    axis: usize,
-    residual: f32,
-    kind: MeasurementKind,
-    prior: &Matrix<21, 21>,
-    white: &Matrix<6, 6>,
-    scale: f32,
-) -> usize {
-    let row = joint.rows;
-    joint.kinds[row] = kind;
-    joint.residual[row] = residual;
-    let h = model
-        .h
-        .block::<1, 21>(axis, 0)
-        .expect("observation axis is in the model");
-    let d = model
-        .d
-        .block::<1, 6>(axis, 0)
-        .expect("observation axis is in the model");
-    let destination = joint.observation.row_mut(row);
-    prior.upper_triangular().premul_into(
-        &h,
-        &mut MapMut::<1, 21, _>::from_slice(&mut destination[..21]).expect("prior columns fit"),
-    );
-    white.upper_triangular().premul_into(
-        &d,
-        &mut MapMut::<1, 6, _>::from_slice(&mut destination[21..27]).expect("IMU columns fit"),
-    );
-    for value in &mut destination[21..27] {
-        *value *= scale;
-    }
-    joint.rows += 1;
-    row
+struct TrialStep {
+    accumulation: Accumulation,
+    correction: ErrorState,
+    diagnostics: UpdateDiagnostics,
 }
 
 /// Positive second-order frozen-system quadrature. Partitioning at the receiver
 /// epoch preserves the clock/bias chronology and every shared latent column.
+/// Keep its matrix scratch separate from the correction workspace on Cortex-M.
+#[inline(never)]
 fn append_latent(
-    joint: &mut JointFactor<FACTOR_COLUMNS>,
+    joint: &mut JointFactor<FACTOR_COLUMNS, 25>,
     prediction: &Prediction,
     config: &FilterConfig,
-    constraint_rows: [Option<usize>; 4],
+    valid: [bool; 2],
     gnss_rows: [Option<usize>; 6],
     gnss_offset: Option<f32>,
     gnss_h: Matrix<6, 21>,
@@ -531,7 +633,7 @@ fn append_latent(
         return Ok(());
     }
     let midpoint = prediction.state_at(prediction.dt * 0.5)?;
-    let has_constraints = constraint_rows.iter().any(Option::is_some);
+    let has_constraints = valid.iter().any(|x| *x);
     let h = if has_constraints {
         measurement::constraints(&midpoint, prediction.input, &config.geometry).h
     } else {
@@ -583,7 +685,7 @@ fn append_latent(
             for (source, &c) in sources[..source_count].iter().enumerate() {
                 let column = joint.columns + source;
                 for r in 0..21 {
-                    joint.error[(r, column)] = scale
+                    joint.error[(4 + r, column)] = scale
                         * (b[(r, c)]
                             + remaining * ab[(r, c)]
                             + 0.5 * remaining * remaining * aab[(r, c)]);
@@ -592,11 +694,11 @@ fn append_latent(
                     let integral = Vector::<21>::from_fn(|k, _| {
                         remaining * b[(k, c)] + 0.5 * remaining * remaining * ab[(k, c)]
                     });
-                    for (axis, &selected) in constraint_rows.iter().enumerate() {
-                        if let Some(row) = selected {
+                    for axis in 0..4 {
+                        if valid[axis / 2] {
                             let observation =
                                 h.block::<1, 21>(axis, 0).expect("constraint row exists");
-                            joint.observation[(row, column)] =
+                            joint.error[(axis, column)] =
                                 scale * matvec_view(&observation, &integral)[0];
                         }
                     }

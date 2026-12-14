@@ -1,5 +1,6 @@
 //! Serializable physical profiles for replay; one conversion creates the runtime.
 use anyhow::{Result, anyhow};
+use core::num::NonZeroU16;
 use road_events::HarshBehaviorPreset;
 use sensor_fusion::navigation::SpectralDensity;
 use sensor_fusion::{Config, InitialTravelDirection, MountMode, SensorFusion};
@@ -54,11 +55,19 @@ pub struct FusionTuningConfig {
     pub noise: NoiseProfile,
     pub initialization: InitializationProfile,
     pub constraints: ConstraintProfile,
+    /// Raw IMU intervals per accumulated pseudo-measurement correction.
+    #[serde(default = "default_pseudo_measurement_stride")]
+    pub pseudo_measurement_stride: u16,
     pub buffer_latency_s: f64,
     pub max_interval_s: f32,
     pub antenna_fixed_car: [f32; 3],
     pub rear_fixed_car: [f32; 3],
     pub harsh_behavior_preset: HarshBehaviorPreset,
+}
+
+/// Profiles saved before cadence was configurable updated on every IMU interval.
+fn default_pseudo_measurement_stride() -> u16 {
+    1
 }
 
 impl Default for FusionTuningConfig {
@@ -95,6 +104,7 @@ impl Default for FusionTuningConfig {
                 turn_qualification_s: config.constraints.turn_qualification_s,
                 turn_confidence_sigma: config.constraints.turn_confidence_sigma,
             },
+            pseudo_measurement_stride: config.filter.pseudo_measurement_stride.get(),
             buffer_latency_s: config.timing.buffer_latency_s,
             max_interval_s: config.filter.max_interval_s,
             antenna_fixed_car: config.filter.geometry.antenna_fixed_car.into_array(),
@@ -121,6 +131,9 @@ impl FusionTuningConfig {
             SpectralDensity::correlated(Matrix::from_rows(self.noise.gyro_turn))
                 .map_err(failure)?;
         config.filter.max_interval_s = self.max_interval_s;
+        config.filter.pseudo_measurement_stride =
+            NonZeroU16::new(self.pseudo_measurement_stride)
+                .ok_or_else(|| anyhow!("pseudo update stride must be at least one IMU interval"))?;
         config.filter.geometry.antenna_fixed_car = Vector3::from_array(self.antenna_fixed_car);
         config.filter.geometry.rear_fixed_car = Vector3::from_array(self.rear_fixed_car);
         config.initialization.prior_std = Vector::from_array(self.initialization.prior_std);
@@ -178,7 +191,10 @@ mod tests {
 
     #[test]
     fn serialized_profile_retains_physical_noise_and_geometry() {
-        let mut profile = FusionTuningConfig::default();
+        let mut profile = FusionTuningConfig {
+            pseudo_measurement_stride: 10,
+            ..FusionTuningConfig::default()
+        };
         profile.initialization.antenna_height_m = 1.2;
         profile.initialization.delay_s = 0.025;
         profile.initialization.heading_prior_rad = Some(0.7);
@@ -188,10 +204,39 @@ mod tests {
         let restored: FusionTuningConfig = serde_json::from_str(&serialized).unwrap();
         let config = restored.runtime_config(None).unwrap();
         assert_eq!(config.filter.noise.imu.intensity()[(0, 0)], 4e-5);
+        assert_eq!(config.filter.pseudo_measurement_stride.get(), 10);
         assert_eq!(config.initialization.antenna_height_m, 1.2);
         assert_eq!(config.initialization.delay_s, 0.025);
         assert_eq!(config.initialization.heading_prior_rad, Some(0.7));
         assert_eq!(config.initialization.stationary_gyro_change_gate, 12.5);
+    }
+
+    #[test]
+    fn older_profiles_keep_per_interval_pseudo_updates() {
+        let mut value = serde_json::to_value(FusionTuningConfig::default()).unwrap();
+        value
+            .as_object_mut()
+            .unwrap()
+            .remove("pseudoMeasurementStride");
+        let restored: FusionTuningConfig = serde_json::from_value(value).unwrap();
+        assert_eq!(
+            restored
+                .runtime_config(None)
+                .unwrap()
+                .filter
+                .pseudo_measurement_stride
+                .get(),
+            1
+        );
+    }
+
+    #[test]
+    fn zero_pseudo_update_stride_is_rejected() {
+        let profile = FusionTuningConfig {
+            pseudo_measurement_stride: 0,
+            ..Default::default()
+        };
+        assert!(profile.runtime_config(None).is_err());
     }
 
     #[test]

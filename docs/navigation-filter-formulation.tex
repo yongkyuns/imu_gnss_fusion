@@ -421,8 +421,9 @@ joint noise model.
 The estimator accepts nonoverlapping IMU intervals $[t_k,t_{k+1}]$, their actual
 duration $\Delta t_k$, and average measured specific force and angular rate.
 Increments can be divided by their physical interval to supply these means.
-Both RK2 stages use the same interval measurement. There is no separate
-measurement-rate setting and no additional input smoothing inside the estimator.
+Both RK2 stages use the same interval measurement. Prediction uses every physical
+interval. Vehicle-constraint integrals may be accumulated over several intervals
+before correction; this changes neither the input apertures nor their noise.
 
 Let $\tilde{\m u}_k=\col(\tilde{\m f}_{s,k},\tilde{\bw}_{is,k})$ contain
 the raw interval means. Compensation is a state-dependent function
@@ -919,7 +920,8 @@ A subsequent interval is eligible only when
 $|\bar\omega_3|-k(\sigma_s+\sigma_\nu)$ exceeds the declared minimum
 turn rate, with $k$ defining the confidence policy. An instantaneous rate
 threshold alone would select noise excursions. The observation itself still
-uses its original physical aperture and shared noise factor. This excitation
+integrates each original physical aperture and its shared noise factor, even when
+several eligible intervals are corrected together. This excitation
 test does not prove the transverse-body-rate assumptions.
 
 
@@ -970,7 +972,8 @@ observation map.
 
 \subsection{Constraint integration}
 
-Perform one joint constraint update per physical IMU interval.
+Integrate constraints over every physical IMU interval. Correction may use one
+interval or a nonoverlapping group of intervals.
 For $X\in\{N,T\}$ define the predicted integral and residual
 \begin{equation}
  \hat{\m a}_{X,k}
@@ -1029,6 +1032,84 @@ produces average observations with white covariance
 $\boldsymbol{\mathcal R}_X/\Delta t_k$. This is a change of units, not
 a different filter or an arbitrary information-rate correction.
 An invalid constraint contributes no observation rows.
+
+\subsection{A lower constraint-correction rate}
+
+Let a correction window contain several original IMU intervals, with eligible
+duration $T_X$ for constraint family $X$. Accumulate the actual integrals in
+Eq.~\eqref{eq:integral}. The independent constraint covariance is
+\begin{equation}
+ \m R_{\epsilon,X}=T_X\boldsymbol{\mathcal R}_X.
+\end{equation}
+Normalizing the complete integral observation by $T_X$ gives covariance
+$\boldsymbol{\mathcal R}_X/T_X$. The configured intensities are unchanged.
+Keeping only the last raw residual and assigning it this smaller covariance
+does not implement averaging and is not a valid substitute.
+
+The accumulated integral must retain its correlation with navigation error.
+Write $\delta\m a$ for its four error coordinates and use the per-interval maps
+$\bPhi_k,\m B_k,\m A_{y,k},\m D_{y,k}$ already derived above. Let
+$\m w_{\ell,k}$ and $\m w_{y,k}$ denote the jointly derived latent-drive contributions.
+The joint recurrence is
+\begin{align}
+ \dz_{k+1}&=\bPhi_k\dz_k+\m B_k\bar{\bnu}_{I,k}+\m w_{\ell,k},\\
+ \delta\m a_{k+1}&=\delta\m a_k+\m A_{y,k}\dz_k
+       +\m D_{y,k}\bar{\bnu}_{I,k}+\m w_{y,k}+\boldsymbol\epsilon_k.
+ \label{eq:accumulatedconstraint}
+\end{align}
+The two rows use the same raw-input and latent-noise primitives. Each IMU mean
+keeps the covariance of its original physical aperture. At the scheduled
+correction, use the residual $-\hat{\m a}_{\mathrm{window}}$ for the accumulated
+zero-integral observation and apply the same
+physical-block innovation gates and full-state conditioning as below.
+
+For an efficient positive-factor realization, separate the uncertainty present
+at the beginning of a block from the process noise added within it. If
+$\bPhi_{k:b}$ and $\m A_{y,k:b}$ map the block-start navigation error into the current
+navigation error and pending integral, respectively, then
+\begin{equation}
+ \bPhi_{k+1:b}=\bPhi_k\bPhi_{k:b},\qquad
+ \m A_{y,k+1:b}=\m A_{y,k:b}+\m A_{y,k}\bPhi_{k:b}.
+\end{equation}
+Both right-hand sides use the old $\bPhi_{k:b}$. Initial mounting and geometry
+uncertainty remains in these full prior maps. Only the sixteen driven navigation
+coordinates and four integral coordinates require a process-noise factor:
+the three rigid mounting coordinates and two installed lengths have no process
+noise. Include the actual independent constraint-noise increment
+$\Delta t_k\boldsymbol{\mathcal R}_X$ in the integral rows at each raw step.
+Their accumulated contribution is $T_X\boldsymbol{\mathcal R}_X$. This also
+keeps physically noisy integral directions distinct from navigation errors
+when their noise-free maps become dependent, such as in stationary motion.
+
+GNSS arriving inside a constraint window conditions the navigation error and
+the pending integral jointly. Its correction therefore changes both means and
+their cross-covariance. Rebase the joint factors after that correction while
+retaining the unconsumed integral; its correction schedule does not restart.
+The block-start joint prior is transported by
+\begin{equation}
+ \begin{bmatrix}\m I_4&\m A_{y,k:b}\\\m0&\bPhi_{k:b}\end{bmatrix}
+ \begin{bmatrix}\delta\m a_b\\\dz_b\end{bmatrix},
+ \qquad \bPhi_{b:b}=\m I,\quad\m A_{y,b:b}=\m0.
+\end{equation}
+Thus prior uncertainty in a partially accumulated observation, including its
+cross-covariance after GNSS conditioning, remains present.
+Construct current-interval GNSS rows before compressing their shared raw-input
+sources. The pending coordinates hold the accumulated observation over a finite
+window; they are not additional physical navigation or discrepancy states.
+
+A positive integer stride specifies the number of consumed IMU intervals per
+pseudo correction. A stride of ten at a 100\,Hz input rate gives 10\,Hz
+corrections; prediction and integral evaluation remain at 100\,Hz. Use actual
+interval durations for every covariance. An invalid family discards its
+unfinished integral, without affecting the other family. An attempted window
+is consumed once even if its innovation gate rejects it. Failed input steps
+and fixed-prior timing retries do not advance the schedule twice.
+
+For constant linear sensitivity and a static state, integrated observations
+preserve information over equal eligible duration. Under changing sensitivity,
+process uncertainty and nonlinear relinearization, aggregation can discard
+information available from separate raw observations. Equal physical noise
+settings therefore do not imply identical trajectories at every stride.
 
 \subsection{A common factor for state and observations}
 

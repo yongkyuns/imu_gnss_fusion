@@ -4,6 +4,7 @@
 //! Jacobians and factored covariance use single precision. The core processes
 //! each physical IMU aperture once, jointly with observations using that sample.
 
+mod accumulation;
 pub mod config;
 pub mod covariance;
 pub mod estimation;
@@ -14,6 +15,7 @@ pub mod measurement;
 pub mod prediction;
 pub mod state;
 
+pub use accumulation::NavigationCovariance;
 pub use config::{
     CalibrationPolicy, FilterConfig, InnovationGates, MeasurementCovariance, NoiseModel,
     SpectralDensity,

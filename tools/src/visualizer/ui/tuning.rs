@@ -52,6 +52,15 @@ pub(super) fn draw_navigation_tuning(
     ui.collapsing("Qualified vehicle constraints", |ui| {
         ui.checkbox(&mut cfg.constraints.rear_axle, "Rear-axle no-slip model");
         ui.checkbox(&mut cfg.constraints.gyro_turn, "Gyro-turn mounting tilt model");
+        ui.horizontal(|ui| {
+            ui.label("Pseudo update stride");
+            ui.add(
+                egui::DragValue::new(&mut cfg.pseudo_measurement_stride)
+                    .range(1..=1000)
+                    .speed(1),
+            )
+            .on_hover_text("1 updates every IMU interval; 10 gives about 10 Hz for 100 Hz IMU input. Constraints and their noise accumulate across all raw intervals, using the same noise intensities.");
+        });
         ui.label("Use only for a supported motion profile. Small innovations alone do not establish absence of slip or bank.");
         for i in 0..2 {
             value(ui, &format!("Rear-axle {} intensity [m²/s]", ["lateral","vertical"][i]), &mut cfg.noise.rear_axle[i][i], 0.001);

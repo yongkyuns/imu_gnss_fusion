@@ -93,13 +93,24 @@ including lever-arm and delay sensitivities.
 
 Velocity and gyro-turn constraints are integrated with the same two Heun stages
 as prediction. Their state and input derivatives include the stage dependence.
-An invalid constraint contributes no rows. There is no recurring zero-roll
-observation, arbitrary accelerometer leveling during motion, or hidden
-measurement decimation.
+`FilterConfig::pseudo_measurement_stride` is a positive `NonZeroU16` count of
+raw IMU intervals per pseudo correction. The default is 10, giving
+approximately 10 Hz corrections for 100 Hz input. A stride of 1 uses every
+interval. RK2 prediction and each
+eligible constraint's integral and Jacobians still use every raw interval.
+The stride changes when the accumulated constraint is applied, not which IMU
+samples are processed.
+
+The two constraint families accumulate their valid durations separately. An
+invalid family clears its pending integral; a rejected correction consumes its
+window without carrying rejected information into a later update. There is no
+recurring zero-roll observation or accelerometer leveling during motion.
+An incomplete final window remains unapplied when the stream ends; prediction
+still includes every consumed IMU interval.
 
 ## Common covariance factor
 
-For one physical aperture, form endpoint and residual factors with common
+For each physical aperture, form endpoint and residual factors with common
 columns:
 
 $$
@@ -122,6 +133,18 @@ quadrature. The integration is partitioned at an interior GNSS acquisition epoch
 Noise after that epoch cannot affect that observation, including clock drift.
 GNSS timing sensitivity includes the time derivative of the actual antenna
 prediction on the dense trajectory, not a colocated velocity approximation.
+
+Between corrections, the filter transports the full prior factor separately
+from a 20-coordinate process-noise factor: four pending constraint integrals
+and the 16 navigation coordinates driven by IMU, correction and clock noise.
+Mounting and length uncertainty remains in the full prior; those five
+coordinates receive no artificial process noise. The four integrals are
+temporary observation coordinates, not additional physical navigation states.
+
+An intervening GNSS correction conditions both the navigation error and pending
+integrals, including their means and cross-covariances. It does not restart the
+pseudo cadence. Live covariance and health use the transported prior and
+accumulated process factors at the current epoch.
 
 ## Joint correction
 
@@ -171,8 +194,9 @@ $$
 Both quaternion corrections are injected on the left. The full reset matrix
 $J$ transforms this factor, including both complete three-dimensional rotation
 blocks. The reset acts directly on $L_{\mathrm{err}}$ before its single final
-compression. The stored covariance is a unit-upper/diagonal factorization
-of $JL_{\mathrm{err}}L_{\mathrm{err}}^TJ^T$.
+unit-upper/diagonal compression of
+$JL_{\mathrm{err}}L_{\mathrm{err}}^TJ^T$. The resulting joint prior starts
+the next process accumulation.
 
 `Udu` obtains nonnegative pivots from positive sums in the rectangular factor.
 Reverse modified Gram–Schmidt with a second projection pass reduces loss of
@@ -192,10 +216,22 @@ The types have separate constructors and uses.
 | Quantity | Covariance used |
 | --- | --- |
 | White IMU mean over duration $h$ | $Q_I/h$ |
-| Integrated white constraint over $h$ | $\mathcal R h$ |
-| The same constraint expressed as an average | $\mathcal R/h$, with every residual/factor row divided by $h$ |
+| Integrated white constraint over eligible duration $T$ | $\mathcal R T$ |
+| The same constraint expressed as an average | $\mathcal R/T$, with every residual/factor row divided by $T$ |
 | Bias random-walk increment | Integral of the characterized driving intensity through the dynamics |
 | One GNSS receiver solution | Supplied per-fix covariance, including correlations; no inter-fix scaling |
+
+Changing the pseudo stride requires no intensity retuning: the runtime sums
+actual constraint integrals and their shared noise over the eligible duration.
+Each raw IMU mean retains its own covariance $Q_I/h$. Assigning the longer
+window's covariance to only its last raw observation would overstate the
+available information.
+
+For a static state and constant linear constraint map, accumulation preserves
+information over equal physical durations. Changing sensitivities and process
+uncertainty can make an integral less informative than separate raw-interval
+observations, so trajectories need not be identical. Lower correction frequency
+does not imply a proportional reduction in total filter runtime.
 
 Allan white and random-walk coefficients can define the corresponding physical
 intensities under the paper's spectral and sampling convention. Bias instability

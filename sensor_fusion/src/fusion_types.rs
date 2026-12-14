@@ -163,6 +163,7 @@ impl Default for Config {
                 geometry: Geometry::default(),
                 gates: InnovationGates::probability_999(),
                 calibration: CalibrationPolicy::estimate_all(),
+                pseudo_measurement_stride: core::num::NonZeroU16::new(10).unwrap(),
                 max_interval_s: 0.1,
             },
             initialization: InitializationConfig {

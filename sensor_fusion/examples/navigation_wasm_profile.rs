@@ -75,7 +75,7 @@ pub extern "C" fn profile_core(count: u32, aided: u32) -> f32 {
                 .unwrap(),
         );
     }
-    black_box(filter.covariance().pivots()[0]) + black_box(filter.state().v_e.x)
+    black_box(filter.covariance().variances()[0]) + black_box(filter.state().v_e.x)
 }
 
 #[unsafe(no_mangle)]

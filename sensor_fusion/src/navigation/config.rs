@@ -6,6 +6,7 @@
 
 use super::covariance::{Factor, NumericalError, Udu};
 use super::measurement::Geometry;
+use core::num::NonZeroU16;
 use stack_algebra::{Matrix, Vector};
 
 /// Continuous white-noise intensity: E[w(t) w(t')^T] = Q delta(t-t').
@@ -149,6 +150,10 @@ pub struct FilterConfig {
     pub geometry: Geometry,
     pub gates: InnovationGates,
     pub calibration: CalibrationPolicy,
+    /// Consume an accumulated pseudo observation every N physical IMU intervals.
+    /// One preserves raw-rate corrections; ten gives 10 Hz with 100 Hz inputs.
+    /// Raw RK2 prediction and constraint/noise integration still use every input.
+    pub pseudo_measurement_stride: NonZeroU16,
     /// Largest qualified physical aperture; samples beyond it are rejected.
     pub max_interval_s: f32,
 }

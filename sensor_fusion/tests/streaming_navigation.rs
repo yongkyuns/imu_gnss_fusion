@@ -330,12 +330,13 @@ fn gnss_buffer_full_does_not_consume_the_retriable_packet() {
 fn empty_end_trip_preserves_the_supplied_joint_prior() {
     let (config, state, prior, _) = fixture(12., 0.1, 0.);
     let mut stream = SensorFusion::from_prior(config, state, prior, 12.).unwrap();
+    let original_covariance = stream.navigation().unwrap().covariance().to_covariance();
     for _ in 0..3 {
         assert_eq!(stream.end_trip().error, None);
         assert_eq!(stream.navigation().unwrap().state(), &state);
         assert_eq!(
             stream.navigation().unwrap().covariance().to_covariance(),
-            prior.to_covariance()
+            original_covariance
         );
         assert_eq!(stream.navigation().unwrap().epoch_s(), 12.);
     }
@@ -368,6 +369,7 @@ fn trimming_the_initial_interval_preserves_the_physical_sample_noise_aperture() 
 fn first_imu_cannot_invent_a_long_aperture_after_the_supplied_prior() {
     let (config, state, prior, raw) = fixture(0., 0., 0.);
     let mut stream = SensorFusion::from_prior(config, state, prior, 0.).unwrap();
+    let original_covariance = stream.navigation().unwrap().covariance().to_covariance();
     assert_eq!(
         stream.process_imu(imu(1., raw)).error,
         Some(RuntimeError::ImuGap)
@@ -376,7 +378,7 @@ fn first_imu_cannot_invent_a_long_aperture_after_the_supplied_prior() {
     assert_eq!(stream.navigation().unwrap().state(), &state);
     assert_eq!(
         stream.navigation().unwrap().covariance().to_covariance(),
-        prior.to_covariance()
+        original_covariance
     );
     assert!(!stream.health().navigation_usable);
 }
@@ -410,6 +412,7 @@ fn invalid_packet_does_not_clear_the_missing_imu_reinitialization_requirement() 
 fn failed_core_aperture_latches_its_cause_and_requires_an_explicit_new_prior() {
     let (config, state, prior, raw) = fixture(0., 0., 0.);
     let mut stream = SensorFusion::from_prior(config, state, prior, 0.).unwrap();
+    let original_covariance = stream.navigation().unwrap().covariance().to_covariance();
     assert_eq!(stream.process_imu(imu(0., raw)).error, None);
     let unrepresentable = ImuInput {
         specific_force: Vector3::from_array([f32::MAX; 3]),
@@ -424,7 +427,7 @@ fn failed_core_aperture_latches_its_cause_and_requires_an_explicit_new_prior() {
     assert_eq!(stream.navigation().unwrap().state(), &state);
     assert_eq!(
         stream.navigation().unwrap().covariance().to_covariance(),
-        prior.to_covariance()
+        original_covariance
     );
 
     let mut malformed = fix(0.02);
@@ -449,7 +452,7 @@ fn failed_core_aperture_latches_its_cause_and_requires_an_explicit_new_prior() {
     assert_eq!(stream.navigation().unwrap().state(), &state);
     assert_eq!(
         stream.navigation().unwrap().covariance().to_covariance(),
-        prior.to_covariance()
+        original_covariance
     );
     // A caller can reconstruct explicitly from a justified prior and a valid
     // replacement input; the stopped object never silently skips the interval.
@@ -1413,8 +1416,8 @@ fn gyro_turn_requires_observable_sustained_rotation_before_conditioning_mount_ti
         );
     }
     assert!(
-        turning_rows > 200,
-        "sustained physical rotation should admit the gyro-turn observation"
+        turning_rows * usize::from(config.filter.pseudo_measurement_stride.get()) > 200,
+        "sustained physical rotation should admit regular gyro-turn correction windows"
     );
     let final_variance = stream.navigation().unwrap().covariance().variances();
     for axis in 0..2 {

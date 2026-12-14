@@ -1,0 +1,32 @@
+variant,measurement,subject,value,unit,notes
+both,build,compiler,rustc 1.100.1,text,
+both,build,target,thumbv7em-none-eabihf,text,
+both,build,profile,release,text,Cargo default release profile; no additional optimization flags
+both,build,features,--no-default-features --features portable-math,text,
+both,build,stack-algebra,d8df22833234be42222c100cb384ccf65dba1ae3,git_revision,
+baseline,build,application,1e168337d8c7dd6dd159ec31a7646acde11a01c7,git_revision,
+candidate,build,sensor_fusion tree,0eb56c82ee9572771043e2a65b79de8d29bce71b,git_tree,Exact crate source tree used by the final tests and measurements; includes the guards and caller-owned output buffers
+candidate,source_sha256,sensor_fusion/src/navigation/accumulation.rs,2925f902f22e02dc264e2d2976a9515d51cc1b311116fa7f71b2cd2a11d359d7,sha256,
+candidate,source_sha256,sensor_fusion/src/navigation/estimation.rs,684fe71cac79ff2a15333506eadaf9ced06b11ded38a15bdea47fd1b0ae89160,sha256,
+candidate,source_sha256,sensor_fusion/src/navigation/filter.rs,2b45b281b1371147b0aebf1a01fc99d46e580db9bb8e30a2c397dbb09cc5f53d,sha256,
+baseline,stack_frame,NavigationFilter::step,24,bytes,Known deepest normal direct-call chain; position 1
+baseline,stack_frame,NavigationFilter::step_with_aperture,5456,bytes,Known deepest normal direct-call chain; position 2
+baseline,stack_frame,NavigationFilter::condition,21312,bytes,Known deepest normal direct-call chain; position 3
+baseline,stack_frame,Prediction::dense,2640,bytes,Known deepest normal direct-call chain; position 4
+baseline,stack_frame,Prediction::linearize_at,2784,bytes,Known deepest normal direct-call chain; position 5
+baseline,stack_frame,Prediction::euler_direction,360,bytes,Known deepest normal direct-call chain; position 6
+baseline,stack_frame,DynamicsDerivative::apply,80,bytes,Known deepest normal direct-call chain; position 7
+baseline,known_stack_chain,NavigationFilter::step and emitted direct callees,32656,bytes,"Sum of ARM .save/.vsave/.pad prologue allocations along ordinary bl calls. Not whole-firmware peak: excludes external math/compiler-runtime callees, indirect/tail calls, application callers, interrupt and exception frames."
+candidate,stack_frame,NavigationFilter::step,24,bytes,Known deepest normal direct-call chain; position 1
+candidate,stack_frame,NavigationFilter::step_with_aperture,7808,bytes,Known deepest normal direct-call chain; position 2
+candidate,stack_frame,NavigationFilter::advance,22576,bytes,Known deepest normal direct-call chain; position 3
+candidate,stack_frame,condition_accumulated_into<89>,6208,bytes,Known deepest normal direct-call chain; position 4
+candidate,stack_frame,Udu<25>::factor_into<89>,528,bytes,Known deepest normal direct-call chain; position 5
+candidate,stack_frame,compensated_dot,80,bytes,Known deepest normal direct-call chain; position 6
+candidate,known_stack_chain,NavigationFilter::step and emitted direct callees,37224,bytes,"Sum of ARM .save/.vsave/.pad prologue allocations along ordinary bl calls. Not whole-firmware peak: excludes external math/compiler-runtime callees, indirect/tail calls, application callers, interrupt and exception frames."
+candidate,stack_frame,Accumulation::accumulate<89>,4040,bytes,Additional outlined helper; not additive to the listed deepest chain
+candidate,stack_frame,append_latent,2728,bytes,Additional outlined helper; not additive to the listed deepest chain
+baseline,object_text,sensor_fusion object .text* sections,201666,bytes,"Sum of unique ELF PROGBITS .text* section sizes from readelf -SW; unlinked object, not linked firmware flash; no symbol-alias double counting."
+baseline,object_text_section_count,sensor_fusion object .text* sections,149,sections,
+candidate,object_text,sensor_fusion object .text* sections,218270,bytes,"Sum of unique ELF PROGBITS .text* section sizes from readelf -SW; unlinked object, not linked firmware flash; no symbol-alias double counting."
+candidate,object_text_section_count,sensor_fusion object .text* sections,157,sections,

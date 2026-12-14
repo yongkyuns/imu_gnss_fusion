@@ -76,6 +76,7 @@ pub struct SensorFusion {
     // and of whether another block from the same fix was accepted.
     last_gnss_rejection_mask: u32,
     turn_angle_rad: f32,
+    pending_turn_angle_rad: f32,
     turn_qualification: TurnQualification,
     distance_m: f32,
 }
@@ -163,6 +164,7 @@ impl SensorFusion {
             last_accepted_gnss_s: None,
             last_gnss_rejection_mask: 0,
             turn_angle_rad: 0.,
+            pending_turn_angle_rad: 0.,
             turn_qualification: TurnQualification::default(),
             distance_m: 0.,
         })
@@ -251,6 +253,8 @@ impl SensorFusion {
     }
 
     /// Flushes buffered physical apertures after the input stream has ended.
+    /// A final incomplete pseudo window remains unapplied; all buffered raw
+    /// intervals are still predicted.
     /// No fictitious stationary measurements or covariance resets are added.
     pub fn end_trip(&mut self) -> Update {
         let ready = self.mount_ready();
@@ -291,20 +295,19 @@ impl SensorFusion {
         let filter = self.filter.as_ref()?;
         let c_ne = self.anchor?.q_en.inverse().matrix();
         let c_nc = motion.q_nc.matrix();
-        let mut factor = Factor::<21, 21>::zero();
-        factor.copy_square_root_at::<0>(filter.covariance());
-        let mut projected = Matrix::<3, 21>::zeros();
-        matmul_view_into(&c_ne, &factor.block_at::<3, 21, 0, 0>(), &mut projected);
-        factor.block_mut_at::<3, 21, 0, 0>().copy_from(&projected);
-        matmul_view_into(&c_ne, &factor.block_at::<3, 21, 3, 0>(), &mut projected);
-        factor.block_mut_at::<3, 21, 3, 0>().copy_from(&projected);
-        matmul_view_into(&c_ne, &factor.block_at::<3, 21, 6, 0>(), &mut projected);
-        let mut mount = Matrix::<3, 21>::zeros();
-        matmul_view_into(&c_nc, &factor.block_at::<3, 21, 15, 0>(), &mut mount);
+        let mut factor = filter.covariance().square_root();
+        let mut projected = Matrix::<3, 37>::zeros();
+        matmul_view_into(&c_ne, &factor.block_at::<3, 37, 0, 0>(), &mut projected);
+        factor.block_mut_at::<3, 37, 0, 0>().copy_from(&projected);
+        matmul_view_into(&c_ne, &factor.block_at::<3, 37, 3, 0>(), &mut projected);
+        factor.block_mut_at::<3, 37, 3, 0>().copy_from(&projected);
+        matmul_view_into(&c_ne, &factor.block_at::<3, 37, 6, 0>(), &mut projected);
+        let mut mount = Matrix::<3, 37>::zeros();
+        matmul_view_into(&c_nc, &factor.block_at::<3, 37, 15, 0>(), &mut mount);
         factor
-            .block_mut_at::<3, 21, 6, 0>()
+            .block_mut_at::<3, 37, 6, 0>()
             .copy_from(&(projected - mount));
-        let covariance = factor.covariance(21).ok()?;
+        let covariance = factor.covariance(37).ok()?;
         Some(NavigationSolution {
             epoch_s: motion.epoch_s,
             position_ned_m: motion.position_ned_m,
@@ -1109,12 +1112,20 @@ impl SensorFusion {
             {
                 self.last_accepted_gnss_s = observation.map(|g| g.stamp_s - delay);
             }
-            if report.diagnostics.blocks[3].accepted {
+            if entry.validity.gyro_turn {
                 let rate = (filter.state().q_cs * entry.interval.input.angular_rate)
                     .z
                     .abs();
-                self.turn_angle_rad +=
+                self.pending_turn_angle_rad +=
                     rate * (entry.interval.end_s - entry.interval.start_s) as f32;
+            } else {
+                self.pending_turn_angle_rad = 0.;
+            }
+            if report.diagnostics.blocks[3].present {
+                if report.diagnostics.blocks[3].accepted {
+                    self.turn_angle_rad += self.pending_turn_angle_rad;
+                }
+                self.pending_turn_angle_rad = 0.;
             }
             self.distance_m += filter.state().v_e.as_vector().norm()
                 * (entry.interval.end_s - entry.interval.start_s) as f32;
