@@ -13,7 +13,7 @@ use super::estimation::{self, JointFactor};
 use super::math::{Sensor, Vector3};
 use super::measurement::gravity_initialization;
 use super::state::{ModelError, NominalState, reset_jacobian};
-use stack_algebra::matmul_view_into;
+use stack_algebra::MatrixRead;
 
 #[derive(Clone, Copy, Debug)]
 pub struct GravityObservation {
@@ -69,13 +69,11 @@ pub fn refine_gravity_prior_with_policy(
     joint.error.copy_square_root_at::<0>(prior);
     let noise = observation.covariance.factor();
     *joint.residual.segment_mut_at::<3, 0>() = -model.value.cast::<f32>();
-    matmul_view_into(
-        &model.h,
+    model.h.mul_into(
         &joint.error.block_at::<21, 21, 0, 0>(),
         &mut joint.observation.block_mut_at::<3, 21, 0, 0>(),
     );
-    matmul_view_into(
-        &model.d.block_at::<3, 3, 0, 0>(),
+    model.d.block_at::<3, 3, 0, 0>().mul_into(
         &noise,
         &mut joint.observation.block_mut_at::<3, 3, 0, 21>(),
     );
