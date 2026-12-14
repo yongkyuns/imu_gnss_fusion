@@ -253,7 +253,7 @@ bound must exceed `min_turn_rate_radps` before the next window is eligible.
 The bound uses the sum of state-projected and mean-noise standard deviations,
 which remains conservative without assuming independence between the current
 state and that past gyro mean. An isolated noisy aperture therefore cannot
-qualify a turn. Accepted observations still use each original raw aperture,
+qualify a turn. Accepted observations use the selected raw aperture,
 its actual duration, shared IMU noise and the full joint gain. Sustained axial
 rotation establishes excitation; it does not establish the planar-motion
 assumptions on its own.
