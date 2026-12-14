@@ -6,17 +6,18 @@ streams into an application.
 
 ## Replay and visualization
 
-Open the [demo](https://yongkyuns.github.io/imu_gnss_fusion/), select
-**Recording → Synthetic → City blocks**, choose **Low noise**, and select
-**Run evaluation**. The workspace shows a route with car-heading and mounting
-plots. Hover a plot to move the timeline and route marker; click to pin a time
-and press **Esc** to follow the pointer again.
+Open the [recorded playback demo](https://yongkyuns.github.io/imu_gnss_fusion/?dataset=urban-short-turn-loop-nominal-001).
+It selects, loads, and evaluates **Urban short turn loop 001** automatically.
+The workspace shows the route on a geographic map beside car-heading and mounting
+plots. Hover a plot to move the timeline and route marker, click to pin a time,
+and press **Esc** to follow the pointer again. **Shift-drag** selects an interval.
 
-For a real recording, choose **Recording → Recorded data** and select a hosted
-trip. Optional reference traces help with comparison, but a recorded reference
-solution may itself be an estimate. Follow the
-[demo user guide](tools/visualizer.md) for loading local CSVs, selecting intervals,
-comparing settings, and exporting results.
+Choose **Recording → Recorded data** for another hosted trip. To explore known
+truth, select **Recording → Synthetic → City blocks**, choose **Low noise**, and
+select **Run with changes**. The synthetic workspace uses local east/north axes.
+Recorded reference traces may themselves be estimates; synthetic truth is known
+by construction. The [demo user guide](tools/visualizer.md) has a walkthrough
+animation for each mode, plus local CSV loading, comparison, and export steps.
 
 ## Build and verify
 

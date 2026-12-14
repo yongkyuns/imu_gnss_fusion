@@ -1,11 +1,11 @@
 //! Typed streaming inputs, configuration and public navigation outputs.
 use crate::diagnostics::FusionState;
-use crate::navigation::math::{Car, Ned, Rotation, Sensor, Vector3};
+use crate::navigation::geodetic::{Car, Ned, Sensor};
 use crate::navigation::measurement::Geometry;
 use crate::navigation::{
     self, CalibrationPolicy, FilterConfig, InnovationGates, NoiseModel, SpectralDensity,
 };
-use stack_algebra::robotics::Point3;
+use stack_algebra::robotics::{Point3, Rotation, Vector3};
 use stack_algebra::{Matrix, Vector, vector};
 
 pub const GNSS_EVENT_POSITION_REJECTED: u32 = 1;

@@ -57,6 +57,12 @@ Prefer a link to one maintained explanation over copying it into several pages.
 
 ## Maintain diagrams
 
+The site starts in dark mode, while the theme control remembers a reader's
+explicit choice. SVGs use the same dark canvas (`#0b1220`) and panel
+(`#101a2c`) colors, with light primary (`#e6edf7`) and secondary (`#b8c4d8`)
+text. Keep generated and hand-authored diagrams consistent with this palette;
+do not add white canvases or a separate visual style for a new page.
+
 Generated flow diagrams use the JSON files under `docs/assets/elk/`. Run
 `npm run render:elk-diagrams` after changing their sources and commit both the
 JSON and SVG output. Each SVG needs a descriptive title, useful alternative
@@ -68,40 +74,67 @@ The coordinate and startup diagrams are editable SVG source files under
 physical axes and rotation directions exact; do not use generated artwork for
 mathematical or architectural relationships.
 
-## Refresh demo screenshots and animation
+## Refresh demo screenshots and animations
 
-The native and browser apps share the Rust workspace renderer. A deterministic
-synthetic replay makes its controls reproducible without downloading map tiles.
-The opt-in capture below sends pointer and keyboard events through that renderer,
-checks pin/release behavior, and writes screenshots and animation frames:
+The native and browser apps share the Rust workspace renderer. The opt-in
+capture sends real pointer and keyboard events through that renderer and checks
+the resulting inspection state. It records two dark-theme walkthroughs:
+
+| Scene | Data and initialization | Illustrated task |
+| --- | --- | --- |
+| `playback` | Urban short turn loop 001, automatic initialization; reference traces are used only for comparison. | Inspect a geographic route, pin and release time, and select a turn interval. |
+| `synthetic` | A deterministic short turn scenario with low noise and an independent initial heading prior. | Compare known truth, show uncertainty, expand mount pitch, and inspect a turn. |
+
+The synthetic fixture is defined in `visual_test.rs`; it is shorter than the
+browser's built-in **City blocks** scenario. Keep that distinction in captions.
+The playback map uses genuine provider tiles and retains their attribution.
+Set a public Mapbox token to capture the dark style used by the hosted demo:
 
 ```bash
-cargo test -p fusion_tools --lib render_documentation_walkthrough --locked \
+MAPBOX_ACCESS_TOKEN='pk.your-public-token' \
+  cargo test -p fusion_tools --lib render_documentation_walkthrough --locked \
   -- --ignored --nocapture
 ```
 
-It requires a native graphics adapter; a software Mesa adapter is sufficient.
-Outputs are under `target/docs-media/`. Copy the accepted dark/light screenshots
-to `docs/_static/screenshots/`, then encode the linked-inspection frames:
+A native graphics adapter is required; a software Mesa adapter is sufficient.
+Without a token, the native app uses OpenStreetMap. Use Mapbox dark for the
+published walkthrough and check that all visible tiles have loaded.
+
+The capture writes posters and intermediate frames under `target/docs-media/`.
+Set `IMU_GNSS_DOC_SCENE=playback` or `synthetic` to regenerate one scene.
+`IMU_GNSS_DOC_FRAME_DIR` can move the intermediate frame directories to another
+volume. For native networking failures, the ignored helper also accepts a local
+tile transport through `IMU_GNSS_DOC_MAPBOX_TILE_ORIGIN`. Its source comment
+defines the required Mapbox response format; keep tile content and attribution
+unchanged, verify HTTPS at the upstream source, and keep the token out of files.
+
+Encode each scene, then copy its accepted poster:
 
 ```bash
-ffmpeg -y -framerate 8 \
-  -i target/docs-media/linked-inspection/frame_%04d.png \
-  -vf 'scale=1200:-1:flags=lanczos,palettegen=max_colors=128' \
-  -frames:v 1 target/docs-media/palette.png
-ffmpeg -y -framerate 8 \
-  -i target/docs-media/linked-inspection/frame_%04d.png \
-  -i target/docs-media/palette.png \
-  -lavfi 'scale=1200:-1:flags=lanczos[x];[x][1:v]paletteuse=dither=bayer:bayer_scale=5' \
-  -loop 0 docs/_static/gifs/demo-linked-inspection.gif
+for scene in playback synthetic; do
+  ffmpeg -y -framerate 8 \
+    -i "target/docs-media/$scene/frame_%04d.png" \
+    -vf 'palettegen=max_colors=256:stats_mode=diff' \
+    -frames:v 1 -update 1 "target/docs-media/$scene-palette.png"
+  ffmpeg -y -framerate 8 \
+    -i "target/docs-media/$scene/frame_%04d.png" \
+    -i "target/docs-media/$scene-palette.png" \
+    -lavfi '[0:v][1:v]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle' \
+    -loop 0 "docs/_static/gifs/demo-$scene.gif"
+  cp "target/docs-media/demo-$scene-dark.png" docs/_static/screenshots/
+done
 ```
 
-Inspect the first frame, the moving cursor, the pinned time, and the resumed
-pointer-following state before accepting the GIF. The guide labels these as
-synthetic examples, not accuracy evidence or proof of browser compatibility.
-Actual browser startup, hosted loading, and worker behavior need a browser
-check with working WebGL2 or WebGPU.
+If using `IMU_GNSS_DOC_FRAME_DIR`, adjust the frame input paths above. Inspect
+the initial layout, moving cursor, pin/release state, selected interval, and
+expanded plot before accepting the GIFs. The pointer marker represents the
+exact injected event position; it supplies the operating-system cursor missing
+from an offscreen target.
 
-Use a static poster with a deliberate play control (`docs-media.js`); do not
-start animation automatically. Keep the written steps sufficient when motion
+These captures demonstrate the shared UI. They do not establish navigation
+accuracy or browser compatibility. Browser startup, hosted loading, and worker
+behavior need a browser check with working WebGL2 or WebGPU.
+
+Use static posters with deliberate play controls (`docs-media.js`); do not
+start animations automatically. Keep the written steps sufficient when motion
 or JavaScript is disabled.

@@ -3,9 +3,18 @@
 //! Run with a native graphics adapter (a software Vulkan adapter is sufficient):
 //! `cargo test -p fusion_tools --lib render_workspace_screenshots -- --ignored --nocapture`
 //! PNGs are written to `target/visual-qa`; no browser or display server is used.
+//!
+//! `render_documentation_walkthrough` writes the recorded and synthetic media
+//! to `target/docs-media`. Set `IMU_GNSS_DOC_SCENE=playback` or `synthetic` to
+//! capture one scene, and `IMU_GNSS_DOC_FRAME_DIR` to put intermediate PNGs on a
+//! larger temporary volume. The normal native Mapbox/OSM source is used unless
+//! `IMU_GNSS_DOC_MAPBOX_TILE_ORIGIN=http://127.0.0.1:PORT` supplies a local bridge
+//! for unchanged, HTTPS-verified Mapbox dark-v11 512 px @2x tile responses at
+//! `/{z}/{x}/{y}.png`. Keep its public token in process memory and retain provider
+//! attribution. This optional transport is confined to the ignored capture test.
 
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -96,8 +105,16 @@ fn build_synthetic_result() -> Result<(PlotData, ReplayState)> {
 }
 
 fn recorded_result() -> Result<(PlotData, ReplayState)> {
+    recorded_result_from("parking-lot-figure8-nominal-001", true)
+}
+
+fn recorded_result_from(
+    dataset_id: &str,
+    reference_prior: bool,
+) -> Result<(PlotData, ReplayState)> {
     let dataset = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../web/datasets/parking-lot-figure8-nominal-001");
+        .join("../web/datasets")
+        .join(dataset_id);
     let read = |name: &str| -> Result<String> {
         let file = std::fs::File::open(dataset.join(format!("{name}.csv.gz")))?;
         let mut text = String::new();
@@ -119,23 +136,28 @@ fn recorded_result() -> Result<(PlotData, ReplayState)> {
         Some(&motion),
     )?;
     let mut filter_cfg = FusionTuningConfig::default();
-    // Recorded QA has an independent reference pose: use its heading and mount
-    // as the local startup prior, never the receiver course while stationary.
-    let heading = input
-        .reference_attitude
-        .first()
-        .context("reference heading")?;
-    filter_cfg.initialization.heading_prior_rad = Some(heading.yaw_deg.to_radians() as f32);
+    let misalignment = if reference_prior {
+        // This fixture deliberately supplies the reference pose as a prior.
+        // Documentation playback instead exercises automatic initialization.
+        let heading = input
+            .reference_attitude
+            .first()
+            .context("reference heading")?;
+        filter_cfg.initialization.heading_prior_rad = Some(heading.yaw_deg.to_radians() as f32);
+        VisualizerMountMode::Manual
+    } else {
+        VisualizerMountMode::Auto
+    };
     let gnss_outages = GnssOutageConfig::default();
-    let data = build_generic_replay_plot_data(
-        &input,
-        VisualizerMountMode::Manual,
-        filter_cfg,
-        gnss_outages,
-    )?;
+    println!("Replaying {dataset_id} (reference startup prior: {reference_prior})");
+    let data = build_generic_replay_plot_data(&input, misalignment, filter_cfg, gnss_outages)?;
+    println!(
+        "Replayed {dataset_id}: initialized={}, degraded={}, health mask={}",
+        data.navigation_initialized, data.navigation_degraded, data.navigation_health_reason_mask
+    );
     anyhow::ensure!(
         data.navigation_initialized,
-        "recorded visual fixture must initialize from its supplied reference heading and mount"
+        "{dataset_id} did not initialize (reference startup prior: {reference_prior})"
     );
     Ok((
         data,
@@ -143,7 +165,7 @@ fn recorded_result() -> Result<(PlotData, ReplayState)> {
             bytes: imu.into_bytes(),
             synthetic: None,
             max_records: None,
-            misalignment: VisualizerMountMode::Manual,
+            misalignment,
             filter_cfg,
             gnss_outages,
         },
@@ -1662,146 +1684,455 @@ fn render_geographic_workspace_screenshots() -> Result<()> {
 }
 
 /// Reproducible documentation media from the same UI used by native and web.
-/// Synthetic data illustrates controls; these images are not accuracy evidence.
+/// These captures illustrate controls, not navigation accuracy or browser startup.
 #[test]
 #[ignore = "requires a native wgpu adapter; writes documentation animation frames"]
 fn render_documentation_walkthrough() -> Result<()> {
     let output_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/docs-media");
-    let frames_dir = output_dir.join("linked-inspection");
-    if frames_dir.exists() {
-        std::fs::remove_dir_all(&frames_dir)?;
-    }
-    std::fs::create_dir_all(&frames_dir)?;
+    std::fs::create_dir_all(&output_dir)?;
     let viewport = [1440, 760];
-    let (data, replay) = synthetic_result()?;
     let mut renderer = pollster::block_on(OffscreenRenderer::new())?;
-    let (mut app, context) = workspace(
-        data.clone(),
-        replay.clone(),
-        UiTheme::Dark,
-        WorkspaceLayout::SideBySide,
-    );
-    let mut output = settled_frame(&mut app, &context, viewport);
-    let transform = plot_memory(&context, AnalysisPlot::Heading).transform();
-    let plot = *transform.frame();
-    let at = |fraction| {
-        egui::pos2(
-            plot.left() + plot.width() * fraction,
-            plot.top() + plot.height() * 0.65,
-        )
-    };
-    let mut tick = 0;
-    output.append(input_frame_for_viewport(
-        &mut app,
-        &context,
-        &mut tick,
-        viewport,
-        egui::Modifiers::NONE,
-        vec![egui::Event::PointerMoved(at(0.25))],
-    ));
-    renderer.save(
-        &context,
-        output,
-        viewport,
-        &output_dir.join("demo-workspace-dark.png"),
-    )?;
 
-    let mut frame_index = 0;
-    let mut capture = |app: &mut App, events| -> Result<()> {
-        let output = input_frame_for_viewport(
-            app,
-            &context,
-            &mut tick,
-            viewport,
-            egui::Modifiers::NONE,
-            events,
+    let selected_scene = std::env::var("IMU_GNSS_DOC_SCENE").ok();
+    if selected_scene.as_deref() != Some("synthetic") {
+        // A real hosted trip with automatic startup. The optional reference traces
+        // are displayed for comparison; neither reference heading nor mount is fed
+        // to this evaluation's initializer.
+        let dataset_id = "urban-short-turn-loop-nominal-001";
+        let (data, replay) = recorded_result_from(dataset_id, false)?;
+        let (mut app, context) = workspace(data, replay, UiTheme::Dark, WorkspaceLayout::default());
+        app.workspace.applied.as_mut().unwrap().label = "Urban short turn loop 001".to_owned();
+        if let Ok(origin) = std::env::var("IMU_GNSS_DOC_MAPBOX_TILE_ORIGIN") {
+            // Optional local transport when native network requests stall. The source
+            // must serve unchanged Mapbox dark-v11 @2x tiles, fetched with verified HTTPS.
+            // No synthetic imagery or replacement provider attribution is allowed.
+            anyhow::ensure!(
+                origin.starts_with("http://127.0.0.1:"),
+                "documentation tile transport must be local"
+            );
+            app.map_tiles =
+                walkers::HttpTiles::new(DocumentationMapboxTiles { origin }, context.clone());
+        }
+        let mut output = settled_frame(&mut app, &context, viewport);
+        let mut frame = eframe::Frame::_new_kittest();
+        // Use the normal native provider and cache. MAPBOX_ACCESS_TOKEN is optional;
+        // absent credentials use the actual OpenStreetMap source, never a mock map.
+        for index in 0..600 {
+            output.append(
+                context.run(viewport_input(viewport, 1.0 + index as f64 / 20.0), |ctx| {
+                    app.update(ctx, &mut frame)
+                }),
+            );
+            let tile_updates = output
+                .textures_delta
+                .set
+                .iter()
+                .filter(|(id, _)| *id != egui::TextureId::Managed(0))
+                .count();
+            if index >= 20 && tile_updates > 1 && app.map_tiles.stats().in_progress == 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let tile_updates = output
+            .textures_delta
+            .set
+            .iter()
+            .filter(|(id, _)| *id != egui::TextureId::Managed(0))
+            .count();
+        println!(
+            "Documentation map: {tile_updates} tile texture updates; {} requests pending",
+            app.map_tiles.stats().in_progress
         );
-        renderer.save(
+        let mut capture = DocumentationCapture::new(
+            &mut renderer,
             &context,
-            output,
             viewport,
-            &frames_dir.join(format!("frame_{frame_index:04}.png")),
+            &output_dir,
+            "playback",
+            output,
         )?;
-        frame_index += 1;
-        Ok(())
-    };
-    for _ in 0..8 {
-        capture(&mut app, Vec::new())?;
-    }
-    for index in 0..24 {
-        let fraction = 0.25 + 0.4 * index as f32 / 23.0;
-        capture(&mut app, vec![egui::Event::PointerMoved(at(fraction))])?;
-    }
-    // Click to pin, then move away while the inspected time remains fixed.
-    for pressed in [true, false] {
-        capture(
-            &mut app,
-            vec![egui::Event::PointerButton {
-                pos: at(0.65),
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
-            }],
-        )?;
-    }
-    let pinned = app
-        .workspace
-        .pinned_t_s
-        .context("click must pin inspection")?;
-    for _ in 0..12 {
-        capture(
-            &mut app,
-            vec![egui::Event::PointerMoved(egui::pos2(400.0, 65.0))],
-        )?;
-        anyhow::ensure!(app.active_cursor() == Some(pinned), "pin must stay fixed");
-    }
-    for pressed in [true, false] {
-        capture(
-            &mut app,
-            vec![egui::Event::Key {
-                key: egui::Key::Escape,
-                physical_key: Some(egui::Key::Escape),
-                pressed,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            }],
-        )?;
-    }
-    anyhow::ensure!(
-        app.workspace.pinned_t_s.is_none(),
-        "Escape must release the pin"
-    );
-    for index in 0..24 {
-        let fraction = 0.65 - 0.4 * index as f32 / 23.0;
-        capture(&mut app, vec![egui::Event::PointerMoved(at(fraction))])?;
-    }
-    for _ in 0..8 {
-        capture(&mut app, Vec::new())?;
+        capture.hold(&mut app, 6)?;
+        capture.move_to_time(&mut app, AnalysisPlot::Heading, 40.0, 3)?;
+        capture.poster("demo-playback-dark.png")?;
+        capture.move_to_time(&mut app, AnalysisPlot::Heading, 92.0, 22)?;
+        capture.click_at_pointer(&mut app)?;
+        let pinned = app
+            .workspace
+            .pinned_t_s
+            .context("recorded plot click must pin time")?;
+        capture.move_to(&mut app, egui::pos2(740.0, 70.0), 5)?;
+        capture.hold(&mut app, 8)?;
+        anyhow::ensure!(
+            app.active_cursor() == Some(pinned),
+            "recorded pin must remain fixed outside plot"
+        );
+        capture.escape(&mut app)?;
+        anyhow::ensure!(
+            app.workspace.pinned_t_s.is_none(),
+            "Escape releases recorded inspection"
+        );
+        capture.select_interval(&mut app, AnalysisPlot::Heading, [55.0, 100.0])?;
+        capture.hold(&mut app, 10)?;
+        capture.move_to_time(&mut app, AnalysisPlot::Heading, 61.0, 3)?;
+        capture.move_to_time(&mut app, AnalysisPlot::Heading, 91.0, 18)?;
+        capture.click_at_pointer(&mut app)?;
+        capture.move_to(&mut app, egui::pos2(740.0, 70.0), 4)?;
+        capture.hold(&mut app, 10)?;
+        println!(
+            "Documentation recorded scene: {dataset_id}, automatic startup, interval 55–100 s, {} frames",
+            capture.frame_index
+        );
+        drop(capture);
     }
 
-    let (mut light_app, light_context) =
-        workspace(data, replay, UiTheme::Light, WorkspaceLayout::SideBySide);
-    let mut light_output = settled_frame(&mut light_app, &light_context, viewport);
-    let mut light_tick = 0;
-    light_output.append(input_frame_for_viewport(
-        &mut light_app,
-        &light_context,
-        &mut light_tick,
-        viewport,
-        egui::Modifiers::NONE,
-        vec![egui::Event::PointerMoved(at(0.25))],
-    ));
-    renderer.save(
-        &light_context,
-        light_output,
-        viewport,
-        &output_dir.join("demo-workspace-light.png"),
-    )?;
-    println!(
-        "Rendered documentation screenshots and {frame_index} frames to {}",
-        output_dir.display()
-    );
+    if selected_scene.as_deref() != Some("playback") {
+        // The deterministic synthetic fixture declares its independent heading
+        // prior explicitly. Show its known truth and estimated Euler uncertainty,
+        // then expand the mounting plot and inspect the first qualified turn.
+        let (data, replay) = synthetic_result()?;
+        let (mut app, context) = workspace(data, replay, UiTheme::Dark, WorkspaceLayout::default());
+        app.workspace.applied.as_mut().unwrap().label =
+            "Synthetic city turns · low noise · independent heading prior".to_owned();
+        app.show_uncertainty = false;
+        let output = settled_frame(&mut app, &context, viewport);
+        let mut capture = DocumentationCapture::new(
+            &mut renderer,
+            &context,
+            viewport,
+            &output_dir,
+            "synthetic",
+            output,
+        )?;
+        capture.hold(&mut app, 8)?;
+        capture.click_label(&mut app, "±3σ", 0)?;
+        anyhow::ensure!(
+            app.show_uncertainty,
+            "uncertainty control must show modeled bands"
+        );
+        capture.move_to_time(&mut app, AnalysisPlot::Heading, 50.0, 4)?;
+        capture.poster("demo-synthetic-dark.png")?;
+        capture.hold(&mut app, 8)?;
+        capture.click_label(&mut app, "Arrange", 1)?;
+        capture.hold(&mut app, 6)?;
+        capture.click_label(&mut app, "Expand this plot", 0)?;
+        anyhow::ensure!(
+            app.workspace.focused_plot == Some(AnalysisPlot::MountPitch),
+            "mounting plot must expand"
+        );
+        capture.hold(&mut app, 8)?;
+        capture.select_interval(&mut app, AnalysisPlot::MountPitch, [20.0, 65.0])?;
+        capture.hold(&mut app, 8)?;
+        capture.move_to_time(&mut app, AnalysisPlot::MountPitch, 23.0, 3)?;
+        capture.move_to_time(&mut app, AnalysisPlot::MountPitch, 60.0, 22)?;
+        capture.click_at_pointer(&mut app)?;
+        capture.move_to(&mut app, egui::pos2(740.0, 70.0), 4)?;
+        capture.hold(&mut app, 10)?;
+        capture.click_label(&mut app, "Show all plots", 0)?;
+        anyhow::ensure!(
+            app.workspace.focused_plot.is_none(),
+            "all selected plots must be restored"
+        );
+        capture.hold(&mut app, 10)?;
+        println!(
+            "Documentation synthetic scene: known truth, uncertainty, expanded mounting plot, interval 20–65 s, {} frames",
+            capture.frame_index
+        );
+    }
+    println!("Documentation media written to {}", output_dir.display());
     Ok(())
+}
+
+struct DocumentationMapboxTiles {
+    origin: String,
+}
+
+impl walkers::sources::TileSource for DocumentationMapboxTiles {
+    fn tile_url(&self, id: walkers::TileId) -> String {
+        format!("{}/{}/{}/{}.png", self.origin, id.zoom, id.x, id.y)
+    }
+
+    fn tile_size(&self) -> u32 {
+        512
+    }
+
+    fn attribution(&self) -> walkers::sources::Attribution {
+        walkers::sources::Mapbox::default().attribution()
+    }
+}
+
+/// Capture every actual UI input frame. The pointer marker only supplies the
+/// missing operating-system cursor in an offscreen target; it tracks the exact
+/// event position, and the ring appears only while the real button is pressed.
+struct DocumentationCapture<'a> {
+    renderer: &'a mut OffscreenRenderer,
+    context: &'a egui::Context,
+    viewport: [u32; 2],
+    output_dir: PathBuf,
+    frames_dir: PathBuf,
+    frame_index: usize,
+    output: egui::FullOutput,
+    pointer: Option<egui::Pos2>,
+}
+
+impl<'a> DocumentationCapture<'a> {
+    fn new(
+        renderer: &'a mut OffscreenRenderer,
+        context: &'a egui::Context,
+        viewport: [u32; 2],
+        output_dir: &Path,
+        scene: &str,
+        output: egui::FullOutput,
+    ) -> Result<Self> {
+        let frames_dir = std::env::var_os("IMU_GNSS_DOC_FRAME_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| output_dir.to_owned())
+            .join(scene);
+        // Never clear unrelated test output or the whole documentation folder.
+        if frames_dir.exists() {
+            std::fs::remove_dir_all(&frames_dir)?;
+        }
+        std::fs::create_dir_all(&frames_dir)?;
+        let mut capture = Self {
+            renderer,
+            context,
+            viewport,
+            output_dir: output_dir.to_owned(),
+            frames_dir,
+            frame_index: 0,
+            output,
+            pointer: None,
+        };
+        capture.save()?;
+        Ok(capture)
+    }
+
+    fn save(&mut self) -> Result<()> {
+        self.renderer.save(
+            self.context,
+            self.output.clone(),
+            self.viewport,
+            &self
+                .frames_dir
+                .join(format!("frame_{:04}.png", self.frame_index)),
+        )?;
+        self.frame_index += 1;
+        Ok(())
+    }
+
+    fn frame(
+        &mut self,
+        app: &mut App,
+        modifiers: egui::Modifiers,
+        events: Vec<egui::Event>,
+    ) -> Result<()> {
+        for event in &events {
+            if let egui::Event::PointerMoved(position) = event {
+                self.pointer = Some(*position);
+            }
+        }
+        let mut input = viewport_input(self.viewport, 20.0 + self.frame_index as f64 / 8.0);
+        input.modifiers = modifiers;
+        input.events = events;
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut draw = |ctx: &egui::Context| {
+            app.update(ctx, &mut frame);
+            if let Some(pointer) = ctx.pointer_hover_pos() {
+                let painter = ctx.layer_painter(egui::LayerId::new(
+                    egui::Order::Tooltip,
+                    egui::Id::new("documentation_pointer"),
+                ));
+                if ctx.input(|input| input.pointer.primary_down()) {
+                    painter.circle_stroke(
+                        pointer,
+                        14.0,
+                        egui::Stroke::new(2.5_f32, egui::Color32::from_rgb(255, 154, 91)),
+                    );
+                }
+                painter.add(egui::Shape::convex_polygon(
+                    vec![
+                        pointer,
+                        pointer + egui::vec2(1.0, 18.0),
+                        pointer + egui::vec2(13.0, 12.0),
+                    ],
+                    egui::Color32::WHITE,
+                    egui::Stroke::new(1.3_f32, egui::Color32::BLACK),
+                ));
+            }
+        };
+        self.output = self.context.run(input, &mut draw);
+        // A live window draws idle frames between GIF samples. Retain one such
+        // frame so deferred layout and linked cursors settle before capture;
+        // this also avoids debug-only warnings from artificially driving an
+        // input change on every single render pass.
+        let mut settled = viewport_input(
+            self.viewport,
+            20.0 + self.frame_index as f64 / 8.0 + 1.0 / 60.0,
+        );
+        settled.modifiers = modifiers;
+        self.output.append(self.context.run(settled, draw));
+        self.save()
+    }
+
+    fn hold(&mut self, app: &mut App, frames: usize) -> Result<()> {
+        for _ in 0..frames {
+            self.frame(app, egui::Modifiers::NONE, Vec::new())?;
+        }
+        Ok(())
+    }
+
+    fn poster(&self, name: &str) -> Result<()> {
+        std::fs::copy(
+            self.frames_dir
+                .join(format!("frame_{:04}.png", self.frame_index - 1)),
+            self.output_dir.join(name),
+        )?;
+        Ok(())
+    }
+
+    fn move_to(&mut self, app: &mut App, to: egui::Pos2, frames: usize) -> Result<()> {
+        let from = self.pointer.unwrap_or(to);
+        for index in 1..=frames {
+            let position = from.lerp(to, index as f32 / frames as f32);
+            self.frame(
+                app,
+                egui::Modifiers::NONE,
+                vec![egui::Event::PointerMoved(position)],
+            )?;
+        }
+        Ok(())
+    }
+
+    fn move_to_time(
+        &mut self,
+        app: &mut App,
+        plot: AnalysisPlot,
+        time: f64,
+        frames: usize,
+    ) -> Result<()> {
+        let transform = plot_memory(self.context, plot).transform();
+        let position = egui::pos2(
+            transform.position_from_point_x(time),
+            transform.frame().center().y,
+        );
+        self.move_to(app, position, frames)
+    }
+
+    fn click_at_pointer(&mut self, app: &mut App) -> Result<()> {
+        let pos = self.pointer.context("a click requires a visible pointer")?;
+        for pressed in [true, false] {
+            self.frame(
+                app,
+                egui::Modifiers::NONE,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            )?;
+        }
+        self.hold(app, 2)
+    }
+
+    fn click_label(&mut self, app: &mut App, label: &str, index: usize) -> Result<()> {
+        let mut positions = Vec::new();
+        for clipped in &self.output.shapes {
+            visit(&clipped.shape, &mut |shape| {
+                if let egui::Shape::Text(text) = shape
+                    && text.galley.text() == label
+                    && clipped
+                        .clip_rect
+                        .contains(text.visual_bounding_rect().center())
+                {
+                    positions.push(text.visual_bounding_rect().center());
+                }
+            });
+        }
+        positions.sort_by(|a, b| a.y.total_cmp(&b.y).then_with(|| a.x.total_cmp(&b.x)));
+        let position = *positions
+            .get(index)
+            .with_context(|| format!("visible label {label} occurrence {index}"))?;
+        self.move_to(app, position, 4)?;
+        self.click_at_pointer(app)
+    }
+
+    fn escape(&mut self, app: &mut App) -> Result<()> {
+        for pressed in [true, false] {
+            self.frame(
+                app,
+                egui::Modifiers::NONE,
+                vec![egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: Some(egui::Key::Escape),
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            )?;
+        }
+        Ok(())
+    }
+
+    fn select_interval(
+        &mut self,
+        app: &mut App,
+        plot: AnalysisPlot,
+        expected: [f64; 2],
+    ) -> Result<()> {
+        let transform = plot_memory(self.context, plot).transform();
+        let at = |time| {
+            egui::pos2(
+                transform.position_from_point_x(time),
+                transform.frame().center().y,
+            )
+        };
+        let from = at(expected[0]);
+        let to = at(expected[1]);
+        self.move_to(app, from, 4)?;
+        let shift = egui::Modifiers {
+            shift: true,
+            ..egui::Modifiers::NONE
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: shift,
+        };
+        let before_pin = app.workspace.pinned_t_s;
+        self.frame(app, shift, vec![button(from, true)])?;
+        for index in 1..=14 {
+            self.frame(
+                app,
+                shift,
+                vec![egui::Event::PointerMoved(
+                    from.lerp(to, index as f32 / 14.0),
+                )],
+            )?;
+        }
+        self.frame(app, shift, vec![button(to, false)])?;
+        let range = app
+            .workspace
+            .time_range
+            .context("Shift-drag must select an interval")?;
+        anyhow::ensure!(
+            (range[0] - expected[0]).abs() < 1.0e-4 && (range[1] - expected[1]).abs() < 1.0e-4,
+            "selected interval {range:?} must match {expected:?}"
+        );
+        anyhow::ensure!(
+            app.workspace.pinned_t_s == before_pin,
+            "interval selection must preserve pin state"
+        );
+        let memory = plot_memory(self.context, plot);
+        let bounds = memory.bounds();
+        anyhow::ensure!(
+            (bounds.min()[0] - range[0]).abs() < 1.0e-4
+                && (bounds.max()[0] - range[1]).abs() < 1.0e-4,
+            "selected plot must use the interval immediately"
+        );
+        Ok(())
+    }
 }
 
 struct OffscreenRenderer {

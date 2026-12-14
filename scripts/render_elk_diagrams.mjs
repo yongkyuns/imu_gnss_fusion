@@ -7,32 +7,25 @@ const repoRoot = process.cwd();
 const specDir = path.join(repoRoot, "docs/assets/elk");
 const elk = new ELK();
 
+// Shared dark palette for generated and hand-authored documentation diagrams.
 const palette = {
-  text: "#263238",
-  subtext: "#455A64",
-  edge: "#6F7C84",
-  dashed: "#8FA1AA",
-  clusterFill: "#F7FAFC",
-  clusterStroke: "#CFD8DC",
-  inputFill: "#E8F5E9",
-  inputStroke: "#43A047",
-  coreFill: "#E1F5FE",
-  coreStroke: "#0277BD",
-  processFill: "#FFF9C4",
-  processStroke: "#FBC02D",
-  storageFill: "#FFF3E0",
-  storageStroke: "#FFB74D",
-  warningFill: "#FCE4EC",
-  warningStroke: "#E91E63"
+  canvas: "#0b1220",
+  panel: "#101a2c",
+  text: "#e6edf7",
+  subtext: "#b8c4d8",
+  edge: "#7db4ff",
+  border: "#6c7f9f",
+  input: "#79b9ac",
+  process: "#d8b579"
 };
 
 const roleColors = {
-  input: [palette.inputFill, palette.inputStroke],
-  core: [palette.coreFill, palette.coreStroke],
-  process: [palette.processFill, palette.processStroke],
-  storage: [palette.storageFill, palette.storageStroke],
-  warning: [palette.warningFill, palette.warningStroke],
-  note: ["#FFFFFF", palette.clusterStroke]
+  input: [palette.panel, palette.input],
+  core: [palette.panel, palette.edge],
+  process: [palette.panel, palette.process],
+  storage: [palette.panel, palette.border],
+  warning: [palette.panel, palette.process],
+  note: [palette.panel, palette.border]
 };
 
 const sides = ["NORTH", "EAST", "SOUTH", "WEST"];
@@ -534,9 +527,8 @@ function drawEdge(edge, nodesById) {
     return "";
   }
   const pathData = pathForEdge(edge, nodesById);
-  const color = edge.dashed ? palette.dashed : palette.edge;
   const dash = edge.dashed ? "stroke-dasharray=\"8 8\"" : "";
-  return `<path d="${pathData}" fill="none" stroke="${color}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" ${dash} marker-end="url(#arrow)"/>`;
+  return `<path d="${pathData}" fill="none" stroke="${palette.edge}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" ${dash} marker-end="url(#arrow)"/>`;
 }
 
 function nodeColor(node) {
@@ -545,7 +537,7 @@ function nodeColor(node) {
 
 function drawNode(node) {
   const [fill, stroke] = nodeColor(node);
-  const strokeWidth = node.role === "note" ? 1.5 : 2.5;
+  const strokeWidth = 2;
   const rounded = node.shape === "chip" ? 12 : 10;
   const dash = node.role === "note" ? "stroke-dasharray=\"8 8\"" : "";
   let shapeSvg;
@@ -571,7 +563,8 @@ function drawNode(node) {
   const textSvg = lines.map((line, index) => {
     const size = index === 0 ? titleSize : subtitleSize;
     const color = index === 0 ? palette.text : palette.subtext;
-    const svg = `<text x="${node.x + node.width / 2}" y="${cursorY.toFixed(1)}" text-anchor="middle" font-size="${size}" fill="${color}">${escapeXml(line)}</text>`;
+    const weight = index === 0 && node.role !== "note" ? 600 : 400;
+    const svg = `<text x="${node.x + node.width / 2}" y="${cursorY.toFixed(1)}" text-anchor="middle" font-size="${size}" font-weight="${weight}" fill="${color}">${escapeXml(line)}</text>`;
     cursorY += lineHeights[Math.min(index + 1, lineHeights.length - 1)] ?? 0;
     return svg;
   }).join("\n");
@@ -596,8 +589,8 @@ function renderSvg(spec, graph) {
   const maxY = Math.max(...graph.children.map((node) => node.y + node.height), ...bounds.map((entry) => entry.bounds.y + entry.bounds.height)) + 40;
 
   const clusterSvg = bounds.map(({ group, bounds: box }) => [
-    `    <rect x="${box.x}" y="${box.y}" width="${box.width}" height="${box.height}" rx="14" fill="${palette.clusterFill}" stroke="${palette.clusterStroke}" stroke-width="2" stroke-dasharray="8 8"/>`,
-    `    <text x="${box.x + box.width / 2}" y="${box.y + 28}" text-anchor="middle" font-size="20" fill="${palette.text}">${escapeXml(group.title ?? group.id)}</text>`
+    `    <rect x="${box.x}" y="${box.y}" width="${box.width}" height="${box.height}" rx="14" fill="${palette.canvas}" stroke="${palette.border}" stroke-width="2" stroke-dasharray="8 8"/>`,
+    `    <text x="${box.x + box.width / 2}" y="${box.y + 28}" text-anchor="middle" font-size="20" font-weight="600" fill="${palette.text}">${escapeXml(group.title ?? group.id)}</text>`
   ].join("\n")).join("\n");
   const nodesById = new Map(graph.children.map((node) => [node.id, node]));
   const edgeSvg = graph.edges.map((edge) => drawEdge(edge, nodesById)).join("\n");
@@ -611,12 +604,12 @@ function renderSvg(spec, graph) {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${Math.ceil(maxX)}" height="${Math.ceil(maxY)}" viewBox="0 0 ${Math.ceil(maxX)} ${Math.ceil(maxY)}" role="img" aria-labelledby="${titleId}"${descriptionAttribute}>
   <title id="${titleId}">${escapeXml(spec.title ?? spec.name)}</title>${descriptionSvg}
   <defs>
-    <marker id="arrow" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto" markerUnits="strokeWidth">
-      <path d="M 0 0 L 9 4.5 L 0 9 z" fill="${palette.edge}"/>
+    <marker id="arrow" viewBox="0 0 10 10" markerWidth="6" markerHeight="6" refX="9" refY="5" orient="auto" markerUnits="strokeWidth">
+      <path d="M 0 0 L 10 5 L 0 10 Z" fill="${palette.edge}"/>
     </marker>
   </defs>
-  <rect width="100%" height="100%" fill="white"/>
-  <g font-family="Arial, sans-serif">
+  <rect width="100%" height="100%" fill="${palette.canvas}"/>
+  <g font-family="Arial, Helvetica, sans-serif">
 ${clusterSvg}
     ${edgeSvg}
     ${nodeSvg}

@@ -14,7 +14,7 @@ and synthetic motion.
 
 ```{raw} html
 <nav class="start-paths" aria-label="Choose a starting point">
-  <a href="quick-start.html"><span class="path-title">Run an evaluation</span><span>Load the demo, generate a run, and inspect a turn.</span></a>
+  <a href="quick-start.html"><span class="path-title">Run an evaluation</span><span>Replay a recorded trip and inspect a turn.</span></a>
   <a href="filter-algorithms.html"><span class="path-title">Understand the filter</span><span>Follow the frames, state, prediction, and correction.</span></a>
   <a href="api-and-conventions.html"><span class="path-title">Integrate the runtime</span><span>Choose an API and supply correctly timed sensor inputs.</span></a>
   <a href="codebase-guide.html"><span class="path-title">Find the implementation</span><span>Trace each responsibility to its Rust module and tests.</span></a>
@@ -23,18 +23,19 @@ and synthetic motion.
 
 ## Evaluate a recording
 
-Open the [interactive demo](https://yongkyuns.github.io/imu_gnss_fusion/) to
+Open the [recorded-data demo](https://yongkyuns.github.io/imu_gnss_fusion/?dataset=urban-short-turn-loop-nominal-001) to
 compare navigation output with the input measurements and available reference
 data. Move across a plot to inspect the same time on the map and other plots;
 pin a time or select an interval for a closer look.
 
-```{figure} _static/screenshots/demo-workspace-dark.png
-:alt: Evaluation workspace with a trajectory, linked heading and mounting plots, and a shared inspection timeline.
+```{figure} _static/screenshots/demo-playback-dark.png
+:alt: Recorded urban trip on a dark geographic map, with linked heading and mounting plots and a shared inspection timeline.
 :class: framed
 
-The shared Rust workspace, shown with a synthetic replay. The
+Recorded playback in the shared Rust workspace. The
 [demo guide](tools/visualizer.md) explains inspection, interval selection,
-comparison, and export, with a short animation of the linked cursor.
+comparison, and export, with separate animations for recorded playback and
+synthetic motion with known truth.
 ```
 
 ## Follow the formulation
@@ -139,5 +140,6 @@ development/datasets
 development/embedded-performance
 development/replay-performance
 algebra-migration-performance
+algebra-api-performance
 reference/prior-work
 ```

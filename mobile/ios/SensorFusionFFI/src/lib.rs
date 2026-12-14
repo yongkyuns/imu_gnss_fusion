@@ -8,7 +8,7 @@ use road_events::{
     ReverseConfig, ReverseDetector, ReverseSample, RoadRoughnessAnalyzer, RoadRoughnessSample,
     SpeedBumpConfig, SpeedBumpDetector, SpeedBumpSample, TripEventKind, TripSample, TripStats,
 };
-use sensor_fusion::navigation::math::{Car, Rotation, Sensor, Vector3};
+use sensor_fusion::navigation::geodetic::{Car, Rotation, Sensor, Vector3};
 use sensor_fusion::{FusionHealth, FusionState, GnssSample, ImuSample, SensorFusion, Update};
 use stack_algebra::{Matrix, Vector, vector};
 
@@ -1225,16 +1225,16 @@ mod tests {
     fn handle_with_prior(epoch_s: f64, latency_s: f64) -> *mut SensorFusionFfi {
         use sensor_fusion::navigation::NominalState;
         use sensor_fusion::navigation::covariance::Udu;
-        use sensor_fusion::navigation::math::{self, Car, Ecef, Rotation, Sensor, Vector3};
+        use sensor_fusion::navigation::geodetic::{self, Car, Ecef, Rotation, Sensor, Vector3};
         let mut config = sensor_fusion::Config::default();
         config.timing.buffer_latency_s = latency_s;
         config.constraints.rear_axle = false;
         config.constraints.gyro_turn = false;
         let q_cs = Rotation::<Car, Sensor>::new([0.8, 0.0, 0.0, 0.6]).unwrap();
-        let q_en = math::ned_to_ecef(0.0, 0.0).unwrap();
+        let q_en = geodetic::ned_to_ecef(0.0, 0.0).unwrap();
         let q_ec = Rotation::<Ecef, Car>::from_quaternion(q_en.quaternion()).unwrap();
         let state = NominalState {
-            x_e: math::geodetic_to_ecef(0.0, 0.0, 15.0).unwrap(),
+            x_e: geodetic::geodetic_to_ecef(0.0, 0.0, 15.0).unwrap(),
             v_e: q_en * Vector3::new(6.0, 1.0, -0.2),
             q_es: q_ec.compose(&q_cs),
             b_f: Vector3::new(0.01, -0.02, 0.03),

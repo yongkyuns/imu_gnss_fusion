@@ -4,13 +4,14 @@
   "output": "docs/_static/diagrams/road-events-pipeline-orthogonal.svg",
   "profile": "balanced",
   "direction": "DOWN",
-  "edgeRouting": "SPLINES",
+  "edgeRouting": "ORTHOGONAL",
   "layout": {
-    "partitioning": true,
-    "nodeNode": 72,
-    "nodeNodeBetweenLayers": 76,
-    "edgeNode": 38,
-    "edgeEdge": 30
+    "originX": 24,
+    "originY": 24,
+    "columnSpacing": 52,
+    "rowSpacing": 54,
+    "nodeNode": 52,
+    "nodeNodeBetweenLayers": 54
   },
   "groups": [],
   "nodes": [
@@ -22,10 +23,10 @@
       "group": "inputs",
       "row": 0,
       "column": 0,
-      "layoutOptions": {
-        "elk.partitioning.partition": "0",
-        "elk.layered.crossingMinimization.positionId": "0"
-      }
+      "width": 280,
+      "height": 86,
+      "titleSize": 18,
+      "subtitleSize": 14
     },
     {
       "id": "Sample",
@@ -35,38 +36,36 @@
       "group": "inputs",
       "row": 0,
       "column": 1,
-      "layoutOptions": {
-        "elk.partitioning.partition": "0",
-        "elk.layered.crossingMinimization.positionId": "1"
-      }
+      "width": 280,
+      "height": 86,
+      "titleSize": 18,
+      "subtitleSize": 14
     },
     {
       "id": "Detectors",
       "title": "detector bank",
       "subtitle": "vertical, longitudinal, lateral, grade",
       "role": "core",
-      "width": 260,
+      "width": 280,
       "group": "analysis",
       "row": 1,
       "column": 0,
-      "layoutOptions": {
-        "elk.partitioning.partition": "1",
-        "elk.layered.crossingMinimization.positionId": "0"
-      }
+      "height": 86,
+      "titleSize": 18,
+      "subtitleSize": 14
     },
     {
       "id": "Roughness",
       "title": "roughness separation",
       "subtitle": "ambient energy vs shocks",
       "role": "process",
-      "width": 260,
+      "width": 280,
       "group": "analysis",
-      "row": 1,
-      "column": 1,
-      "layoutOptions": {
-        "elk.partitioning.partition": "1",
-        "elk.layered.crossingMinimization.positionId": "1"
-      }
+      "row": 2,
+      "column": 0,
+      "height": 86,
+      "titleSize": 18,
+      "subtitleSize": 14
     },
     {
       "id": "Events",
@@ -74,12 +73,12 @@
       "subtitle": "bumps, shocks, hills, harsh",
       "role": "warning",
       "group": "outputs",
-      "row": 2,
+      "row": 3,
       "column": 0,
-      "layoutOptions": {
-        "elk.partitioning.partition": "2",
-        "elk.layered.crossingMinimization.positionId": "0"
-      }
+      "width": 280,
+      "height": 86,
+      "titleSize": 18,
+      "subtitleSize": 14
     },
     {
       "id": "Stats",
@@ -88,46 +87,48 @@
       "role": "storage",
       "shape": "cylinder",
       "group": "outputs",
-      "row": 2,
+      "row": 3,
       "column": 1,
-      "layoutOptions": {
-        "elk.partitioning.partition": "2",
-        "elk.layered.crossingMinimization.positionId": "1"
-      }
+      "width": 280,
+      "height": 96,
+      "titleSize": 18,
+      "subtitleSize": 14
     },
     {
       "id": "Consumers",
       "title": "consumers",
       "subtitle": "iOS alerts, review, visualizer plots",
       "role": "input",
-      "width": 270,
+      "width": 280,
       "group": "consumers",
-      "row": 3,
-      "column": 1,
-      "layoutOptions": {
-        "elk.partitioning.partition": "3",
-        "elk.layered.crossingMinimization.positionId": "1"
-      }
+      "row": 4,
+      "column": 0,
+      "height": 86,
+      "titleSize": 18,
+      "subtitleSize": 14
     },
     {
       "id": "Note",
-      "title": "Impulse shocks are reported separately,",
-      "subtitle": "so ambient roughness stays stable.",
+      "title": "Impulse shocks are",
+      "subtitle": [
+        "reported separately,",
+        "so ambient roughness stays stable."
+      ],
       "role": "note",
-      "width": 360,
-      "height": 58,
+      "width": 280,
+      "height": 86,
       "row": 2,
-      "column": 2,
-      "layoutOptions": {
-        "elk.partitioning.partition": "2",
-        "elk.layered.crossingMinimization.positionId": "2"
-      }
+      "column": 1,
+      "titleSize": 14,
+      "subtitleSize": 14
     }
   ],
   "edges": [
     {
       "from": "Sample",
-      "to": "Detectors"
+      "to": "Detectors",
+      "fromSide": "SOUTH",
+      "toSide": "EAST"
     },
     {
       "from": "Preset",
@@ -153,12 +154,15 @@
     {
       "from": "Stats",
       "to": "Consumers",
-      "dashed": true
+      "dashed": true,
+      "fromSide": "SOUTH",
+      "toSide": "EAST"
     },
     {
       "from": "Roughness",
       "to": "Note",
       "dashed": true
     }
-  ]
+  ],
+  "description": "Motion samples and an event preset feed the detector bank. Roughness separation produces an event stream while keeping impulse shocks separate from ambient roughness. Events feed TripStats and consumers; consumers also receive trip statistics."
 }

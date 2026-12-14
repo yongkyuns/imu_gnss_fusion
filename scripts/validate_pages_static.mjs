@@ -153,8 +153,10 @@ async function validateDocsStaticAssets(staticDir) {
     ["diagrams/interval-conditioning.svg", "svg"],
     ["diagrams/navigation-frames.svg", "svg"],
     ["diagrams/navigation-startup.svg", "svg"],
-    ["screenshots/demo-workspace-dark.png", "png"],
-    ["gifs/demo-linked-inspection.gif", "gif"],
+    ["screenshots/demo-playback-dark.png", "png"],
+    ["screenshots/demo-synthetic-dark.png", "png"],
+    ["gifs/demo-playback.gif", "gif"],
+    ["gifs/demo-synthetic.gif", "gif"],
   ];
   for (const [relativePath, kind] of requiredAssets) {
     const filePath = path.join(staticDir, relativePath);

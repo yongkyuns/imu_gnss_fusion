@@ -2,44 +2,44 @@
   <title id="overall-architecture-title">One navigation core across applications</title>
   <desc id="overall-architecture-description">Live sensor adapters and replay tools both provide timestamped IMU and GNSS samples to SensorFusion. Its bounded startup and scheduling call one NavigationFilter. The filter uses stack-algebra for numerical operations. Motion, solution and health outputs serve applications and optional road-event detection; road events do not feed corrections back into navigation.</desc>
   <defs>
-    <marker id="arrow" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto" markerUnits="strokeWidth">
-      <path d="M 0 0 L 9 4.5 L 0 9 z" fill="#6F7C84"/>
+    <marker id="arrow" viewBox="0 0 10 10" markerWidth="6" markerHeight="6" refX="9" refY="5" orient="auto" markerUnits="strokeWidth">
+      <path d="M 0 0 L 10 5 L 0 10 Z" fill="#7db4ff"/>
     </marker>
   </defs>
-  <rect width="100%" height="100%" fill="white"/>
-  <g font-family="Arial, sans-serif">
+  <rect width="100%" height="100%" fill="#0b1220"/>
+  <g font-family="Arial, Helvetica, sans-serif">
 
-    <path d="M 204.0 150.0 L 204.0 204.0" fill="none" stroke="#6F7C84" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"  marker-end="url(#arrow)"/>
-<path d="M 536.0 150.0 L 536.0 231.0 Q 536.0 247.0 520.0 247.0 L 344.0 247.0" fill="none" stroke="#6F7C84" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"  marker-end="url(#arrow)"/>
-<path d="M 204.0 290.0 L 204.0 344.0" fill="none" stroke="#6F7C84" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"  marker-end="url(#arrow)"/>
-<path d="M 344.0 387.0 L 396.0 387.0" fill="none" stroke="#8FA1AA" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="8 8" marker-end="url(#arrow)"/>
-<path d="M 204.0 430.0 L 204.0 484.0" fill="none" stroke="#6F7C84" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"  marker-end="url(#arrow)"/>
-<path d="M 204.0 570.0 L 204.0 624.0" fill="none" stroke="#6F7C84" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"  marker-end="url(#arrow)"/>
-<path d="M 344.0 527.0 L 520.0 527.0 Q 536.0 527.0 536.0 543.0 L 536.0 624.0" fill="none" stroke="#6F7C84" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"  marker-end="url(#arrow)"/>
-    <g><rect x="64" y="64" width="280" height="86" rx="10" fill="#E8F5E9" stroke="#43A047" stroke-width="2.5" />
-<text x="204" y="105.5" text-anchor="middle" font-size="18" fill="#263238">Live sensor adapters</text>
-<text x="204" y="122.5" text-anchor="middle" font-size="14" fill="#455A64">iOS / application inputs</text></g>
-<g><rect x="396" y="64" width="280" height="86" rx="10" fill="#E8F5E9" stroke="#43A047" stroke-width="2.5" />
-<text x="536" y="105.5" text-anchor="middle" font-size="18" fill="#263238">Replay and simulation</text>
-<text x="536" y="122.5" text-anchor="middle" font-size="14" fill="#455A64">fusion_tools · native / browser</text></g>
-<g><rect x="64" y="204" width="280" height="86" rx="10" fill="#E1F5FE" stroke="#0277BD" stroke-width="2.5" />
-<text x="204" y="245.5" text-anchor="middle" font-size="18" fill="#263238">SensorFusion</text>
-<text x="204" y="262.5" text-anchor="middle" font-size="14" fill="#455A64">Startup · queues · physical time</text></g>
-<g><rect x="64" y="344" width="280" height="86" rx="10" fill="#E1F5FE" stroke="#0277BD" stroke-width="2.5" />
-<text x="204" y="385.5" text-anchor="middle" font-size="18" fill="#263238">NavigationFilter</text>
-<text x="204" y="402.5" text-anchor="middle" font-size="14" fill="#455A64">One ECEF state and covariance</text></g>
-<g><rect x="396" y="344" width="280" height="86" rx="10" fill="#FFFFFF" stroke="#CFD8DC" stroke-width="1.5" stroke-dasharray="8 8"/>
-<text x="536" y="377.0" text-anchor="middle" font-size="18" fill="#263238">stack-algebra</text>
-<text x="536" y="394.0" text-anchor="middle" font-size="14" fill="#455A64">Numerical operations</text>
-<text x="536" y="411.0" text-anchor="middle" font-size="14" fill="#455A64">called by navigation</text></g>
-<g><rect x="64" y="484" width="280" height="86" rx="10" fill="#FFF9C4" stroke="#FBC02D" stroke-width="2.5" />
-<text x="204" y="525.5" text-anchor="middle" font-size="18" fill="#263238">Output views</text>
-<text x="204" y="542.5" text-anchor="middle" font-size="14" fill="#455A64">motion() · solution() · health()</text></g>
-<g><rect x="64" y="624" width="280" height="86" rx="10" fill="#E8F5E9" stroke="#43A047" stroke-width="2.5" />
-<text x="204" y="665.5" text-anchor="middle" font-size="18" fill="#263238">Applications and displays</text>
-<text x="204" y="682.5" text-anchor="middle" font-size="14" fill="#455A64">Map · plots · logs · consumers</text></g>
-<g><rect x="396" y="624" width="280" height="86" rx="10" fill="#E8F5E9" stroke="#43A047" stroke-width="2.5" />
-<text x="536" y="665.5" text-anchor="middle" font-size="18" fill="#263238">road_events</text>
-<text x="536" y="682.5" text-anchor="middle" font-size="14" fill="#455A64">Optional motion-event detection</text></g>
+    <path d="M 204.0 150.0 L 204.0 204.0" fill="none" stroke="#7db4ff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"  marker-end="url(#arrow)"/>
+<path d="M 536.0 150.0 L 536.0 231.0 Q 536.0 247.0 520.0 247.0 L 344.0 247.0" fill="none" stroke="#7db4ff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"  marker-end="url(#arrow)"/>
+<path d="M 204.0 290.0 L 204.0 344.0" fill="none" stroke="#7db4ff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"  marker-end="url(#arrow)"/>
+<path d="M 344.0 387.0 L 396.0 387.0" fill="none" stroke="#7db4ff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="8 8" marker-end="url(#arrow)"/>
+<path d="M 204.0 430.0 L 204.0 484.0" fill="none" stroke="#7db4ff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"  marker-end="url(#arrow)"/>
+<path d="M 204.0 570.0 L 204.0 624.0" fill="none" stroke="#7db4ff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"  marker-end="url(#arrow)"/>
+<path d="M 344.0 527.0 L 520.0 527.0 Q 536.0 527.0 536.0 543.0 L 536.0 624.0" fill="none" stroke="#7db4ff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"  marker-end="url(#arrow)"/>
+    <g><rect x="64" y="64" width="280" height="86" rx="10" fill="#101a2c" stroke="#79b9ac" stroke-width="2" />
+<text x="204" y="105.5" text-anchor="middle" font-size="18" font-weight="600" fill="#e6edf7">Live sensor adapters</text>
+<text x="204" y="122.5" text-anchor="middle" font-size="14" font-weight="400" fill="#b8c4d8">iOS / application inputs</text></g>
+<g><rect x="396" y="64" width="280" height="86" rx="10" fill="#101a2c" stroke="#79b9ac" stroke-width="2" />
+<text x="536" y="105.5" text-anchor="middle" font-size="18" font-weight="600" fill="#e6edf7">Replay and simulation</text>
+<text x="536" y="122.5" text-anchor="middle" font-size="14" font-weight="400" fill="#b8c4d8">fusion_tools · native / browser</text></g>
+<g><rect x="64" y="204" width="280" height="86" rx="10" fill="#101a2c" stroke="#7db4ff" stroke-width="2" />
+<text x="204" y="245.5" text-anchor="middle" font-size="18" font-weight="600" fill="#e6edf7">SensorFusion</text>
+<text x="204" y="262.5" text-anchor="middle" font-size="14" font-weight="400" fill="#b8c4d8">Startup · queues · physical time</text></g>
+<g><rect x="64" y="344" width="280" height="86" rx="10" fill="#101a2c" stroke="#7db4ff" stroke-width="2" />
+<text x="204" y="385.5" text-anchor="middle" font-size="18" font-weight="600" fill="#e6edf7">NavigationFilter</text>
+<text x="204" y="402.5" text-anchor="middle" font-size="14" font-weight="400" fill="#b8c4d8">One ECEF state and covariance</text></g>
+<g><rect x="396" y="344" width="280" height="86" rx="10" fill="#101a2c" stroke="#6c7f9f" stroke-width="2" stroke-dasharray="8 8"/>
+<text x="536" y="377.0" text-anchor="middle" font-size="18" font-weight="400" fill="#e6edf7">stack-algebra</text>
+<text x="536" y="394.0" text-anchor="middle" font-size="14" font-weight="400" fill="#b8c4d8">Numerical operations</text>
+<text x="536" y="411.0" text-anchor="middle" font-size="14" font-weight="400" fill="#b8c4d8">called by navigation</text></g>
+<g><rect x="64" y="484" width="280" height="86" rx="10" fill="#101a2c" stroke="#d8b579" stroke-width="2" />
+<text x="204" y="525.5" text-anchor="middle" font-size="18" font-weight="600" fill="#e6edf7">Output views</text>
+<text x="204" y="542.5" text-anchor="middle" font-size="14" font-weight="400" fill="#b8c4d8">motion() · solution() · health()</text></g>
+<g><rect x="64" y="624" width="280" height="86" rx="10" fill="#101a2c" stroke="#79b9ac" stroke-width="2" />
+<text x="204" y="665.5" text-anchor="middle" font-size="18" font-weight="600" fill="#e6edf7">Applications and displays</text>
+<text x="204" y="682.5" text-anchor="middle" font-size="14" font-weight="400" fill="#b8c4d8">Map · plots · logs · consumers</text></g>
+<g><rect x="396" y="624" width="280" height="86" rx="10" fill="#101a2c" stroke="#79b9ac" stroke-width="2" />
+<text x="536" y="665.5" text-anchor="middle" font-size="18" font-weight="600" fill="#e6edf7">road_events</text>
+<text x="536" y="682.5" text-anchor="middle" font-size="14" font-weight="400" fill="#b8c4d8">Optional motion-event detection</text></g>
   </g>
 </svg>

@@ -1,0 +1,118 @@
+{
+  "baseline_fusion_revision": "9be33dfec980dbbaf318963bf9887f994bbef403",
+  "candidate_fusion_revision": "9b66eb8b3e1111104a35a3be88d28f62177cdea7",
+  "candidate_public_revision": "b8396e6fa2f10eb33c943259c3ce15bb54442fe3",
+  "candidate_public_and_built_tree": "684d1e63b595ee299aa2922538a23b12ba9856ab",
+  "shared_algebra_revision": "1b56af6c405ebca63554683be78f2456662e61bf",
+  "identical_compiler_environment_registry_library_and_workload": true,
+  "fixture_adaptation": "Exactly one import line changes navigation::math to navigation::geodetic. Both modules re-export Vector and Vector3 from the same stack-algebra revision; all workload bytes are otherwise identical.",
+  "fixture_raw_sha256": {
+    "baseline": "65e5e31eb9aabd5d3f69efeb4712cb6af0c646963764c61dbe413d817bb3cbea",
+    "candidate": "9274fc0c0f5bd9439b1a01f40016a640daa4807f4ff1d3a2442fcc244271852b"
+  },
+  "fixture_import_normalized_sha256": "9274fc0c0f5bd9439b1a01f40016a640daa4807f4ff1d3a2442fcc244271852b",
+  "allocated_sections": [
+    {
+      "section": ".ARM.exidx",
+      "baseline_bytes": 16,
+      "candidate_bytes": 16,
+      "delta_bytes": 0
+    },
+    {
+      "section": ".rodata",
+      "baseline_bytes": 854,
+      "candidate_bytes": 818,
+      "delta_bytes": -36
+    },
+    {
+      "section": ".text",
+      "baseline_bytes": 252650,
+      "candidate_bytes": 252570,
+      "delta_bytes": -80
+    }
+  ],
+  "baseline_allocated_bytes": 253520,
+  "candidate_allocated_bytes": 253404,
+  "allocated_delta_bytes": -116,
+  "allocated_delta_percent": -0.045755758914484065,
+  "object_layouts_identical": true,
+  "object_layouts": {
+    "baseline": {
+      "SensorFusion": {
+        "bytes": 15120,
+        "alignment": 8
+      },
+      "Config": {
+        "bytes": 640,
+        "alignment": 8
+      },
+      "NavigationFilter": {
+        "bytes": 2408,
+        "alignment": 8
+      },
+      "FilterConfig": {
+        "bytes": 428,
+        "alignment": 4
+      },
+      "NominalState": {
+        "bytes": 104,
+        "alignment": 8
+      },
+      "MotionAlignment": {
+        "bytes": 4192,
+        "alignment": 8
+      },
+      "Prediction": {
+        "bytes": 1160,
+        "alignment": 8
+      },
+      "Udu21": {
+        "bytes": 1848,
+        "alignment": 4
+      },
+      "JointFactor65x10": {
+        "bytes": 8120,
+        "alignment": 4
+      }
+    },
+    "candidate": {
+      "SensorFusion": {
+        "bytes": 15120,
+        "alignment": 8
+      },
+      "Config": {
+        "bytes": 640,
+        "alignment": 8
+      },
+      "NavigationFilter": {
+        "bytes": 2408,
+        "alignment": 8
+      },
+      "FilterConfig": {
+        "bytes": 428,
+        "alignment": 4
+      },
+      "NominalState": {
+        "bytes": 104,
+        "alignment": 8
+      },
+      "MotionAlignment": {
+        "bytes": 4192,
+        "alignment": 8
+      },
+      "Prediction": {
+        "bytes": 1160,
+        "alignment": 8
+      },
+      "Udu21": {
+        "bytes": 1848,
+        "alignment": 4
+      },
+      "JointFactor65x10": {
+        "bytes": 8120,
+        "alignment": 4
+      }
+    }
+  },
+  "scope": "Remaining algebra cleanup against the streamed implementation already merged in main, using the same library on both sides. No comparison to the previous conditioner, runtime timing, frame measurement, or physical MCU execution."
+}

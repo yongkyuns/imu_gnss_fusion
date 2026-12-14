@@ -213,5 +213,5 @@ degree fields such as `lat_deg` and `lon_deg`.
 For input types and conversion boundaries, continue with
 [](../api-and-conventions.md). The implementation owns these conventions in
 [`state.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/state.rs),
-[`math.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/math.rs)
+[`geodetic.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/geodetic.rs)
 and the [measurement modules](https://github.com/yongkyuns/imu_gnss_fusion/tree/main/sensor_fusion/src/navigation/measurement).

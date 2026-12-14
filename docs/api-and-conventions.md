@@ -99,7 +99,7 @@ coarse-alignment completion limits.
 | Epochs, latitude/longitude and height at the input boundary | Global time and geodetic coordinates | `f64` |
 | Local errors, Jacobians and covariance factors | The 21-coordinate uncertainty model | `f32` |
 
-The frame names and geodetic helpers are in `navigation::math`. Reusable vectors,
+The frame names and geodetic helpers are in `navigation::geodetic`. Reusable vectors,
 rotations, covariance factors and arithmetic come from `stack-algebra`.
 `Vector3` exposes `.x`, `.y`, `.z`; fixed matrices support ordinary arithmetic
 and compile-time block access. See [](algebra-migration.md) for the exact
@@ -118,6 +118,10 @@ and fallback behavior depend on the target. The
 feature combinations and measurement limits.
 
 ### Migrating saved values and consumers
+
+Update imports from the removed `navigation::math` module to
+`navigation::geodetic`. The gravity orientation seed is now
+`navigation::initialization::gravity_alignment`.
 
 An old car-to-sensor mounting quaternion must be inverted to obtain `q_cs`.
 A previously subtracted IMU bias must be negated to become an added correction.

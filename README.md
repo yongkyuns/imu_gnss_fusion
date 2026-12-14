@@ -6,7 +6,7 @@
   <a href="https://github.com/yongkyuns/imu_gnss_fusion/actions/workflows/ci.yml"><img src="https://github.com/yongkyuns/imu_gnss_fusion/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-stable-orange.svg" alt="Rust"></a>
-  <a href="https://yongkyuns.github.io/imu_gnss_fusion/"><img src="https://img.shields.io/badge/Web%20demo-GitHub%20Pages-blue" alt="Web demo"></a>
+  <a href="https://yongkyuns.github.io/imu_gnss_fusion/?dataset=urban-short-turn-loop-nominal-001"><img src="https://img.shields.io/badge/Web%20demo-GitHub%20Pages-blue" alt="Web demo"></a>
 </p>
 
 IMU/GNSS Fusion is a Rust navigation library and evaluation workspace for ground
@@ -14,19 +14,19 @@ vehicles. It combines physical IMU interval measurements with GNSS position and
 velocity, estimates sensor mounting and calibration, and exposes the same
 navigation runtime to native tools, the browser, and an iOS collection app.
 
-**[Open the demo](https://yongkyuns.github.io/imu_gnss_fusion/)** ·
+**[Open recorded playback](https://yongkyuns.github.io/imu_gnss_fusion/?dataset=urban-short-turn-loop-nominal-001)** ·
 **[Read the documentation](https://yongkyuns.github.io/imu_gnss_fusion/docs/)** ·
 **[Follow the demo guide](https://yongkyuns.github.io/imu_gnss_fusion/docs/tools/visualizer.html)**
 
-![Shared evaluation workspace with a synthetic trajectory, linked car-heading and mounting plots, and a timeline](docs/_static/screenshots/demo-workspace-dark.png)
+![Recorded urban trip on a dark geographic map with linked heading and mounting plots and a timeline](docs/_static/screenshots/demo-playback-dark.png)
 
-The shared Rust workspace shown above uses a synthetic replay. The demo can
-also load hosted recordings and local CSVs. Hover a plot to move the shared
-timeline and route marker, click to pin a time, and press Esc to follow again.
-Keep a baseline, change the configuration, and export the selected plot samples
-with their applied settings. The
-[linked-inspection animation](docs/_static/gifs/demo-linked-inspection.gif)
-shows the shared controls in use.
+The shared Rust workspace shown above replays Urban short turn loop 001. Hover
+a plot to move the shared timeline and route marker, click to pin a time, and
+Shift-drag to inspect an interval. Switch to **Synthetic** to compare with known
+truth and explore uncertainty. The [recorded playback animation](docs/_static/gifs/demo-playback.gif)
+shows linked map inspection; the [synthetic animation](docs/_static/gifs/demo-synthetic.gif)
+shows uncertainty, plot expansion, and focused turn analysis. Both use the actual
+shared UI. The demo guide also covers baselines, configuration changes, and exports.
 
 ## Navigation runtime
 

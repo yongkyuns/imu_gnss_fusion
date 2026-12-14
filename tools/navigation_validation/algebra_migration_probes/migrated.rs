@@ -4,7 +4,7 @@
 #![no_std]
 #![no_main]
 use core::hint::black_box;
-use sensor_fusion::navigation::math::{Vector, Vector3};
+use sensor_fusion::navigation::geodetic::{Vector, Vector3};
 use sensor_fusion::{Config, GnssSample, ImuSample, SensorFusion, VelocityMode};
 
 #[panic_handler]

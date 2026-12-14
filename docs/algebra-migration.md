@@ -14,15 +14,16 @@ behind the current implementation.
 | Checked normalization, matrix solves and inversion | `stack-algebra` core. |
 | Factor storage, UDU factorization, covariance projections, marginal statistics and scalar numerical conditioning | `stack-algebra::covariance`. |
 | Quaternion algebra, unit rotations, framed vectors/points and rotation derivatives | `stack-algebra::robotics` and geometry exports. |
-| Meaning of ECEF, NED, sensor and car frames; WGS84 conversion and the gravity seed | `sensor_fusion::navigation::math`. |
+| Meaning of ECEF, NED, sensor and car frames; WGS84 conversion | `sensor_fusion::navigation::geodetic`. |
+| Gravity orientation seed and refinement of a local prior | `sensor_fusion::navigation::initialization`. |
 | State/error order, mechanization, noise units and observation Jacobians | Navigation state, prediction, configuration and measurement modules. |
 | Physical-block gates, considered parameters, timing retries, diagnostics and state commits | Navigation estimation/filter and the streaming wrapper. |
 
 `navigation::covariance` re-exports `Factor`, `Udu` and `NumericalError`.
-`navigation::math` re-exports the algebra types used with this application's
-frame names. The production navigation implementation uses the shared numerical
-kernels. Independent reference calculations remain separate so a test cannot
-pass by comparing a function with itself.
+`navigation::geodetic` owns the application frame names and WGS84 conversions.
+It also re-exports shared algebra types for consumers. The implementation imports
+reusable numerical operations directly from `stack-algebra`. Independent reference
+calculations remain separate so a test cannot pass by comparing a function with itself.
 
 The dependency uses `default-features = false` and explicitly enables
 `robotics`. The navigation crate forwards its chosen math feature. The exact
@@ -35,7 +36,7 @@ For example, an angular rate starts in sensor axes and can be rotated into car
 axes with the installed sensor-to-car mounting:
 
 ```rust
-use sensor_fusion::navigation::math::{Car, Rotation, Sensor, Vector3};
+use sensor_fusion::navigation::geodetic::{Car, Rotation, Sensor, Vector3};
 
 let angular_rate_s = Vector3::<Sensor>::new(0.01, -0.02, 0.3);
 let q_cs = Rotation::<Car, Sensor>::from_euler_zyx(0.0, 0.0, 0.1).unwrap();
@@ -120,7 +121,9 @@ cannot establish finite numbers, a nonzero quaternion or a positive-semidefinite
 covariance. Numerical errors remain explicit results.
 
 Normal arithmetic uses expressions such as `a * b`, `a + b`, `a.T()` and named
-components. Borrowed views avoid copying a block just to read or update it.
+components. `stack_algebra::eye!(3)` constructs a literal identity, and
+`stack_algebra::diag![variance; 3]` constructs a diagonal with repeated values.
+Borrowed views avoid copying a block just to read or update it.
 `mul_into` writes a product into existing storage; in-place small transforms
 serve covariance blocks whose destination is already allocated. These choices
 control temporary storage without giving callers unchecked dynamic indexing.
@@ -156,7 +159,8 @@ products retain every prior factor column, including correlations with
 calibration parameters, while skipping the absent transition blocks.
 `Prediction::transition()` and `input_jacobian()` materialize the full matrices
 for inspection; `DensePrediction` provides the same methods at an offset within
-the physical interval.
+the physical interval. Construct it through `Prediction::dense(offset)`; its
+compact derivative storage is private.
 
 Observation models have a different representation. `Model<M>` carries the
 predicted values, `h: Matrix<M, 21>` and `d: Matrix<M, 6>`. The physical model's
@@ -206,9 +210,13 @@ The common-source width is separate from physical row count:
 The receiver case can split continuous-drive quadrature around an interior
 observation epoch, which accounts for its larger source capacity. These are
 independent uncertainty columns, not extra filter states or observation rows.
-The public `JointFactor<C, M>` inspection helpers accept caller-chosen dimensions;
-startup gravity also uses the shared numerical operations with its own small
-likelihood. They do not impose an additional row limit on the streamed runtime.
+The public `JointFactor<C, M>` inspection workspace takes both source-column
+capacity `C` and observation-row capacity `M`. Its `condition` helper permits
+up to `M` rows in one measurement kind and can return the dense gain. The
+three-row bound applies to production physical blocks, not this general helper.
+Startup gravity also uses the shared numerical operations with its own small
+likelihood. These inspection and initialization paths do not impose an additional
+row limit on the streamed runtime.
 
 ## Math implementation
 
@@ -218,7 +226,7 @@ choices: enabling `std` does not add dynamic storage to the filter.
 
 | Build choice | Behavior |
 | --- | --- |
-| Default `std` | Uses Rust's standard target floating-point methods through the shared `Float` interface. Compiler instructions and linked platform math follow that target. |
+| Default `std` | Calls Rust's standard target floating-point methods. Compiler instructions and linked platform math follow that target. |
 | `default-features = false`, `features = ["portable-math"]` | Explicitly permits the portable software math implementation for a target without standard math. |
 | Both features | `std` takes precedence. |
 | Neither feature | Compile-time error, so a software fallback is not selected silently. |
@@ -226,8 +234,11 @@ choices: enabling `std` does not add dynamic storage to the filter.
 
 The checked-in Pages build enables the tools' `portable-math` feature for this
 WebAssembly requirement. Host and mobile builds use their standard target path.
-The private `sensor_fusion/src/float.rs` module currently forwards local calls
-to the same shared selection; it does not implement another math library.
+The local floating-point wrapper has been removed. Production code calls methods
+such as `.sqrt()` and `.sin_cos()` directly. Without `std`, the affected modules
+import `stack_algebra::Float` so the same expressions use the selected portable
+implementation. Reusable rotation and covariance operations come directly from
+the shared library.
 
 Selecting the target math implementation does not promise a hardware instruction
 for every operation. Capabilities and code generation depend on the target,
@@ -237,22 +248,38 @@ explains the recorded build configurations and how to interpret their results.
 ## Migration and verification
 
 For callers adapting older array-based inputs, replace mathematical arrays at
-the boundary with the typed constructors above. Read prediction matrices through
-`transition()` and `input_jacobian()` instead of depending on their storage.
+the boundary with the typed constructors above. The API changes are explicit:
+
+| Previous use | Current use |
+| --- | --- |
+| Frame types and conversions under `navigation::math` | Import them from `navigation::geodetic`; the former module is removed. |
+| `math::gravity_alignment` | `navigation::initialization::gravity_alignment`. |
+| Local `IDENTITY3` constant | `stack_algebra::eye!(3)`. |
+| Public prediction matrix fields | `transition()` and `input_jacobian()` methods. |
+| External `DensePrediction` struct literals | `Prediction::dense(offset)`, which supplies the state and private derivative storage. |
+| A one-parameter `JointFactor<C>` | `JointFactor<C, M>`, with an explicit observation-row capacity. |
+
 Use the owning physical model and scalar conditioning path when extending the
-filter; a larger combined observation buffer is not required by the current
+filter. A larger combined observation buffer is not required by the current
 runtime design.
 
-The [migration measurements](algebra-migration-performance.md) and
-[replay measurements](development/replay-performance.md) record their specific
-revisions, compiler settings and workloads. They are historical measurements,
-not a promise that every compiler or target has the same cost. Fixed storage,
-static bounds checks and compact coefficients do not by themselves establish
+The algebra cleanup preserves the mathematical value fields at the iOS C ABI.
+The separate readiness change adds `tilt_ready` and `yaw_ready` to alignment
+progress; Rust, C and Swift consumers must use matching definitions.
+
+The [algebra cleanup measurements](algebra-api-performance.md) report the matched
+linked-size and object-layout comparison against the streamed runtime, with
+earlier timing and function-frame evidence labeled separately. The
+[typed-migration measurements](algebra-migration-performance.md) and
+[replay measurements](development/replay-performance.md) retain their own
+historical revisions, compiler settings and workloads. Fixed storage, static
+bounds checks and compact coefficients do not by themselves establish
 whole-application execution time or maximum active stack.
 
 Source map:
 [`Cargo.toml`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/Cargo.toml),
-[`math.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/math.rs),
+[`geodetic.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/geodetic.rs),
+[`initialization.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/initialization.rs),
 [`prediction.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/prediction.rs),
 [`estimation.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/estimation.rs)
 and [`filter.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/filter.rs).

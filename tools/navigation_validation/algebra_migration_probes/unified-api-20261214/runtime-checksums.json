@@ -1,0 +1,13 @@
+{
+  "bit_identical": true,
+  "checksums": {
+    "baseline": [
+      "NavigationFilter::constraints_10HzGnss,checksum_bits=3c38051b",
+      "NavigationFilter::prediction,checksum_bits=42cc73ac"
+    ],
+    "final": [
+      "NavigationFilter::constraints_10HzGnss,checksum_bits=3c38051b",
+      "NavigationFilter::prediction,checksum_bits=42cc73ac"
+    ]
+  }
+}

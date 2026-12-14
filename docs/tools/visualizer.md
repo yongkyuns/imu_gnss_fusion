@@ -1,38 +1,67 @@
 (visualizer-and-simulator)=
 # Demo user guide
 
-The [interactive demo](https://yongkyuns.github.io/imu_gnss_fusion/) runs recorded
+The [interactive demo](https://yongkyuns.github.io/imu_gnss_fusion/?dataset=urban-short-turn-loop-nominal-001) runs recorded
 or synthetic IMU/GNSS samples through the same Rust navigation filter used by
 native and mobile applications. Use its linked map, plots, and timeline to
 inspect a result, compare settings, and export the samples behind a comparison.
-No installation is needed for the hosted demo.
-
-```{figure} ../_static/screenshots/demo-workspace-dark.png
-:alt: Shared Rust evaluation workspace with a synthetic route, car-heading and mounting plots, and the timeline below them.
-:class: framed
-
-The shared Rust workspace, using a synthetic replay. Browser and native builds
-use these controls; synthetic routes use local east/north coordinates.
-```
+No installation is needed for the hosted demo. Start with recorded playback to
+inspect a real trip. Use synthetic motion to compare the estimate with known
+truth and explore the effect of noise and configuration changes.
 
 ## Browser workflow
 
-### Run a first evaluation
+The upper-right run button reads **Run evaluation** initially and **Run with
+changes** when you select a different input or change a setting. The current
+result stays visible until the next evaluation succeeds.
 
-1. Open the [demo](https://yongkyuns.github.io/imu_gnss_fusion/) in a browser with
-   WebGPU or WebGL2 support.
-2. Select **Recording**, then **Synthetic**. Choose **City blocks** and
-   **Low noise**. This gives you a known trajectory to compare with the estimate.
-3. Select **Run evaluation**. Wait for replay to finish. The recording label
-   above the workspace identifies the result currently shown; an existing
-   result stays visible while a new run is being computed.
-4. Close **Recording** to give the map and plots more room. The default workspace
-   shows car heading and mount pitch beside the route.
-5. Move the pointer across either plot. The timeline, other plot cursors, and
-   route markers follow the same time. Click to hold that time, then press
-   **Esc** to follow the pointer again.
-6. Open **Plots** and search for **velocity** or **mount** to add another signal.
-   Use **±3σ** to show the modeled uncertainty where it is available.
+(run-a-first-evaluation)=
+### Inspect recorded playback
+
+1. Open [Urban short turn loop 001](https://yongkyuns.github.io/imu_gnss_fusion/?dataset=urban-short-turn-loop-nominal-001)
+   in a browser with WebGPU or WebGL2 support. This link selects **Recorded data**,
+   loads the trip, and runs the evaluation automatically.
+2. Wait for replay to finish. The recording label identifies the result now
+   shown. The default wide layout places **Car heading** and **Mount pitch**
+   beside the geographic map, with the shared timeline below.
+3. Move across either plot to inspect the same time on the map and other plots.
+   Click to pin that time, move the pointer away, then press **Esc** to follow it
+   again.
+4. **Shift-drag** across a turn to select an interval. The plot time axes and
+   highlighted route segment now show that part of the trip. **Whole recording**
+   clears the selection.
+5. Pin an interesting point and open **Inspect update** to examine the nearby
+   measurement diagnostics. Use **±3σ** to show modeled uncertainty where available.
+
+The app restores display preferences. To match the walkthrough, select
+**Layout → Reset layout** and **Plots → Default plots**, then close **Recording**.
+
+```{raw} html
+<figure class="demo-animation">
+  <img src="../_static/screenshots/demo-playback-dark.png" data-animation-src="../_static/gifs/demo-playback.gif" alt="Recorded urban trip in the dark geographic workspace: the pointer moves linked cursors, pins a time, and selects a turn interval." width="1440" height="760">
+  <figcaption>Recorded playback: Urban short turn loop 001. Inspect the route and signals together, pin a time, then focus on the turns. Captured from the shared Rust UI with automatic initialization; reference streams are comparisons. <a href="../_static/gifs/demo-playback.gif">Open playback animation</a>.</figcaption>
+</figure>
+```
+
+### Explore synthetic motion
+
+1. Open **Recording → Synthetic**, choose **City blocks** and **Low noise**,
+   then select **Run with changes**. Synthetic routes use local east/north axes
+   instead of geographic map tiles.
+2. Compare the navigation traces with **Synthetic truth**. Toggle **±3σ** to
+   inspect the reported uncertainty around the estimate.
+3. Use **Arrange → Expand this plot** on **Mount pitch** to study its initial
+   uncertainty and response to motion. **Shift-drag** over a turn for a closer look.
+4. Select **Show all plots** beside the timeline to restore the workspace. To study a
+   configuration change, save a baseline and follow the
+   [comparison workflow](#compare-a-configuration-change).
+
+```{raw} html
+<figure class="demo-animation">
+  <img src="../_static/screenshots/demo-synthetic-dark.png" data-animation-src="../_static/gifs/demo-synthetic.gif" alt="Synthetic turn scenario in the dark local-coordinate workspace: show uncertainty, expand mount pitch, and inspect a turn against known truth." width="1440" height="760">
+  <figcaption>Synthetic evaluation: a short low-noise turn scenario with an independent initial heading prior. Compare known truth with the estimate, inspect uncertainty, and expand a plot to focus on a turn. <a href="../_static/gifs/demo-synthetic.gif">Open synthetic animation</a>.</figcaption>
+</figure>
+```
 
 You now have a result you can inspect without rerunning the filter. Layout,
 layer, theme, and timeline changes affect the view. Changes under **Configure**
@@ -41,7 +70,7 @@ apply when you select **Run with changes**.
 ### Open a hosted recording
 
 Select **Recording → Recorded data**, open the **Input** list, and use
-**Search recordings** to find a trip. Select **Run evaluation** to fetch and
+**Search recordings** to find a trip. Use the run button to fetch and
 replay it. The list groups recordings under **UBX/reference datasets** and
 **iOS recordings**. [Hosted datasets](../data/hosted-datasets.md) describes useful
 starting points and the available reference streams.
@@ -59,7 +88,7 @@ Its presence does not make it independent ground truth.
 Drop plain UTF-8 `imu.csv` and `gnss.csv` files onto the app. Optional files are
 `reference_attitude.csv`, `reference_mount.csv`, `reference_position.csv`, and
 `reference_motion.csv`. The **Recording** panel switches to **Dropped CSV files**;
-check **Loaded files**, then select **Run evaluation**. Dropping a file stages it
+check **Loaded files**, then use the run button. Dropping a file stages it
 for the next run.
 
 Extract gzip files before dropping them. Hosted packages use compressed files,
@@ -73,13 +102,6 @@ The timeline is shared by the workspace and detailed analysis views. Hovering
 anywhere inside a time-series plot updates the inspected time, even when the
 pointer is between traces. The last inspected time remains visible when the
 pointer leaves the plot.
-
-```{raw} html
-<figure class="demo-animation">
-  <img src="../_static/screenshots/demo-workspace-dark.png" data-animation-src="../_static/gifs/demo-linked-inspection.gif" alt="The shared Rust workspace showing plot inspection move the timeline and route marker through a synthetic replay." width="1440" height="760">
-  <figcaption>Linked inspection in the shared Rust workspace, using synthetic data. Move across a plot to inspect time; click to pin it and press Esc to follow again. <a href="../_static/gifs/demo-linked-inspection.gif">Open animation</a>.</figcaption>
-</figure>
-```
 
 | Action | Result |
 | --- | --- |
@@ -134,8 +156,9 @@ of all selected plots; **Layout** also provides exact size controls.
 | **Dark / Light** | Choose the theme; the menu also contains **Map provider…** in the browser. |
 | **Configure** | Edit the navigation, initialization, or road-event settings for the next run. |
 
-**Arrange → Expand this plot** fills the plot area. **Show all selected plots**
-restores the earlier arrangement and normal plot height. **Default plots**
+**Arrange → Expand this plot** fills the plot area. **Show all plots** beside the
+timeline, or **Arrange → Show all selected plots**, restores the earlier
+arrangement and normal plot height. **Default plots**
 restores heading and mount pitch; **Layout → Reset layout** restores the default
 arrangement and sizes.
 
@@ -316,7 +339,7 @@ summaries without opening a window.
 | What you see | What to check |
 | --- | --- |
 | The canvas fails to start or reports a graphics-adapter error | The browser needs WebGPU or WebGL2 and an available graphics adapter. Check its graphics settings, or use the native application. |
-| **Run evaluation** is unavailable | A run may still be active. For dropped files, both `imu.csv` and `gnss.csv` are required. Native recorded data is evaluated at launch. |
+| The run button is unavailable | A run may still be active. For dropped files, both `imu.csv` and `gnss.csv` are required. Native recorded data is evaluated at launch. |
 | **Navigation did not initialize** | Open **Initialization**. Check for a stationary gravity window followed by informative motion, or supply a valid prior. Raw and reference streams remain inspectable. |
 | **Navigation degraded** | Open **Measurement diagnostics**. The banner reports health at replay end, including rejected or stale GNSS or failed health limits; it is distinct from startup failure. |
 | **No samples for this signal** | The input may omit that channel or reference. Check **Reference availability** and choose another plot. |
@@ -346,7 +369,7 @@ explain these boundaries.
 | --- | --- |
 | `?theme=light` or `?theme=dark` | Select the starting theme. |
 | `?dataset=<id>` | Load and evaluate the hosted recording after fetching the manifest. |
-| `?scenario=<name>&noise=<level>` | Initialize synthetic controls; select **Run evaluation** to apply them. |
+| `?scenario=<name>&noise=<level>` | Select and automatically evaluate a synthetic scenario. Later control changes require a new run. |
 | `?mapbox_token=<public-token>` | Override the map provider for this page load. |
 | `?bench=1` | Enable browser-frame timing diagnostics. |
 

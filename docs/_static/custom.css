@@ -132,7 +132,9 @@ article figure figcaption {
   display: none;
 }
 
+body:not([data-theme]),
 body[data-theme="dark"] {
+  color-scheme: dark;
   --color-background-primary: #0b1220;
   --color-background-secondary: #101a2c;
   --color-background-hover: #16233a;
@@ -154,6 +156,7 @@ body[data-theme="dark"] {
 
 @media (prefers-color-scheme: dark) {
   body:not([data-theme="light"]) {
+    color-scheme: dark;
     --color-background-primary: #0b1220;
     --color-background-secondary: #101a2c;
     --color-background-hover: #16233a;
@@ -304,11 +307,11 @@ article .demo-animation img {
   box-shadow: none;
 }
 
-/* Diagrams use their own high-contrast canvas in both article themes. */
+/* SVGs use the same dark canvas as the default documentation theme. */
 article figure img[src$=".svg"] {
   display: block;
   margin-inline: auto;
-  background: #f7f9fc;
+  background: #0b1220;
 }
 
 article .table-wrapper {

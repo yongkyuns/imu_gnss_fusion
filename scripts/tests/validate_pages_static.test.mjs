@@ -101,8 +101,10 @@ async function writeStaticAssets(siteDir) {
   for (const name of ["overall-runtime-architecture", "interval-conditioning", "navigation-frames", "navigation-startup"]) {
     await writeFile(path.join(staticDir, "diagrams", `${name}.svg`), svg);
   }
-  await writeFile(path.join(staticDir, "screenshots", "demo-workspace-dark.png"), png);
-  await writeFile(path.join(staticDir, "gifs", "demo-linked-inspection.gif"), "GIF89a");
+  for (const scene of ["playback", "synthetic"]) {
+    await writeFile(path.join(staticDir, "screenshots", `demo-${scene}-dark.png`), png);
+    await writeFile(path.join(staticDir, "gifs", `demo-${scene}.gif`), "GIF89a");
+  }
 }
 
 async function runValidator(fixture, options = {}) {

@@ -165,8 +165,8 @@ stream; see [timing and lifecycle](runtime-state-and-persistence.md).
 | `navigation/measurement/` | Antenna position/velocity, rear-axle velocity, gyro-turn and startup gravity predictions and Jacobians. |
 | `navigation/filter.rs` | Common factor assembly, physical epochs, correlation, timing retry and commit. |
 | `navigation/estimation.rs` | Physical-block gates, scalar innovation history, considered-parameter policy and diagnostics. |
-| `navigation/initialization/` and `initialization.rs` | Gravity/motion acquisition and refinement of an existing local prior. |
-| `navigation/math.rs` | Application frame names, WGS84 conversions, gravity alignment and re-exported algebra types. |
+| `navigation/initialization/` and `initialization.rs` | Gravity orientation seed, gravity/motion acquisition and refinement of an existing local prior. |
+| `navigation/geodetic.rs` | Application frame names, WGS84 conversions and re-exported algebra types. |
 | `stack-algebra` | Fixed matrices and vectors, frame-aware rotations, numerical factorization and scalar covariance operations. |
 
 Position and absolute epochs use `f64`. Local errors, velocity, rotations,
@@ -175,8 +175,11 @@ double precision. Compact prediction stores the structurally nonzero blocks of
 the integration derivative while retaining every prior correlation. Full
 transition and input matrices can still be materialized for inspection.
 
-The default `std` feature and explicit `portable-math` option select the math
-implementation together with `stack-algebra`. A build with neither is rejected.
+Navigation calls primitive floating-point methods directly. Standard builds use
+the target math path; builds without `std` import the shared `stack_algebra::Float`
+trait for the portable operations. The default `std` feature and explicit
+`portable-math` option select the math implementation together with the library.
+A build with neither is rejected.
 This selection controls available software; the target and toolchain determine
 which operations become hardware instructions. See [math selection](algebra-migration.md#math-implementation)
 and [embedded measurements](development/embedded-performance.md) for the

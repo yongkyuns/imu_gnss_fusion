@@ -1,0 +1,5 @@
+section,baseline_bytes,candidate_bytes,delta_bytes
+.ARM.exidx,16,16,0
+.rodata,854,818,-36
+.text,252650,252570,-80
+TOTAL,253520,253404,-116

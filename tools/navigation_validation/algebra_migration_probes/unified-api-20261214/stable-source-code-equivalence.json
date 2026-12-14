@@ -1,0 +1,54 @@
+{
+  "identical_allocated_sections": true,
+  "measured": {
+    ".ARM.exidx": {
+      "addr": 65748,
+      "size": 16,
+      "type": 1879048193,
+      "sha256": "8b5da6b25af493e84fabd2943984fc315b90830d5512f079b5add9821344a465"
+    },
+    ".rodata": {
+      "addr": 65768,
+      "size": 792,
+      "type": 1,
+      "sha256": "dc4e3da79d1e022c5ba1bee7782a71c36b220892c2913b287bfad65f32a63df8"
+    },
+    ".text": {
+      "addr": 132096,
+      "size": 215658,
+      "type": 1,
+      "sha256": "a6d52bf0f076dee9d189e753e94972066e168a0d27d7d87afb05b6ca6f7c1bc1"
+    }
+  },
+  "alias_revision": {
+    ".ARM.exidx": {
+      "addr": 65748,
+      "size": 16,
+      "type": 1879048193,
+      "sha256": "8b5da6b25af493e84fabd2943984fc315b90830d5512f079b5add9821344a465"
+    },
+    ".rodata": {
+      "addr": 65768,
+      "size": 792,
+      "type": 1,
+      "sha256": "dc4e3da79d1e022c5ba1bee7782a71c36b220892c2913b287bfad65f32a63df8"
+    },
+    ".text": {
+      "addr": 132096,
+      "size": 215658,
+      "type": 1,
+      "sha256": "a6d52bf0f076dee9d189e753e94972066e168a0d27d7d87afb05b6ca6f7c1bc1"
+    }
+  },
+  "measured_elf_sha256": "2865bae7229776ea8ac58da6457beb545dc2af712e0e89cf1f75a37833b96f34",
+  "alias_elf_sha256": "8f28e72e0d3a8c2fda32b0d6ac9d47ccc4b9e392f7f4a6df4b3740c7fe1ca77b",
+  "source_changes": {
+    "fusion": [
+      "sensor_fusion/Cargo.toml",
+      "sensor_fusion/src/navigation/estimation.rs"
+    ],
+    "algebra": []
+  },
+  "fusion_alias_revision": "9df18f53a789b98ad3a493f4f1f933b6f6dab367",
+  "algebra_stable_revision": "2d3feb39a7fce30ee92b1bacf58b431aa3217ac6"
+}
