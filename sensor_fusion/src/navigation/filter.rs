@@ -7,7 +7,7 @@ use super::math::{EARTH_RATE, Ecef, IDENTITY3, Mat3, Ned, Position, Rotation, Ve
 use super::measurement::{self, Model};
 use super::prediction::{ImuInput, Prediction};
 use super::state::{ErrorState, ModelError, NominalState};
-use stack_algebra::{MapMut, Matrix, MatrixWrite, Vector, matmul_view_into, matvec_view};
+use stack_algebra::{MapMut, Matrix, MatrixWrite, Vector, matvec_view};
 
 /// Maximum common factor: prior21 + IMU6 + four Gauss nodes*latent7 + receiver6
 /// + constraint4. None of these temporary noise coordinates are filter states.
@@ -84,11 +84,15 @@ impl VelocityProjection {
         }
         let projection = self.matrix();
         let velocity: Vector<3> = model.value.segment_at::<3, 3>().cast();
-        let h = Matrix::from_view(&model.h.block_at::<3, 21, 3, 0>());
-        let d = Matrix::from_view(&model.d.block_at::<3, 6, 3, 0>());
         *model.value.segment_mut_at::<3, 3>() = (projection * velocity).cast::<f64>();
-        matmul_view_into(&projection, &h, &mut model.h.block_mut_at::<3, 21, 3, 0>());
-        matmul_view_into(&projection, &d, &mut model.d.block_mut_at::<3, 6, 3, 0>());
+        model
+            .h
+            .block_mut_at::<3, 21, 3, 0>()
+            .left_mul_in_place(&projection);
+        model
+            .d
+            .block_mut_at::<3, 6, 3, 0>()
+            .left_mul_in_place(&projection);
     }
 }
 
@@ -348,7 +352,11 @@ impl NavigationFilter {
         joint.columns = 27;
         let constraints =
             if observations.constraints.rear_axle || observations.constraints.gyro_turn {
-                prediction.integrated_constraints(&self.config.geometry)
+                prediction.integrated_constraints_selected(
+                    &self.config.geometry,
+                    observations.constraints.rear_axle,
+                    observations.constraints.gyro_turn,
+                )
             } else {
                 Model::zero()
             };
@@ -385,7 +393,9 @@ impl NavigationFilter {
         let mut gnss_local_h = Matrix::<6, 21>::zeros();
         if let (Some(gnss), Some(offset)) = (observations.gnss, gnss_offset) {
             let dense = prediction.dense(offset)?;
-            let mut model = prediction.gnss_from_dense(&dense, &self.config.geometry);
+            let mut instantaneous =
+                measurement::gnss(&dense.state, prediction.input, &self.config.geometry);
+            let mut model = Prediction::transport_gnss(&dense, &instantaneous);
             gnss.velocity_projection.apply(&mut model);
             let projection = gnss.velocity_projection.matrix();
             let projected_velocity = if gnss.velocity_projection.dimensions() > 0 {
@@ -408,8 +418,6 @@ impl NavigationFilter {
                     &mut joint, &model, axis, residual, kind, &prior, &white, mean_scale,
                 ));
             }
-            let mut instantaneous =
-                measurement::gnss(&dense.state, prediction.input, &self.config.geometry);
             gnss.velocity_projection.apply(&mut instantaneous);
             gnss_local_h = instantaneous.h;
             let timing_derivative = &gnss_local_h * &dense.time_derivative;
@@ -424,7 +432,7 @@ impl NavigationFilter {
             constraint_rows,
             gnss_rows,
             gnss_offset,
-            gnss_local_h,
+            &gnss_local_h,
         )?;
         let integral_scale = crate::float::sqrtf(prediction.dt);
         for (first, factor) in [
@@ -516,7 +524,7 @@ fn append_latent(
     constraint_rows: [Option<usize>; 4],
     gnss_rows: [Option<usize>; 6],
     gnss_offset: Option<f32>,
-    gnss_h: Matrix<6, 21>,
+    gnss_h: &Matrix<6, 21>,
 ) -> Result<(), FilterError> {
     let intensity = config.noise.bias_clock.factor();
     let mut sources = [0; 7];
@@ -533,7 +541,14 @@ fn append_latent(
     let midpoint = prediction.state_at(prediction.dt * 0.5)?;
     let has_constraints = constraint_rows.iter().any(Option::is_some);
     let h = if has_constraints {
-        measurement::constraints(&midpoint, prediction.input, &config.geometry).h
+        measurement::constraints_selected(
+            &midpoint,
+            prediction.input,
+            &config.geometry,
+            constraint_rows[..2].iter().any(Option::is_some),
+            constraint_rows[2..].iter().any(Option::is_some),
+        )
+        .h
     } else {
         Matrix::zeros()
     };
