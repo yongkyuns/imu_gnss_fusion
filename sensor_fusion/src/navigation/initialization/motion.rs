@@ -16,8 +16,8 @@ use crate::navigation::math::*;
 use crate::navigation::prediction::{ImuInput, Prediction, gravity};
 use crate::navigation::{GnssObservation, ImuInterval, NominalState, VelocityProjection};
 use crate::{Config, InitialTravelDirection, MountMode};
-use stack_algebra::robotics::{triad_rotation, triad_rotation_direction};
 use stack_algebra::Factor;
+use stack_algebra::robotics::{triad_rotation, triad_rotation_direction};
 
 // [relative attitude, force integral, accelerometer correction, gyro correction,
 //  quiet corrected-force error, current clock, baseline clock,
