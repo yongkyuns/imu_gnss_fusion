@@ -108,10 +108,6 @@ pub struct App {
     #[cfg(target_arch = "wasm32")]
     web_run_progress: f32,
     #[cfg(target_arch = "wasm32")]
-    web_run_started_time_s: f64,
-    #[cfg(target_arch = "wasm32")]
-    web_run_estimated_duration_s: f64,
-    #[cfg(target_arch = "wasm32")]
     web_status: String,
     #[cfg(target_arch = "wasm32")]
     web_perf: WebPerf,

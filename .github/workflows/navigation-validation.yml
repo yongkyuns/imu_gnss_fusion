@@ -22,7 +22,10 @@ jobs:
           cache-dependency-path: tools/navigation_validation/requirements.txt
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: thumbv7em-none-eabihf
+          targets: thumbv7em-none-eabihf,wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - uses: Swatinem/rust-cache@v2
       - name: Install independent mathematical reference
         run: python -m pip install -r tools/navigation_validation/requirements.txt
@@ -33,9 +36,20 @@ jobs:
       - name: Build allocation-free core on a single-precision Cortex-M target
         run: cargo build -p sensor_fusion --lib --release --no-default-features --target thumbv7em-none-eabihf --locked
       - name: Exercise numerical and navigation behavior
-        run: cargo test -p sensor_fusion --locked
+        run: |
+          cargo test -p sensor_fusion --no-default-features --locked
+          cargo test -p sensor_fusion --features std --locked
+      - name: Record native and WebAssembly release profiles
+        run: |
+          mkdir -p target/navigation-performance
+          cargo run -p sensor_fusion --release --features std --example navigation_kernel_profile --locked > target/navigation-performance/native-kernels.csv
+          cargo run -p sensor_fusion --release --features std --example navigation_output_profile --locked > target/navigation-performance/native-output.csv
+          cargo build -p sensor_fusion --release --features std --example navigation_wasm_profile --target wasm32-unknown-unknown --locked
+          node tools/navigation_validation/profile_wasm.mjs target/wasm32-unknown-unknown/release/examples/navigation_wasm_profile.wasm > target/navigation-performance/wasm.csv
       - name: Retain mathematical results
         uses: actions/upload-artifact@v4
         with:
           name: navigation-mathematical-validation
-          path: target/navigation-validation.json
+          path: |
+            target/navigation-validation.json
+            target/navigation-performance/*.csv

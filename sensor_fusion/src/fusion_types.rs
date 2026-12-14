@@ -237,6 +237,21 @@ pub struct Update {
     pub error: Option<RuntimeError>,
 }
 
+/// Nominal navigation output in the fixed initial NED frame.
+///
+/// This inexpensive snapshot contains no covariance calculations. Use it for
+/// motion consumers; request [`NavigationSolution`] when uncertainty is needed.
+#[derive(Clone, Copy, Debug)]
+pub struct NavigationMotion {
+    pub epoch_s: f64,
+    pub position_ned_m: Point3<Ned>,
+    pub velocity_n: Vector3<Ned>,
+    pub q_nc: Rotation<Ned, Car>,
+    pub mount_q_cs: Rotation<Car, Sensor>,
+    pub accelerometer_correction: Vector3<Sensor>,
+    pub gyro_correction: Vector3<Sensor>,
+}
+
 /// Presentation snapshot. Local position/velocity/attitude use the fixed initial
 /// NED anchor; covariance is transformed with every cross-block retained.
 /// This is computed on demand, not a second persistent navigation state.

@@ -3,7 +3,7 @@
 //! Reusable vectors, rotations and rotation calculus come from stack-algebra.
 
 pub use stack_algebra::robotics::{
-    Rotation, Vector3, left_jacobian, left_lift, left_project, normalization_derivative,
+    QuaternionNormalization, Rotation, Vector3, left_jacobian, left_lift, left_project,
     quaternion_product, rotation_derivative, rotation_matrix, rotation_vector_quaternion, skew,
 };
 pub use stack_algebra::{Matrix, Quaternion, Vector};
@@ -46,7 +46,7 @@ pub fn geodetic_to_ecef(
     }
     let (slat, clat) = (libm::sin(latitude_rad), libm::cos(latitude_rad));
     let (slon, clon) = (libm::sin(longitude_rad), libm::cos(longitude_rad));
-    let n = WGS84_A / libm::sqrt(1. - WGS84_E2 * slat * slat);
+    let n = WGS84_A / crate::float::sqrt(1. - WGS84_E2 * slat * slat);
     let p = Position::from_array([
         (n + height_m) * clat * clon,
         (n + height_m) * clat * slon,
@@ -62,7 +62,7 @@ pub fn ecef_to_geodetic(position: Position<Ecef>) -> Option<[f64; 3]> {
         return None;
     }
     let [x, y, z] = position.into_array();
-    let p = libm::hypot(x, y);
+    let p = crate::float::hypot(x, y);
     if p == 0. {
         if z == 0. {
             return None;
@@ -78,11 +78,11 @@ pub fn ecef_to_geodetic(position: Position<Ecef>) -> Option<[f64; 3]> {
     // Latitude iteration has contraction approximately e^2 near the surface.
     for _ in 0..8 {
         let sin_latitude = libm::sin(latitude);
-        let n = WGS84_A / libm::sqrt(1. - WGS84_E2 * sin_latitude * sin_latitude);
+        let n = WGS84_A / crate::float::sqrt(1. - WGS84_E2 * sin_latitude * sin_latitude);
         latitude = libm::atan2(z + WGS84_E2 * n * sin_latitude, p);
     }
     let (s, c) = (libm::sin(latitude), libm::cos(latitude));
-    let n = WGS84_A / libm::sqrt(1. - WGS84_E2 * s * s);
+    let n = WGS84_A / crate::float::sqrt(1. - WGS84_E2 * s * s);
     // Projection along the ellipsoid normal remains well behaved at the poles.
     let height = p * c + z * s - n * (1. - WGS84_E2 * s * s);
     let result = [latitude, libm::atan2(y, x), height];
@@ -124,7 +124,7 @@ pub fn gravity_alignment(
     }
     let down = -specific_force.normalized()?;
     let roll = libm::atan2f(down.y, down.z);
-    let pitch = libm::atan2f(-down.x, libm::hypotf(down.y, down.z));
+    let pitch = libm::atan2f(-down.x, crate::float::hypotf(down.y, down.z));
     let qz = rotation_vector_quaternion(&Vector::from_array([0., 0., sensor_yaw_rad]));
     let qy = rotation_vector_quaternion(&Vector::from_array([0., pitch, 0.]));
     let qx = rotation_vector_quaternion(&Vector::from_array([roll, 0., 0.]));

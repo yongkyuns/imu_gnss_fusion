@@ -7,7 +7,11 @@
 #![no_std]
 #![allow(clippy::needless_range_loop)]
 
+#[cfg(feature = "std")]
+extern crate std;
+
 pub mod diagnostics;
+mod float;
 mod fusion;
 mod fusion_types;
 pub mod navigation;

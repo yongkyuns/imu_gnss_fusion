@@ -10,50 +10,50 @@ use stack_algebra::{Matrix, Vector};
 
 /// Continuous white-noise intensity: E[w(t) w(t')^T] = Q delta(t-t').
 #[derive(Clone, Copy, Debug)]
-pub struct SpectralDensity<const N: usize>(Udu<N>);
+pub struct SpectralDensity<const N: usize>(Matrix<N, N>);
 
 impl<const N: usize> SpectralDensity<N> {
     pub fn diagonal(intensities: Vector<N>) -> Result<Self, NumericalError> {
-        Udu::from_diagonal(intensities).map(Self)
+        Udu::from_diagonal(intensities).map(|factor| Self(factor.square_root()))
     }
 
     pub fn correlated(intensity: Matrix<N, N>) -> Result<Self, NumericalError> {
-        Udu::from_covariance(&intensity).map(Self)
+        Udu::from_covariance(&intensity).map(|factor| Self(factor.square_root()))
     }
 
     pub(crate) fn factor(&self) -> Matrix<N, N> {
-        self.0.square_root()
+        self.0
     }
 
     pub fn intensity(&self) -> Matrix<N, N> {
-        self.0.to_covariance()
+        self.0 * self.0.transpose()
     }
 }
 
 /// Covariance of one independent receiver solution; never scaled by fix rate.
 #[derive(Clone, Copy, Debug)]
-pub struct MeasurementCovariance<const N: usize>(Udu<N>);
+pub struct MeasurementCovariance<const N: usize>(Matrix<N, N>);
 
 impl<const N: usize> MeasurementCovariance<N> {
     /// Construct from independent receiver-error columns without forming a
     /// potentially rank-deficient rotated covariance by subtraction.
     pub fn from_factor<const C: usize>(mut factor: Factor<N, C>) -> Result<Self, NumericalError> {
-        Udu::from_factor_in_place(&mut factor, C).map(Self)
+        Udu::from_factor_in_place(&mut factor, C).map(|factor| Self(factor.square_root()))
     }
     pub fn diagonal(variances: Vector<N>) -> Result<Self, NumericalError> {
-        Udu::from_diagonal(variances).map(Self)
+        Udu::from_diagonal(variances).map(|factor| Self(factor.square_root()))
     }
 
     pub fn correlated(covariance: Matrix<N, N>) -> Result<Self, NumericalError> {
-        Udu::from_covariance(&covariance).map(Self)
+        Udu::from_covariance(&covariance).map(|factor| Self(factor.square_root()))
     }
 
     pub(crate) fn factor(&self) -> Matrix<N, N> {
-        self.0.square_root()
+        self.0
     }
 
     pub fn covariance(&self) -> Matrix<N, N> {
-        self.0.to_covariance()
+        self.0 * self.0.transpose()
     }
 }
 

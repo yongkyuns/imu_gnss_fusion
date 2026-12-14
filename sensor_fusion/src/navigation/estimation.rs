@@ -7,7 +7,8 @@
 //! state-residual covariance, including indirect sensitivity through the prior.
 
 use super::covariance::{Factor, NumericalError};
-use super::state::ERROR_DIM;
+use super::math::left_jacobian;
+use super::state::{ERROR_DIM, ErrorState};
 use stack_algebra::Vector;
 use stack_algebra::covariance::{self, Conditioned};
 
@@ -110,9 +111,9 @@ impl UpdateDiagnostics {
 
 /// Correction before nominal-state injection and the rotation-error reset.
 #[derive(Clone, Copy, Debug)]
-pub struct Correction {
+pub struct Correction<const GAIN_COLUMNS: usize = MAX_OBSERVATIONS> {
     /// Numerical result written directly into its final storage.
-    pub estimate: Conditioned<ERROR_DIM, MAX_OBSERVATIONS>,
+    pub estimate: Conditioned<ERROR_DIM, GAIN_COLUMNS>,
     pub diagnostics: UpdateDiagnostics,
 }
 
@@ -136,12 +137,30 @@ impl From<NumericalError> for ConditionError {
 /// its cross-covariances follow the actual estimator. Every other coordinate can
 /// update through its covariance with the observations, even when its direct
 /// observation Jacobian is zero. Input errors leave persistent state untouched.
-/// The temporary `joint.error` workspace is consumed during factorization.
+/// The temporary error and observation factors are consumed during conditioning.
 pub fn condition<const C: usize>(
     joint: &mut JointFactor<C>,
     gate_limits: [Option<f32>; 4],
     considered: &[bool; ERROR_DIM],
 ) -> Result<Correction, ConditionError> {
+    condition_impl(joint, gate_limits, considered, false)
+}
+
+/// Runtime correction with the rotation reset folded into its final factor.
+pub(crate) fn condition_navigation<const C: usize>(
+    joint: &mut JointFactor<C>,
+    gate_limits: [Option<f32>; 4],
+    considered: &[bool; ERROR_DIM],
+) -> Result<Correction<0>, ConditionError> {
+    condition_impl(joint, gate_limits, considered, true)
+}
+
+fn condition_impl<const C: usize, const GAIN_COLUMNS: usize>(
+    joint: &mut JointFactor<C>,
+    gate_limits: [Option<f32>; 4],
+    considered: &[bool; ERROR_DIM],
+    reset: bool,
+) -> Result<Correction<GAIN_COLUMNS>, ConditionError> {
     if joint.rows > MAX_OBSERVATIONS || joint.columns > C {
         return Err(NumericalError::InvalidDimension.into());
     }
@@ -156,6 +175,9 @@ pub fn condition<const C: usize>(
         let mut selection = [false; MAX_OBSERVATIONS];
         for row in 0..joint.rows {
             selection[row] = joint.kinds[row] == kind;
+        }
+        if !selection[..joint.rows].iter().any(|selected| *selected) {
+            continue;
         }
         let marginal =
             covariance::marginal(&joint.observation, joint.rows, joint.columns, &selection)?;
@@ -184,7 +206,7 @@ pub fn condition<const C: usize>(
         }
     }
 
-    condition_selected(joint, &accepted, considered, diagnostics).map_err(Into::into)
+    condition_selected(joint, &accepted, considered, diagnostics, reset).map_err(Into::into)
 }
 
 /// Conditions an initialization likelihood without gates or considered coordinates.
@@ -193,7 +215,7 @@ pub fn condition<const C: usize>(
 pub fn condition_unrestricted<const C: usize>(
     joint: &mut JointFactor<C>,
 ) -> Result<Correction, NumericalError> {
-    condition_initialization(joint, &[false; ERROR_DIM])
+    condition_initialization_with_gain(joint, &[false; ERROR_DIM])
 }
 
 /// Conditions one initialization likelihood while honoring explicitly considered
@@ -201,7 +223,14 @@ pub fn condition_unrestricted<const C: usize>(
 pub(crate) fn condition_initialization<const C: usize>(
     joint: &mut JointFactor<C>,
     considered: &[bool; ERROR_DIM],
-) -> Result<Correction, NumericalError> {
+) -> Result<Correction<0>, NumericalError> {
+    condition_initialization_with_gain(joint, considered)
+}
+
+fn condition_initialization_with_gain<const C: usize, const GAIN_COLUMNS: usize>(
+    joint: &mut JointFactor<C>,
+    considered: &[bool; ERROR_DIM],
+) -> Result<Correction<GAIN_COLUMNS>, NumericalError> {
     if joint.rows > MAX_OBSERVATIONS || joint.columns > C {
         return Err(NumericalError::InvalidDimension);
     }
@@ -215,36 +244,152 @@ pub(crate) fn condition_initialization<const C: usize>(
             accepted_rows: joint.rows as u8,
             ..UpdateDiagnostics::default()
         },
+        false,
     )
 }
 
 /// Numerical conditioning is shared; physical selection and diagnostics stay here.
-fn condition_selected<const C: usize>(
+fn condition_selected<const C: usize, const GAIN_COLUMNS: usize>(
     joint: &mut JointFactor<C>,
     accepted: &[bool; MAX_OBSERVATIONS],
     considered: &[bool; ERROR_DIM],
     diagnostics: UpdateDiagnostics,
-) -> Result<Correction, NumericalError> {
+    reset: bool,
+) -> Result<Correction<GAIN_COLUMNS>, NumericalError> {
     let mut result = Correction {
         estimate: Conditioned::zero(),
         diagnostics,
     };
-    covariance::condition_selected_into(
+    covariance::condition_selected_in_place_into(
         &mut joint.error,
-        &joint.observation,
+        &mut joint.observation,
         &joint.residual,
         joint.rows,
         joint.columns,
         accepted,
         considered,
         &mut result.estimate,
+        |delta, factor, columns| {
+            if reset {
+                reset_factor(factor, columns, delta);
+            }
+            Ok(())
+        },
     )?;
     Ok(result)
+}
+
+fn reset_factor<const C: usize>(
+    factor: &mut Factor<ERROR_DIM, C>,
+    columns: usize,
+    correction: &ErrorState,
+) {
+    for base in [6, 15] {
+        let angle =
+            Vector::from_array([correction[base], correction[base + 1], correction[base + 2]]);
+        if angle.as_slice().iter().all(|&value| value == 0.0) {
+            continue;
+        }
+        let rotation = left_jacobian(&angle);
+        for column in 0..columns {
+            let original = Vector::from_array([
+                factor[base][column],
+                factor[base + 1][column],
+                factor[base + 2][column],
+            ]);
+            let projected = rotation * original;
+            for row in 0..3 {
+                factor[base + row][column] = projected[row];
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_rank_bound_rejects_roundoff_innovations_across_physical_blocks() {
+        for unrestricted in [false, true] {
+            let mut joint = JointFactor::<8>::zero();
+            joint.rows = 3;
+            joint.columns = 8;
+            joint.error[0][0] = 1.0;
+            joint.error[1][7] = 1.0;
+            for (row, source) in [[0.26, 0.7], [-0.31, 0.6], [0.77, 0.41]]
+                .into_iter()
+                .enumerate()
+            {
+                joint.observation[row][0] = source[0];
+                joint.observation[row][7] = source[1];
+            }
+            joint.residual.as_mut_slice()[..3].copy_from_slice(&[0.1, 0.2, 0.3]);
+            joint.kinds[..3].copy_from_slice(&[
+                MeasurementKind::GnssPosition,
+                MeasurementKind::GnssVelocity,
+                MeasurementKind::GyroTurn,
+            ]);
+            let result = if unrestricted {
+                condition_unrestricted(&mut joint).map_err(ConditionError::from)
+            } else {
+                condition(&mut joint, [None; 4], &[false; ERROR_DIM])
+            };
+            assert!(matches!(
+                result,
+                Err(ConditionError::Numerical(NumericalError::Singular))
+            ));
+        }
+    }
+
+    #[test]
+    fn reset_before_factorization_preserves_all_posterior_cross_covariances() {
+        let original = condition(&mut example(), [None; 4], &[false; ERROR_DIM]).unwrap();
+        let reset = super::super::state::reset_jacobian(&original.estimate.delta);
+        let prior = original.estimate.covariance.to_covariance();
+        let actual = condition_navigation(&mut example(), [None; 4], &[false; ERROR_DIM]).unwrap();
+        assert_eq!(actual.estimate.delta, original.estimate.delta);
+        let posterior = actual.estimate.covariance.to_covariance();
+        for i in 0..ERROR_DIM {
+            for j in 0..ERROR_DIM {
+                let mut expected = 0.0_f64;
+                for k in 0..ERROR_DIM {
+                    for l in 0..ERROR_DIM {
+                        expected += f64::from(reset[(i, k)])
+                            * f64::from(prior[(k, l)])
+                            * f64::from(reset[(j, l)]);
+                    }
+                }
+                assert!((f64::from(posterior[(i, j)]) - expected).abs() < 1.0e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn tiny_scalar_variance_keeps_finite_gain_when_its_reciprocal_overflows() {
+        let expected = condition(
+            &mut direct_tilt_observation(),
+            [None; 4],
+            &[false; ERROR_DIM],
+        )
+        .unwrap();
+        let mut scaled = direct_tilt_observation();
+        for value in &mut scaled.observation[0] {
+            *value *= 1.0e-20;
+        }
+        scaled.residual[0] *= 1.0e-20;
+        let actual = condition(&mut scaled, [None; 4], &[false; ERROR_DIM]).unwrap();
+        for state in 0..ERROR_DIM {
+            assert!(actual.estimate.gain[(state, 0)].is_finite());
+            // The subnormal innovation variance has reduced relative precision.
+            assert!((actual.estimate.delta[state] - expected.estimate.delta[state]).abs() < 3.0e-5);
+            assert!(
+                (actual.estimate.gain[(state, 0)] * 1.0e-20 - expected.estimate.gain[(state, 0)])
+                    .abs()
+                    < 3.0e-5
+            );
+        }
+    }
 
     fn example() -> JointFactor<25> {
         let mut result = JointFactor::zero();
