@@ -1272,6 +1272,10 @@ fn automatic_alignment_uses_gravity_then_velocity_change_for_global_sensor_yaw()
                 time > 3. && time <= 8.,
                 "alignment requires moving excitation after gravity"
             );
+            // Straight acceleration starts the filter with gravity tilt, before
+            // any gyro-turn tilt convergence or coarse completion.
+            assert!(!stream.alignment_readiness().tilt_ready);
+            assert!(!stream.mount_ready());
             let state = filter.state();
             let sensor_error = quaternion_distance_rad(
                 state.q_es.quaternion().into_array(),

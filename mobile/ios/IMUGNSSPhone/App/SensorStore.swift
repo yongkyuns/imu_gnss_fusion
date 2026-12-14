@@ -1834,6 +1834,8 @@ extension SensorStore: CLLocationManagerDelegate {
         alignProgress = AlignProgressSnapshot(
             isValid: alignProgressStatus.isValid,
             coarseReady: alignProgressStatus.coarseReady,
+            tiltReady: alignProgressStatus.tiltReady,
+            yawReady: alignProgressStatus.yawReady,
             progress: alignProgressStatus.progress,
             rollSigmaDeg: alignProgressStatus.rollSigmaDeg,
             pitchSigmaDeg: alignProgressStatus.pitchSigmaDeg,
