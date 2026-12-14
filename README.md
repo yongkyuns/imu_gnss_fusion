@@ -18,15 +18,28 @@ navigation runtime to native tools, the browser, and an iOS collection app.
 **[Read the documentation](https://yongkyuns.github.io/imu_gnss_fusion/docs/)** ·
 **[Follow the demo guide](https://yongkyuns.github.io/imu_gnss_fusion/docs/tools/visualizer.html)**
 
-![Recorded urban trip on a dark geographic map with linked heading and mounting plots and a timeline](docs/_static/screenshots/demo-playback-dark.png)
+![Recorded playback in the dark workspace: linked map and plot inspection, pinning a time, and selecting a turn interval](docs/_static/gifs/demo-playback.gif)
 
 The shared Rust workspace shown above replays Urban short turn loop 001. Hover
 a plot to move the shared timeline and route marker, click to pin a time, and
-Shift-drag to inspect an interval. Switch to **Synthetic** to compare with known
-truth and explore uncertainty. The [recorded playback animation](docs/_static/gifs/demo-playback.gif)
-shows linked map inspection; the [synthetic animation](docs/_static/gifs/demo-synthetic.gif)
-shows uncertainty, plot expansion, and focused turn analysis. Both use the actual
-shared UI. The demo guide also covers baselines, configuration changes, and exports.
+Shift-drag to inspect an interval. The recording uses automatic initialization;
+reference traces are comparisons. [Open the static playback preview](docs/_static/screenshots/demo-playback-dark.png).
+
+<details>
+<summary>Synthetic walkthrough: truth, uncertainty, and turn inspection</summary>
+
+![Synthetic evaluation in the dark workspace: show uncertainty, expand Mount pitch, select a turn interval, and restore both plots](docs/_static/gifs/demo-synthetic.gif)
+
+This short low-noise turn scenario uses an independent initial heading prior.
+Compare the estimate with known truth, enable **±3σ**, expand **Mount pitch**,
+and select a turn interval before restoring both plots.
+[Open the static synthetic preview](docs/_static/screenshots/demo-synthetic-dark.png).
+
+</details>
+
+Both walkthroughs use the actual shared Rust UI. The
+[demo guide](docs/tools/visualizer.md) also covers baselines, configuration
+changes, and exports.
 
 ## Navigation runtime
 
