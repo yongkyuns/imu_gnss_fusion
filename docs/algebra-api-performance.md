@@ -1,9 +1,44 @@
 # Algebra cleanup: performance checks
 
-The tables below retain measurements at their named revisions. The streamed
-conditioner from #19 subsequently replaced the fixed joint-row workspace.
-Its integration is preserved; the earlier timing and frame measurements do
-not describe that later implementation.
+## Current source with streamed conditioning
+
+The final cleanup is compared with streamed main
+`9be33dfec980dbbaf318963bf9887f994bbef403`, using the same algebra revision
+`1b56af6c405ebca63554683be78f2456662e61bf` on both sides. The cleaned source is
+`b8396e6fa2f10eb33c943259c3ce15bb54442fe3` (the same tree as locally measured
+`9b66eb8b3e1111104a35a3be88d28f62177cdea7`).
+
+| Allocated section | Streamed main B | Final cleanup B | Difference B |
+|---|---:|---:|---:|
+| `.text` | 252,650 | 252,570 | −80 |
+| `.rodata` | 854 | 818 | −36 |
+| `.ARM.exidx` | 16 | 16 | 0 |
+| **Total** | **253,520** | **253,404** | **−116** |
+
+All nine checked object sizes and alignments remain equal. On Thumb,
+`SensorFusion` is 15,120 B, `NavigationFilter` 2,408 B, and `Prediction` 1,160 B.
+The `JointFactor<65, 10>` diagnostic describes the dense/reference workspace;
+the production runtime retains the streamed physical-block implementation.
+
+The comparison verifies matching compiler settings, registry versions,
+algebra source, and probe workload. The fixture changes only its import from
+`math` to `geodetic`; both re-export the same vector types. Rust 1.100.0,
+`thumbv7em-none-eabihf`, explicit portable math, opt3, fat LTO, one codegen unit,
+and panic abort are unchanged. See the [paired comparison](../tools/navigation_validation/algebra_migration_probes/unified-api-20261214/streamed-comparison.json)
+and [build inputs](../tools/navigation_validation/algebra_migration_probes/unified-api-20261214/streamed-measurement-inputs.json).
+
+This final comparison measures linked size and target object layout only.
+No runtime timing or whole-stack bound is inferred from it. The streamed
+baseline is larger than the earlier fixed-workspace revisions below; those
+figures must not be presented as the current image or combined into a claim
+that all conditioning changes reduced flash.
+
+## Earlier fixed-workspace measurements
+
+The remaining tables retain measurements at their named revisions. The
+streamed conditioner from #19 subsequently replaced the fixed joint-row
+workspace. Its integration is preserved; these earlier timing and frame
+measurements do not describe the current implementation.
 
 **Earlier readiness integration:** with the separately merged alignment-readiness change present on both sides, the cleanup reduces the linked Thumb probe from **219,790 to 216,898 allocated bytes** (−2,892 B, −1.32%). The updated comparison uses main `19772bbb` and integrated source `172ad599`; its section and layout results appear below.
 
