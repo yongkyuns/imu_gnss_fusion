@@ -312,3 +312,115 @@ by SHA-256. Expected values, independent reference calculations, CSV data, and
 tolerances were preserved. These checks qualify the typed integration against
 the existing behavior; no new runtime timing or worst-case execution claim is
 made for the streaming facade.
+
+## API ergonomics follow-up
+
+This comparison isolates the API cleanup after integrating the separate
+performance work in stack-algebra PR #67 and fusion PR #10. Both sides include
+those optimizations:
+
+- Baseline: unmodified production Rust sources and dependency revision from
+  fusion main `94b6a1b0548ef1d804e046505f60e6d90be451b1`, using stack-algebra
+  `e667e0bf9aabc60d5960dea2e7173f55ced5fb58`. That library tree is identical to
+  its main merge commit `6c02fe40744ca73b2380f1dc4cc76d498e3dcd2f`.
+- Updated callers: this API cleanup, pinned to stack-algebra
+  `3f7ab1b0c764a4299e584d6b0f544a4fb9a9206f`, retaining the same filter and
+  library optimizations while adopting the ergonomic APIs.
+
+The builder supplied the same `migrated.rs` entrypoint to both consumers using
+`--baseline-fixture`. Both used Rust 1.100.1, LLVM 23.1.5,
+`thumbv7em-none-eabihf`, optimization level 3, fat LTO, one code generation unit,
+and panic aborts. All shared package lock entries matched apart from the
+intended stack-algebra revision and the probe package name. Source hashes were
+checked before and after the builds; neither source snapshot changed during
+measurement.
+
+### Matched linked footprint
+
+| Linked section | Fusion main `94b6a1b`, bytes | API cleanup on library `3f7ab1b`, bytes |
+|---|---:|---:|
+| `.text` | 204,806 | 204,798 |
+| `.rodata` | 828 | 828 |
+| `.ARM.exidx` | 16 | 16 |
+| Read-only aggregate | 205,650 | 205,642 |
+| `.data` / `.bss` | 0 / 0 | 0 / 0 |
+
+The API cleanup is **8 bytes smaller** in this matched consumer. Neither
+linked symbol table contains Rust allocation entry points or `malloc`, `calloc`,
+`realloc`, or `free`. The probe stores its filter on the stack, so zero `.bss`
+does not imply zero runtime RAM use. These are linked-image measurements, not
+physical cycle counts or peak stack bounds.
+
+Before fusion PR #10 merged, the same comparison on fusion `77655f0` measured
+217,234 bytes with library `6c02fe4` and 217,202 bytes with this API cleanup
+(32 bytes smaller). The earlier 12,472-byte reduction from adopting library
+PR #67, and the subsequent reduction from fusion PR #10, belong to those
+separate optimization changes. They are not attributed to this API cleanup.
+
+### Changes retained after measuring the first port
+
+Before integrating library main `6c02fe4`, the first API port grew the same
+consumer by 792 bytes. These earlier trials used fusion `77655f0` and library
+`fd7d820` as their baseline; the initial port used library `bed2679`. An isolated
+local control reproduced the initial linked result exactly.
+
+| Earlier trial on the previous library foundation | Read-only bytes | Change from its baseline |
+|---|---:|---:|
+| Baseline | 229,706 | — |
+| Initial API port | 230,498 | +792 |
+| Original active-size guard restored inside the private kernels | 229,826 | +120 |
+| Guard plus small segment values copied into local variables | 229,682 | −24 |
+
+The original single `size <= N` guard is retained inside the private solve
+kernel, where it makes the upper bound explicit before the indexed loops. The
+deprecated public wrapper delegates to that same kernel without another guard.
+In the earlier build, this restored the `Udu<10>` solve body from 1,424 bytes to
+the baseline's 778 bytes. `Marginal` still owns its validated active size; callers
+do not pass a separate count.
+
+`DynamicsDerivative::apply` uses the new segment accessors but retains owned
+three- and four-component local values. This restored its body from 1,120 bytes
+to the baseline's 972 bytes. Large factors and workspaces remain borrowed.
+Both adjustments preserve the existing arithmetic order and introduce no new
+numerical tolerance, variance floor, or normalization. They were retained in
+the final pinned comparison above.
+
+### Inline object storage
+
+The existing nine-type `size_of` probe was reused on
+`x86_64-unknown-linux-gnu`, comparing the same final source/dependency pair:
+
+| Type | Baseline bytes | API cleanup bytes |
+|---|---:|---:|
+| `NavigationFilter` | 2,408 | 2,408 |
+| `SensorFusion` | 15,136 | 15,136 |
+| `MotionAlignment` | 4,192 | 4,192 |
+| `NominalState` | 104 | 104 |
+| `Udu<21>` | 1,848 | 1,848 |
+| `FilterConfig` | 428 | 428 |
+| `Prediction` | 3,032 | 3,032 |
+| `JointFactor<65>` | 8,128 | 8,128 |
+| `Config` | 640 | 640 |
+
+All nine inline sizes are unchanged. This pass did not repeat the historical
+host timing experiment or measure physical MCU execution time or peak stack.
+
+### Numerical regression checks
+
+The combined source passed all 84 navigation tests (38 unit, one output
+projection, 15 theory, and 30 streaming) in both `no_std` and `std`
+configurations. Strict Clippy passed with
+`--all-targets --all-features -- -D warnings`.
+The final check includes all three profiling examples; two intentionally unused
+covariance results use explicit discards for the new `must_use` warning.
+The existing runtime-profile test remained ignored.
+
+All four recorded release gates also passed with `std`, matching the production
+tools: covered-parking startup, tracking, and outage recovery; default startup
+across nine recordings; known-prior local convergence across nine recordings;
+and slow-creep startup and tracking. The recorded test source and tolerances
+were unchanged from fusion main `94b6a1b`. All 45 dataset inputs used by those
+gates were checked against that revision, and
+the source and input snapshots remained unchanged throughout validation.
+These checks establish compliance with the existing regression tolerances;
+they do not assert bitwise equality across library revisions.

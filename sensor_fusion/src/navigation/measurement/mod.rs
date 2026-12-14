@@ -48,14 +48,8 @@ pub fn constraints(state: &NominalState, input: ImuInput, geometry: &Geometry) -
     let n = rear_axle_velocity(state, input, geometry);
     let t = gyro_turn(state, input, geometry);
     let mut result = Model::<4>::zero();
-    result
-        .value
-        .block_mut_at::<2, 1, 0, 0>()
-        .copy_from(&n.value);
-    result
-        .value
-        .block_mut_at::<2, 1, 2, 0>()
-        .copy_from(&t.value);
+    *result.value.segment_mut_at::<2, 0>() = n.value;
+    *result.value.segment_mut_at::<2, 2>() = t.value;
     result.h.block_mut_at::<2, 21, 0, 0>().copy_from(&n.h);
     result.h.block_mut_at::<2, 21, 2, 0>().copy_from(&t.h);
     result.d.block_mut_at::<2, 6, 0, 0>().copy_from(&n.d);
@@ -66,14 +60,8 @@ pub fn gnss(state: &NominalState, input: ImuInput, geometry: &Geometry) -> Model
     let p = antenna_position(state, input, geometry);
     let v = antenna_velocity(state, input, geometry);
     let mut result = Model::<6>::zero();
-    result
-        .value
-        .block_mut_at::<3, 1, 0, 0>()
-        .copy_from(&p.value);
-    result
-        .value
-        .block_mut_at::<3, 1, 3, 0>()
-        .copy_from(&v.value);
+    *result.value.segment_mut_at::<3, 0>() = p.value;
+    *result.value.segment_mut_at::<3, 3>() = v.value;
     result.h.block_mut_at::<3, 21, 0, 0>().copy_from(&p.h);
     result.h.block_mut_at::<3, 21, 3, 0>().copy_from(&v.h);
     result.d.block_mut_at::<3, 6, 0, 0>().copy_from(&p.d);

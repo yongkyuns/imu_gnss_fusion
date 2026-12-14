@@ -38,7 +38,7 @@ impl<const N: usize> MeasurementCovariance<N> {
     /// Construct from independent receiver-error columns without forming a
     /// potentially rank-deficient rotated covariance by subtraction.
     pub fn from_factor<const C: usize>(mut factor: Factor<N, C>) -> Result<Self, NumericalError> {
-        Udu::from_factor_in_place(&mut factor, C).map(|factor| Self(factor.square_root()))
+        Udu::from_full_factor_in_place(&mut factor).map(|factor| Self(factor.square_root()))
     }
     pub fn diagonal(variances: Vector<N>) -> Result<Self, NumericalError> {
         Udu::from_diagonal(variances).map(|factor| Self(factor.square_root()))

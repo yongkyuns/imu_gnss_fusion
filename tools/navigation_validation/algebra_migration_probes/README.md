@@ -38,3 +38,22 @@ linker scripts, compilers, or profiles can change the sizes. Add `--fat-lto` for
 the separate whole-program profile, which enables fat LTO and one codegen unit
 for both consumers and their dependencies. Use different output directories
 when retaining both profiles.
+
+When comparing two revisions that both use the typed API, give the same typed
+entrypoint to both consumers with `--baseline-fixture`:
+
+```sh
+python tools/navigation_validation/algebra_migration_probes/build_thumb.py \
+  --baseline /path/to/baseline/sensor_fusion/Cargo.toml \
+  --migrated /path/to/migrated/sensor_fusion/Cargo.toml \
+  --baseline-fixture tools/navigation_validation/algebra_migration_probes/migrated.rs \
+  --out /tmp/algebra-api-probes \
+  --fat-lto
+```
+
+This avoids measuring a difference in the probe's inputs or called entrypoints.
+Keep both generated consumer lockfiles and check that registry package versions
+and checksums match; only the intended library revision and probe package name
+should differ. Fetch an uncached Git revision with Cargo before rerunning the
+offline builder. The source snapshots must remain unchanged throughout each
+comparison.
