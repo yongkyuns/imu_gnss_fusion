@@ -2,7 +2,7 @@
 //! These measurements are not a microcontroller execution-time qualification.
 use sensor_fusion::navigation::NominalState;
 use sensor_fusion::navigation::covariance::Udu;
-use sensor_fusion::navigation::math::{self, Car, Ned, Rotation, Sensor, Vector3};
+use sensor_fusion::navigation::geodetic::{self, Car, Ned, Rotation, Sensor, Vector3};
 use sensor_fusion::{Config, SensorFusion};
 use std::hint::black_box;
 use std::time::Instant;
@@ -31,11 +31,11 @@ fn measure<T>(name: &str, mut query: impl FnMut() -> T) {
 fn main() {
     assert!(!cfg!(debug_assertions), "run this profile with --release");
     let config = Config::default();
-    let q_en = math::ned_to_ecef(0.75, -1.38).unwrap();
+    let q_en = geodetic::ned_to_ecef(0.75, -1.38).unwrap();
     let q_nc = Rotation::<Ned, Car>::new([0.8, 0.1, -0.2, 0.5]).unwrap();
     let q_cs = Rotation::<Car, Sensor>::new([0.7, -0.4, 0.1, 0.2]).unwrap();
     let state = NominalState {
-        x_e: math::geodetic_to_ecef(0.75, -1.38, 100.0).unwrap(),
+        x_e: geodetic::geodetic_to_ecef(0.75, -1.38, 100.0).unwrap(),
         v_e: q_en.rotate(Vector3::from_array([10.0, -2.0, 0.1])),
         q_es: q_en.compose(&q_nc).compose(&q_cs),
         b_f: Vector3::from_array([0.01, -0.02, 0.03]),

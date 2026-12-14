@@ -14,10 +14,10 @@ directly. Both paths use the same navigation equations and covariance update.
 | `fusion.rs` | Stationary startup collection, physical-epoch buffering, input dispatch, initialization and lifecycle. |
 | `navigation/state.rs` | The 21-coordinate error layout, 23-scalar nominal state, additive corrections, left rotation injection and reset. |
 | `stack-algebra` | Fixed algebra, named/static access, covariance factorization/conditioning and optional frame-aware robotics operations. |
-| `navigation/math.rs` | Application frame names, shared algebra re-exports, WGS84 conversions and a gravity orientation seed. |
+| `navigation/geodetic.rs` | Application frame names, shared algebra re-exports and WGS84 conversions. |
 | `navigation/prediction.rs` | ECEF mechanization, Heun RK2, analytic transition/input derivatives and the dense trajectory. |
 | `navigation/measurement/` | Separate antenna position, antenna velocity, rear-axle velocity, gyro-turn and startup gravity models. Each owns its prediction and complete Jacobians. |
-| `navigation/initialization.rs` | One stationary gravity likelihood applied to a supplied local joint prior. |
+| `navigation/initialization.rs` | Gravity orientation seed and one stationary gravity likelihood applied to a supplied local joint prior. |
 | `navigation/initialization/motion.rs` | Global gravity and matched-velocity alignment, bounded preintegration and shared initial uncertainty. |
 | `navigation/initialization/motion/geometry.rs` | Coupled sensor orientation, car course and lever geometry with analytic derivatives. |
 | `navigation/filter.rs` | One joint physical-interval factor, process/measurement noise correlation, acquisition epochs and atomic state commits. |

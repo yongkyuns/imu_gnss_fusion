@@ -1,7 +1,7 @@
 //! Compare production analytic derivatives with an independent SymPy oracle.
 //! All allocations below are host-test fixture handling, never filter runtime.
 
-use sensor_fusion::navigation::math::{Position, Vector3};
+use sensor_fusion::navigation::geodetic::{Position, Vector3};
 use sensor_fusion::navigation::measurement::{self, Geometry, Model};
 use sensor_fusion::navigation::prediction::{self, ImuInput, Prediction};
 use sensor_fusion::navigation::state::NominalState;
@@ -118,7 +118,13 @@ fn single_precision_jacobians_match_independent_symbolic_derivatives() {
         let step = Prediction::new(&state, raw, dt).unwrap();
         state_close("Heun state", &step.end, get("end"));
         matrix("Phi", &step.transition(), get("transition"), 2e-6, 3e-6);
-        matrix("B", &step.input_jacobian(), get("input_jacobian"), 2e-8, 4e-6);
+        matrix(
+            "B",
+            &step.input_jacobian(),
+            get("input_jacobian"),
+            2e-8,
+            4e-6,
+        );
 
         let dense = step.dense(epoch).unwrap();
         state_close("dense state", &dense.state, get("dense"));
@@ -410,7 +416,7 @@ fn full_conditioning_updates_correlated_unobserved_coordinates_and_retains_indep
 mod scenarios {
     use super::*;
     use sensor_fusion::navigation::covariance::Udu;
-    use sensor_fusion::navigation::math::{Car, EARTH_RATE, Rotation, Sensor};
+    use sensor_fusion::navigation::geodetic::{Car, EARTH_RATE, Rotation, Sensor};
     use sensor_fusion::navigation::{
         CalibrationPolicy, ConstraintValidity, FilterConfig, FilterError, GnssObservation,
         ImuInterval, InnovationGates, MeasurementCovariance, NavigationFilter, NoiseModel,

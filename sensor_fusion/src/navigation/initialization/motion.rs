@@ -12,12 +12,19 @@ mod geometry;
 
 use super::InitializationError;
 use crate::navigation::covariance::Udu;
-use crate::navigation::math::*;
+use crate::navigation::geodetic::{
+    Car, EARTH_RATE, Ecef, Mat3, Ned, Sensor, ecef_to_geodetic, ned_to_ecef,
+};
 use crate::navigation::prediction::{ImuInput, Prediction, gravity};
 use crate::navigation::{GnssObservation, ImuInterval, NominalState, VelocityProjection};
 use crate::{Config, InitialTravelDirection, MountMode};
-use stack_algebra::robotics::{triad_rotation, triad_rotation_direction};
-use stack_algebra::Factor;
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)] // Tests or unified dependencies can also link std.
+use stack_algebra::Float as _;
+use stack_algebra::robotics::{
+    Rotation, Vector3, left_jacobian, skew, triad_rotation, triad_rotation_direction,
+};
+use stack_algebra::{Factor, Matrix, Vector};
 
 // [relative attitude, force integral, accelerometer correction, gyro correction,
 //  quiet corrected-force error, current clock, baseline clock,
@@ -96,7 +103,7 @@ impl MotionAlignment {
         }
         let mut factor = Factor::<N, C>::zero();
         let quiet = config.filter.noise.imu.factor();
-        let mean_scale = 1. / crate::float::sqrtf(quiet_duration_s);
+        let mean_scale = 1. / quiet_duration_s.sqrt();
         for r in 0..3 {
             factor[6 + r][6 + r] = config.initialization.prior_std[9 + r];
             factor[12 + r][6 + r] = config.initialization.prior_std[9 + r];
@@ -212,7 +219,7 @@ impl MotionAlignment {
         }
         let latent = self.config.filter.noise.bias_clock.factor();
         let latent_rows = [6, 7, 8, 9, 10, 11, 15];
-        let latent_scale = 0.5 * crate::float::sqrtf(dt);
+        let latent_scale = 0.5 * dt.sqrt();
         for k in 0..7 {
             let mut injection = Vector::zeros();
             for (j, r) in latent_rows.into_iter().enumerate() {
@@ -225,7 +232,7 @@ impl MotionAlignment {
         }
         sources.compress_columns_in_place()?;
         let white = self.config.filter.noise.imu.factor();
-        let scale = 1. / crate::float::sqrtf(measured_aperture_s);
+        let scale = 1. / measured_aperture_s.sqrt();
         let mut factor = Factor::<N, C>::zero();
         for r in 0..N {
             factor[r][..N].copy_from_slice(&sources[r][..N]);
@@ -280,7 +287,7 @@ impl MotionAlignment {
             return Err(InitializationError::InvalidObservation);
         }
         let white = self.config.filter.noise.imu.factor();
-        let scale = 1. / crate::float::sqrtf(self.last_aperture_s);
+        let scale = 1. / self.last_aperture_s.sqrt();
         for column in 0..C {
             for r in 0..3 {
                 self.factor[17 + r][column] = self.factor[r][column];
@@ -356,11 +363,11 @@ impl MotionAlignment {
         let last_factor = receiver_factor(last);
         let origin_factor = receiver_factor(self.origin);
         let white = self.config.filter.noise.imu.factor();
-        let mean_scale = 1. / crate::float::sqrtf(self.last_aperture_s);
+        let mean_scale = 1. / self.last_aperture_s.sqrt();
         let mut factor = Factor::<21, OUT>::zero();
         let mut yaw_variance = 0.0_f32;
         let mut course_variance = 0.0_f32;
-        let up_norm = crate::float::sqrtf(candidate.up.dot(&candidate.up));
+        let up_norm = candidate.up.dot(&candidate.up).sqrt();
         if !up_norm.is_finite() || up_norm <= 0. {
             return Err(InitializationError::InvalidObservation);
         }
@@ -457,9 +464,9 @@ impl MotionAlignment {
         }
         if !yaw_variance.is_finite()
             || !course_variance.is_finite()
-            || crate::float::sqrtf(yaw_variance) > max_yaw_sigma_rad
+            || yaw_variance.sqrt() > max_yaw_sigma_rad
             || (matches!(self.config.initialization.mount_mode, MountMode::Auto)
-                && crate::float::sqrtf(course_variance) > max_yaw_sigma_rad)
+                && course_variance.sqrt() > max_yaw_sigma_rad)
         {
             return Ok(None);
         }
@@ -484,7 +491,7 @@ impl MotionAlignment {
             // sqrt(dt) (B + dt/2 A B), using the two nonzero rotation blocks.
             let rotation = prediction.state_at(0.5 * remainder)?.q_es.matrix();
             let driving = self.config.filter.noise.bias_clock.factor();
-            let amplitude = crate::float::sqrtf(remainder);
+            let amplitude = remainder.sqrt();
             for source in 0..7 {
                 let column = OUT - 7 + source;
                 for r in 0..3 {
@@ -534,6 +541,7 @@ fn local_down(g: GnssObservation) -> Result<Vector3<Ecef>, InitializationError> 
 mod tests {
     use super::*;
     use crate::navigation::covariance::NumericalError;
+    use crate::navigation::geodetic::{Position, geodetic_to_ecef};
     use crate::navigation::{MeasurementCovariance, SpectralDensity};
     use stack_algebra::robotics::{
         rotation_vector_quaternion, triad_rotation, triad_rotation_direction,
@@ -722,8 +730,8 @@ mod tests {
             }
             let old = a.factor;
             let input = ImuInput {
-                specific_force: Vector3::from_array([0.5, -0.3, -9.7]),
-                angular_rate: Vector3::from_array([0.13, -0.09, 0.2]),
+                specific_force: Vector3::new(0.5, -0.3, -9.7),
+                angular_rate: Vector3::new(0.13, -0.09, 0.2),
             };
             let interval = ImuInterval {
                 start_s: a.epoch_s(),
@@ -1228,17 +1236,12 @@ mod tests {
             .unwrap();
             let q_ec = truth.q_en * q_nc;
             let q_es = q_ec * truth.q_cs;
-            let rate_c = Vector3::<Car>::new(
-                roll_rate,
-                yaw_rate * <f32 as stack_algebra::Float>::sin(roll),
-                yaw_rate * <f32 as stack_algebra::Float>::cos(roll),
-            );
+            let rate_c =
+                Vector3::<Car>::new(roll_rate, yaw_rate * roll.sin(), yaw_rate * roll.cos());
             let rate_derivative = Vector3::<Car>::new(
                 roll_acceleration,
-                0.12 * <f32 as stack_algebra::Float>::sin(roll)
-                    + yaw_rate * <f32 as stack_algebra::Float>::cos(roll) * roll_rate,
-                0.12 * <f32 as stack_algebra::Float>::cos(roll)
-                    - yaw_rate * <f32 as stack_algebra::Float>::sin(roll) * roll_rate,
+                0.12 * roll.sin() + yaw_rate * roll.cos() * roll_rate,
+                0.12 * roll.cos() - yaw_rate * roll.sin() * roll_rate,
             );
             let velocity_c = Vector3::new(2. * t, 0., 0.) - rate_c.cross(&rear);
             let acceleration_c =

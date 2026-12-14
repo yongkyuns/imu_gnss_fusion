@@ -14,8 +14,14 @@ pub fn gravity_initialization(
     let attitude = -skew(force_e.as_vector());
     let mut result = Model::zero();
     result.value = (force_e + gravity).cast::<f64>().into_vector();
-    result.h.block_mut_at::<3, 3, 0, { E::POSITION }>().copy_from(&gradient);
-    result.h.block_mut_at::<3, 3, 0, { E::ATTITUDE }>().copy_from(&attitude);
+    result
+        .h
+        .block_mut_at::<3, 3, 0, { E::POSITION }>()
+        .copy_from(&gradient);
+    result
+        .h
+        .block_mut_at::<3, 3, 0, { E::ATTITUDE }>()
+        .copy_from(&attitude);
     result
         .h
         .block_mut_at::<3, 3, 0, { E::ACCEL_CORRECTION }>()

@@ -7,10 +7,10 @@
 //! state-residual covariance, including indirect sensitivity through the prior.
 
 use super::covariance::{Factor, NumericalError};
-use super::math::left_jacobian;
 use super::state::{ERROR_DIM, ErrorState};
 use stack_algebra::Vector;
 use stack_algebra::covariance::{self, Conditioned};
+use stack_algebra::robotics::left_jacobian;
 
 /// Largest individual physical observation (GNSS position or velocity).
 pub const MAX_BLOCK_ROWS: usize = 3;
@@ -145,7 +145,12 @@ pub fn condition<const C: usize>(
     gate_limits: [Option<f32>; 4],
     considered: &[bool; ERROR_DIM],
 ) -> Result<Correction, ConditionError> {
-    condition_impl(joint, gate_limits, considered, false)
+    condition_impl::<C, MAX_JOINT_ROWS, MAX_JOINT_ROWS, MAX_JOINT_ROWS>(
+        joint,
+        gate_limits,
+        considered,
+        false,
+    )
 }
 
 /// Runtime correction with the rotation reset folded into its final factor.
@@ -154,10 +159,15 @@ pub(crate) fn condition_navigation<const C: usize, const M: usize>(
     gate_limits: [Option<f32>; 4],
     considered: &[bool; ERROR_DIM],
 ) -> Result<Correction<0>, ConditionError> {
-    condition_impl(joint, gate_limits, considered, true)
+    condition_impl::<C, M, 0, MAX_BLOCK_ROWS>(joint, gate_limits, considered, true)
 }
 
-fn condition_impl<const C: usize, const M: usize, const GAIN_COLUMNS: usize>(
+fn condition_impl<
+    const C: usize,
+    const M: usize,
+    const GAIN_COLUMNS: usize,
+    const GATE_ROWS: usize,
+>(
     joint: &mut JointFactor<C, M>,
     gate_limits: [Option<f32>; 4],
     considered: &[bool; ERROR_DIM],
@@ -181,7 +191,7 @@ fn condition_impl<const C: usize, const M: usize, const GAIN_COLUMNS: usize>(
         if !selection[..joint.rows].iter().any(|selected| *selected) {
             continue;
         }
-        let marginal = covariance::marginal_bounded::<M, C, MAX_BLOCK_ROWS>(
+        let marginal = covariance::marginal_bounded::<M, C, GATE_ROWS>(
             &joint.observation,
             joint.rows,
             joint.columns,
@@ -312,6 +322,31 @@ fn reset_factor<const C: usize>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_condition_retains_full_capacity_for_one_measurement_kind() {
+        let mut joint = JointFactor::<4>::zero();
+        joint.rows = 4;
+        joint.columns = 4;
+        for row in 0..4 {
+            joint.error[row][row] = 2.0;
+            joint.observation[row][row] = 1.0;
+            joint.residual[row] = (row + 1) as f32;
+            joint.kinds[row] = MeasurementKind::GnssPosition;
+        }
+
+        let result = condition(&mut joint, [None; 4], &[false; ERROR_DIM]).unwrap();
+        assert_eq!(result.diagnostics.accepted_rows, 4);
+        assert_eq!(result.diagnostics.blocks[0].dimension, 4);
+        assert_eq!(
+            result.estimate.delta.segment_at::<4, 0>().into_array(),
+            [2.0, 4.0, 6.0, 8.0]
+        );
+        assert_eq!(
+            result.estimate.covariance.to_covariance(),
+            stack_algebra::Matrix::zeros()
+        );
+    }
 
     #[test]
     fn source_rank_bound_rejects_roundoff_innovations_across_physical_blocks() {

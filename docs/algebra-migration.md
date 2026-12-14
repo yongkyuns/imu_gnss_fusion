@@ -16,20 +16,23 @@ estimator policy. Both use fixed storage and support builds without an allocator
 | Checked normalization, square-system solves and inversion, including numerical failure detection | `stack-algebra` core |
 | Common-noise factor storage and compression, UDU factorization, triangular solves, semidefinite distances, marginalization, projected covariance, numerical conditioning | `stack-algebra::covariance` |
 | Quaternion algebra, unit rotations, frame-aware vectors/points, skew, Euler conversion/Jacobians, rotation derivatives, two-vector attitude alignment | `stack-algebra::robotics` and geometry exports |
-| Meaning of ECEF, NED, sensor and car frames; WGS84 conversion and gravity initialization seed | `navigation::math` |
+| Meaning of ECEF, NED, sensor and car frames; WGS84 conversion | `navigation::geodetic` |
+| Gravity orientation seed | `navigation::initialization` |
 | State/error ordering, mechanization, noise units, Jacobians of physical observations | Navigation state, prediction, config and measurement modules |
 | Observation gates, considered-parameter selection, diagnostics, aperture retries and state commits | Navigation estimation/filter and streaming facade |
 
 `navigation::covariance` is a compatibility re-export of the shared numerical
-types. `navigation::math` re-exports shared types alongside this application's
-frame names. There is no second quaternion, matrix multiply, or UDU algorithm
+types. `navigation::geodetic` owns the application frame names and WGS84 conversions.
+Shared algebra operations are imported directly in the implementation; the module
+also re-exports shared types for consumers. Use `eye!(3)` for a literal identity
+and `diag![variance; 3]` for a diagonal of repeated values. There is no second quaternion, matrix multiply, or UDU algorithm
 in the production navigation implementation. Independent test calculations
 remain separate so regressions cannot pass by comparing a function with itself.
 
 ## Mathematical values in the public API
 
 ```rust
-use sensor_fusion::navigation::math::{Car, Rotation, Sensor, Vector3};
+use sensor_fusion::navigation::geodetic::{Car, Rotation, Sensor, Vector3};
 
 let angular_rate_s = Vector3::<Sensor>::new(0.01, -0.02, 0.3);
 let q_cs = Rotation::<Car, Sensor>::from_euler_zyx(0.0, 0.0, 0.1).unwrap();
@@ -155,7 +158,10 @@ IMU-input Jacobian reuses the correction columns.
 
 `Prediction::transition()` and `input_jacobian()` (also on
 `DensePrediction`) materialize the full matrices for reference tests and
-inspection. Runtime products skip absent blocks and preserve all prior factor
+inspection. Callers replace the former public matrix fields with these methods.
+Construct dense predictions through `Prediction::dense(offset)`; their compact
+storage is private, so external `DensePrediction` struct literals are no longer
+supported. Runtime products skip absent blocks and preserve all prior factor
 columns, including correlations with calibration states. The stored Jacobian
 coefficients decrease from 2,268 to 396 bytes (99 single-precision values);
 the intermediate dense 9-by-15 representation would use 540 bytes. This
@@ -167,13 +173,13 @@ coordinates before consuming them. Each physical gate needs at most three
 rows (GNSS position or velocity). The common joint workspace needs up to ten
 rows (three position, three velocity, two rear-axle and two gyro-turn).
 Independently updating each block without its remaining cross-correlations
-would change the estimator. Gravity initialization uses three rows; IMU-only
-intervals use at most four constraint rows and 45 common-source columns.
-Intervals with a receiver fix retain the ten-row, 65-column capacity.
-The raw factor coefficients on the IMU-only path decrease from
-`(21 + 10) * 65 * 4 = 8,060` to `(21 + 4) * 45 * 4 = 4,500` bytes.
-The three-row physical gate uses bounded marginal storage independently of
-the joint workspace. No observation is dropped to achieve these savings.
+would change the estimator. Gravity initialization uses a three-row workspace.
+All navigation intervals share one fixed ten-row, 65-column joint workspace;
+only active rows and columns participate in conditioning. Sharing one
+implementation avoids duplicate conditioning code in the linked binary.
+Each physical gate uses three-row bounded marginal storage independently of
+the joint workspace. All accepted observations retain their shared source
+columns.
 
 GNSS observation transport uses one product for both the dynamic error and
 shared sample-noise derivatives. Process-noise quadrature retains one source

@@ -1,9 +1,8 @@
 //! The nominal state and its OAN left-error coordinates.
 
-use super::math::{
-    Car, Ecef, Matrix, Position, Quaternion, Rotation, Sensor, Vector, Vector3, left_jacobian,
-    left_lift, left_project,
-};
+use super::geodetic::{Car, Ecef, Position, Sensor};
+use stack_algebra::robotics::{Rotation, Vector3, left_jacobian, left_lift, left_project};
+use stack_algebra::{Matrix, Quaternion, Vector};
 
 pub const ERROR_DIM: usize = 21;
 pub const NOMINAL_DIM: usize = 23;
@@ -58,12 +57,12 @@ impl NominalState {
             return Err(ModelError::InvalidState);
         }
         let state = Self {
-            x_e: Position::from_array([a[0], a[1], a[2]]),
-            v_e: Vector3::from_array([a[3] as f32, a[4] as f32, a[5] as f32]),
+            x_e: Position::new(a[0], a[1], a[2]),
+            v_e: Vector3::new(a[3] as f32, a[4] as f32, a[5] as f32),
             q_es: Rotation::new([a[6] as f32, a[7] as f32, a[8] as f32, a[9] as f32])
                 .ok_or(ModelError::InvalidState)?,
-            b_f: Vector3::from_array([a[10] as f32, a[11] as f32, a[12] as f32]),
-            b_omega: Vector3::from_array([a[13] as f32, a[14] as f32, a[15] as f32]),
+            b_f: Vector3::new(a[10] as f32, a[11] as f32, a[12] as f32),
+            b_omega: Vector3::new(a[13] as f32, a[14] as f32, a[15] as f32),
             q_cs: Rotation::new([a[16] as f32, a[17] as f32, a[18] as f32, a[19] as f32])
                 .ok_or(ModelError::InvalidState)?,
             delay_s: a[20] as f32,
@@ -81,26 +80,26 @@ impl NominalState {
         let w = *self.b_omega.as_vector();
         let m = self.q_cs.quaternion();
         [
-            p[0],
-            p[1],
-            p[2],
-            v[0] as f64,
-            v[1] as f64,
-            v[2] as f64,
-            q[0] as f64,
-            q[1] as f64,
-            q[2] as f64,
-            q[3] as f64,
-            f[0] as f64,
-            f[1] as f64,
-            f[2] as f64,
-            w[0] as f64,
-            w[1] as f64,
-            w[2] as f64,
-            m[0] as f64,
-            m[1] as f64,
-            m[2] as f64,
-            m[3] as f64,
+            p.x,
+            p.y,
+            p.z,
+            v.x as f64,
+            v.y as f64,
+            v.z as f64,
+            q.w as f64,
+            q.x as f64,
+            q.y as f64,
+            q.z as f64,
+            f.x as f64,
+            f.y as f64,
+            f.z as f64,
+            w.x as f64,
+            w.y as f64,
+            w.z as f64,
+            m.w as f64,
+            m.x as f64,
+            m.y as f64,
+            m.z as f64,
             self.delay_s as f64,
             self.height_m as f64,
             self.rear_distance_m as f64,
@@ -138,11 +137,15 @@ impl NominalState {
         s.b_omega += Vector3::from_vector(*dx.segment_at::<3, { ErrorIndex::GYRO_CORRECTION }>());
         s.q_es = self
             .q_es
-            .corrected(Vector3::from_vector(*dx.segment_at::<3, { ErrorIndex::ATTITUDE }>()))
+            .corrected(Vector3::from_vector(
+                *dx.segment_at::<3, { ErrorIndex::ATTITUDE }>(),
+            ))
             .ok_or(ModelError::InvalidState)?;
         s.q_cs = self
             .q_cs
-            .corrected(Vector3::from_vector(*dx.segment_at::<3, { ErrorIndex::MOUNT }>()))
+            .corrected(Vector3::from_vector(
+                *dx.segment_at::<3, { ErrorIndex::MOUNT }>(),
+            ))
             .ok_or(ModelError::InvalidState)?;
         s.delay_s += *dx.at::<{ ErrorIndex::DELAY }, 0>();
         s.height_m += *dx.at::<{ ErrorIndex::HEIGHT }, 0>();
@@ -179,10 +182,14 @@ pub fn reset_jacobian(correction: &ErrorState) -> ErrorMatrix {
     let mut reset = Matrix::eye();
     reset
         .block_mut_at::<3, 3, { ErrorIndex::ATTITUDE }, { ErrorIndex::ATTITUDE }>()
-        .copy_from(&left_jacobian(correction.segment_at::<3, { ErrorIndex::ATTITUDE }>()));
+        .copy_from(&left_jacobian(
+            correction.segment_at::<3, { ErrorIndex::ATTITUDE }>(),
+        ));
     reset
         .block_mut_at::<3, 3, { ErrorIndex::MOUNT }, { ErrorIndex::MOUNT }>()
-        .copy_from(&left_jacobian(correction.segment_at::<3, { ErrorIndex::MOUNT }>()));
+        .copy_from(&left_jacobian(
+            correction.segment_at::<3, { ErrorIndex::MOUNT }>(),
+        ));
     reset
 }
 

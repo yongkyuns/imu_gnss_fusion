@@ -3,19 +3,19 @@
 use super::config::{ConfigError, FilterConfig, MeasurementCovariance};
 use super::covariance::{NumericalError, Udu};
 use super::estimation::{self, JointFactor, MeasurementKind, UpdateDiagnostics};
-use super::math::{EARTH_RATE, Ecef, IDENTITY3, Mat3, Ned, Position, Rotation, Vector3};
+use super::geodetic::{EARTH_RATE, Ecef, Mat3, Ned, Position};
 use super::measurement::{self, Model};
 use super::prediction::{ImuInput, Prediction};
 use super::state::{ErrorState, ModelError, NominalState};
-use stack_algebra::{MapMut, Matrix, MatrixWrite, Vector};
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)] // Tests or unified dependencies can also link std.
+use stack_algebra::Float as _;
+use stack_algebra::robotics::{Rotation, Vector3};
+use stack_algebra::{MapMut, Matrix, MatrixWrite, Vector, eye};
 
 /// Maximum common factor: prior21 + IMU6 + four Gauss nodes*latent7 + receiver6
 /// + constraint4. None of these temporary noise coordinates are filter states.
 pub const FACTOR_COLUMNS: usize = 65;
-// Without a receiver fix there are two quadrature nodes, four constraint
-// rows, and no receiver-noise columns.
-const IMU_FACTOR_COLUMNS: usize = 21 + 6 + 2 * 7 + 4;
-const IMU_OBSERVATION_ROWS: usize = 4;
 
 /// Initialization lifecycle status. Both phases condition the same complete
 /// joint state on all accepted observations; phase never masks gain entries.
@@ -62,7 +62,7 @@ impl VelocityProjection {
     }
     pub(crate) fn matrix(self) -> Mat3 {
         match self {
-            Self::Ecef => IDENTITY3,
+            Self::Ecef => eye!(3),
             Self::HorizontalNed(q) => {
                 let mut projection = q.matrix();
                 projection
@@ -74,7 +74,10 @@ impl VelocityProjection {
         }
     }
     fn apply(self, model: &mut Model<6>) {
-        if self.dimensions() == 0 {
+        if matches!(self, Self::Ecef) {
+            return;
+        }
+        if matches!(self, Self::Unavailable) {
             *model.value.segment_mut_at::<3, 3>() = Vector::<3, f64>::zeros();
             model
                 .h
@@ -317,6 +320,12 @@ impl NavigationFilter {
         })
     }
 
+    // Share one conditioning implementation across all navigation intervals.
+    #[inline(never)]
+    #[expect(
+        clippy::op_ref,
+        reason = "borrow large Copy matrices to avoid transient input storage"
+    )]
     fn condition(
         &self,
         prediction: &Prediction,
@@ -324,40 +333,10 @@ impl NavigationFilter {
         gnss_offset: Option<f32>,
         measured_aperture_s: f32,
     ) -> Result<estimation::Correction<0>, FilterError> {
-        if observations.gnss.is_some() {
-            self.condition_with_capacity::<FACTOR_COLUMNS, { estimation::MAX_JOINT_ROWS }>(
-                prediction,
-                observations,
-                gnss_offset,
-                measured_aperture_s,
-            )
-        } else {
-            self.condition_with_capacity::<IMU_FACTOR_COLUMNS, IMU_OBSERVATION_ROWS>(
-                prediction,
-                observations,
-                None,
-                measured_aperture_s,
-            )
-        }
-    }
-
-    // Keep the large receiver workspace out of the common IMU-only stack frame.
-    #[inline(never)]
-    #[expect(
-        clippy::op_ref,
-        reason = "borrow large Copy matrices to avoid transient input storage"
-    )]
-    fn condition_with_capacity<const C: usize, const R: usize>(
-        &self,
-        prediction: &Prediction,
-        observations: Observations,
-        gnss_offset: Option<f32>,
-        measured_aperture_s: f32,
-    ) -> Result<estimation::Correction<0>, FilterError> {
-        let mut joint = JointFactor::<C, R>::zero();
+        let mut joint = JointFactor::<FACTOR_COLUMNS>::zero();
         let prior = self.covariance.square_root();
         let white = self.config.noise.imu.factor();
-        let mean_scale = 1.0 / crate::float::sqrtf(measured_aperture_s);
+        let mean_scale = 1.0 / measured_aperture_s.sqrt();
         // Only position, velocity and attitude evolve in the deterministic
         // transition. Preserve every prior column, including correlations with
         // calibration states, while copying the twelve identity rows directly.
@@ -453,7 +432,7 @@ impl NavigationFilter {
             gnss_offset,
             &gnss_local_h,
         )?;
-        let integral_scale = crate::float::sqrtf(prediction.dt);
+        let integral_scale = prediction.dt.sqrt();
         for (first, factor) in [
             (0, self.config.noise.rear_axle.factor()),
             (2, self.config.noise.gyro_turn.factor()),
@@ -497,8 +476,8 @@ impl NavigationFilter {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn append_row<const M: usize, const C: usize, const R: usize>(
-    joint: &mut JointFactor<C, R>,
+fn append_row<const M: usize>(
+    joint: &mut JointFactor<FACTOR_COLUMNS>,
     model: &Model<M>,
     axis: usize,
     residual: f32,
@@ -536,8 +515,12 @@ fn append_row<const M: usize, const C: usize, const R: usize>(
 
 /// Positive second-order frozen-system quadrature. Partitioning at the receiver
 /// epoch preserves the clock/bias chronology and every shared latent column.
-fn append_latent<const C: usize, const R: usize>(
-    joint: &mut JointFactor<C, R>,
+#[expect(
+    clippy::op_ref,
+    reason = "borrow shared quadrature vectors without copying their storage"
+)]
+fn append_latent(
+    joint: &mut JointFactor<FACTOR_COLUMNS>,
     prediction: &Prediction,
     config: &FilterConfig,
     constraint_rows: [Option<usize>; 4],
@@ -580,7 +563,7 @@ fn append_latent<const C: usize, const R: usize>(
         if hi <= lo {
             continue;
         }
-        let scale = crate::float::sqrtf((hi - lo) * 0.5);
+        let scale = ((hi - lo) * 0.5).sqrt();
         for node in [0.211_324_87_f32, 0.788_675_1_f32] {
             nodes[node_count] = (lo + node * (hi - lo), scale);
             node_count += 1;
@@ -663,50 +646,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn imu_only_workspace_matches_full_capacity() {
-        let mut values = [0.; 23];
-        values[0] = 6_378_137.;
-        values[3..6].copy_from_slice(&[1., 4., 0.2]);
-        values[6] = 1.;
-        values[16] = 1.;
-        let state = NominalState::from_array(values).unwrap();
-        let input = ImuInput {
-            specific_force: Vector3::new(9.8, 0.1, -0.2),
-            angular_rate: Vector3::new(0.01, 0.02, 0.2),
+    fn velocity_projection_preserves_ecef_and_selects_observed_rows() {
+        let original = Model::<6> {
+            value: Vector::from_fn(|r, _| r as f64 + 1.),
+            h: Matrix::from_fn(|r, c| (r * 21 + c + 1) as f32),
+            d: Matrix::from_fn(|r, c| (r * 6 + c + 1) as f32),
         };
-        let config = crate::Config::default().filter;
-        let prior = Udu::from_diagonal(Vector::from_array([0.1; 21])).unwrap();
-        let filter = NavigationFilter::new(config, state, prior, 0.).unwrap();
-        let prediction = Prediction::new(&state, input, 0.01).unwrap();
-        for (rear_axle, gyro_turn) in [(false, false), (true, false), (false, true), (true, true)]
-        {
-            let observations = Observations {
-                gnss: None,
-                constraints: ConstraintValidity {
-                    rear_axle,
-                    gyro_turn,
-                },
-            };
-            let small = filter
-                .condition(&prediction, observations, None, 0.01)
-                .unwrap();
-            let full = filter
-                .condition_with_capacity::<FACTOR_COLUMNS, { estimation::MAX_JOINT_ROWS }>(
-                    &prediction,
-                    observations,
-                    None,
-                    0.01,
-                )
-                .unwrap();
-            assert_eq!(small.estimate.delta, full.estimate.delta);
-            assert_eq!(
-                small.estimate.covariance.to_covariance(),
-                full.estimate.covariance.to_covariance()
-            );
-            assert_eq!(
-                small.diagnostics.accepted_rows,
-                full.diagnostics.accepted_rows
-            );
+        let mut ecef = original;
+        VelocityProjection::Ecef.apply(&mut ecef);
+        assert_eq!(ecef.value, original.value);
+        assert_eq!(ecef.h, original.h);
+        assert_eq!(ecef.d, original.d);
+
+        for (projection, retained) in [
+            (VelocityProjection::HorizontalNed(Rotation::identity()), 5),
+            (VelocityProjection::Unavailable, 3),
+        ] {
+            let mut projected = original;
+            projection.apply(&mut projected);
+            for r in 0..6 {
+                assert_eq!(
+                    projected.value[r],
+                    if r < retained { original.value[r] } else { 0. }
+                );
+                for c in 0..21 {
+                    assert_eq!(
+                        projected.h[(r, c)],
+                        if r < retained { original.h[(r, c)] } else { 0. }
+                    );
+                }
+                for c in 0..6 {
+                    assert_eq!(
+                        projected.d[(r, c)],
+                        if r < retained { original.d[(r, c)] } else { 0. }
+                    );
+                }
+            }
         }
     }
 }

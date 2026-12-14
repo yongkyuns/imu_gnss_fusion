@@ -6,6 +6,8 @@
 //! Rotations use OAN C_ab (b to a), sensor s and car c (forward/right/down).
 //! Standard target math is enabled by default. Bare-metal consumers must select
 //! `portable-math` explicitly when disabling the default `std` feature.
+//! Navigation uses primitive floating-point methods; the portable build imports
+//! the shared algebra `Float` trait for operations unavailable in `core`.
 #![no_std]
 #![allow(clippy::needless_range_loop)]
 
@@ -16,7 +18,6 @@ extern crate std;
 compile_error!("select the default `std` math backend or explicitly enable `portable-math`");
 
 pub mod diagnostics;
-mod float;
 mod fusion;
 mod fusion_types;
 pub mod navigation;

@@ -8,8 +8,13 @@ pub mod gravity;
 pub mod gyro_turn;
 pub mod rear_axle;
 
-use super::{math::*, prediction::ImuInput, state::NominalState};
-use stack_algebra::vector;
+use super::{
+    geodetic::{Car, EARTH_RATE, Ecef, Mat3, Sensor},
+    prediction::ImuInput,
+    state::NominalState,
+};
+use stack_algebra::robotics::{RotationMatrix, Vector3, skew};
+use stack_algebra::{Matrix, Vector, vector};
 
 pub use gnss_position::antenna_position;
 pub use gnss_velocity::antenna_velocity;

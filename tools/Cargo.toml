@@ -11,7 +11,7 @@ default-run = "visualizer"
 portable-math = ["sensor_fusion/portable-math"]
 
 [dependencies]
-stack-algebra = { git = "https://github.com/yongkyuns/stack-algebra", rev = "49a58235b972fd2e2e168e8d41130f5b968b5d48", default-features = false, features = ["robotics"] }
+stack-algebra = { git = "https://github.com/yongkyuns/stack-algebra", rev = "2d3feb39a7fce30ee92b1bacf58b431aa3217ac6", default-features = false, features = ["robotics"] }
 anyhow = "1"
 clap = { version = "4.5", features = ["derive"] }
 eframe = { version = "0.33.3", default-features = false, features = [
