@@ -7,6 +7,9 @@ use super::math::{EARTH_RATE, Ecef, IDENTITY3, Mat3, Ned, Position, Rotation, Ve
 use super::measurement::{self, Model};
 use super::prediction::{ImuInput, Prediction};
 use super::state::{ErrorState, ModelError, NominalState};
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)] // Tests or unified dependencies can also link std.
+use stack_algebra::Float as _;
 use stack_algebra::{MapMut, Matrix, MatrixWrite, Vector, matmul_view_into, matvec_view};
 
 /// Maximum common factor: prior21 + IMU6 + four Gauss nodes*latent7 + receiver6
@@ -323,7 +326,7 @@ impl NavigationFilter {
         let mut joint = JointFactor::<FACTOR_COLUMNS>::zero();
         let prior = self.covariance.square_root();
         let white = self.config.noise.imu.factor();
-        let mean_scale = 1.0 / crate::float::sqrtf(measured_aperture_s);
+        let mean_scale = 1.0 / measured_aperture_s.sqrt();
         // Only position, velocity and attitude evolve in the deterministic
         // transition. Preserve every prior column, including correlations with
         // calibration states, while copying the twelve identity rows directly.
@@ -426,7 +429,7 @@ impl NavigationFilter {
             gnss_offset,
             gnss_local_h,
         )?;
-        let integral_scale = crate::float::sqrtf(prediction.dt);
+        let integral_scale = prediction.dt.sqrt();
         for (first, factor) in [
             (0, self.config.noise.rear_axle.factor()),
             (2, self.config.noise.gyro_turn.factor()),
@@ -576,7 +579,7 @@ fn append_latent(
         if hi <= lo {
             continue;
         }
-        let scale = crate::float::sqrtf((hi - lo) * 0.5);
+        let scale = ((hi - lo) * 0.5).sqrt();
         for node in [0.211_324_87_f32, 0.788_675_1_f32] {
             let impulse = lo + node * (hi - lo);
             let remaining = prediction.dt - impulse;

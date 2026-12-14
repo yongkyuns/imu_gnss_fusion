@@ -10,6 +10,9 @@ use crate::navigation::{
     self, ConstraintValidity, GnssObservation, ImuInterval, MeasurementCovariance,
     NavigationFilter, NominalState, Observations, Phase, StepReport,
 };
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)] // Tests or unified dependencies can also link std.
+use stack_algebra::Float as _;
 use stack_algebra::robotics::Point3;
 use stack_algebra::{Factor, Matrix, MatrixWrite, Vector, matmul_view_into, vector};
 
@@ -488,8 +491,7 @@ impl SensorFusion {
                     // combined uncertainty without assuming independence.
                     let lower_rate = (*model.value.at::<0, 0>() as f32).abs()
                         - policy.turn_confidence_sigma
-                            * (crate::float::sqrtf(state_variance)
-                                + crate::float::sqrtf(mean_variance));
+                            * (state_variance.sqrt() + mean_variance.sqrt());
                     self.turn_qualification = TurnQualification {
                         qualified: lower_rate >= policy.min_turn_rate_radps,
                         ..TurnQualification::default()
@@ -1020,7 +1022,7 @@ impl SensorFusion {
         let base = prior.square_root();
         let receiver = observation.covariance.factor();
         let imu_noise = self.config.filter.noise.imu.factor();
-        let mean_scale = 1. / crate::float::sqrtf(startup_imu.measured_aperture_s);
+        let mean_scale = 1. / startup_imu.measured_aperture_s.sqrt();
         let mut factor = Factor::<21, 33>::zero();
         matmul_view_into(&map, &base, &mut factor.block_mut_at::<21, 21, 0, 0>());
         factor
@@ -1164,14 +1166,14 @@ fn stationary_gyro_compatible(
     next: GravityWindow,
     config: &Config,
 ) -> bool {
-    let mean_scale = crate::float::sqrtf(1. / previous.duration_s + 1. / next.duration_s);
+    let mean_scale = (1. / previous.duration_s + 1. / next.duration_s).sqrt();
     let center_spacing =
         (next.end_s - previous.end_s) as f32 + 0.5 * (previous.duration_s - next.duration_s);
     let bias_span = center_spacing - (previous.duration_s + next.duration_s) / 6.;
     if !bias_span.is_finite() || bias_span < 0. {
         return false;
     }
-    let bias_scale = crate::float::sqrtf(bias_span);
+    let bias_scale = bias_span.sqrt();
     let imu = config.filter.noise.imu.factor();
     let bias_clock = config.filter.noise.bias_clock.factor();
     let mut rows = Factor::<3, 13>::zero();
@@ -1199,7 +1201,7 @@ fn stationary_gnss(sample: GnssSample, limit: f32) -> bool {
     speed.is_finite() && speed <= limit
 }
 fn max_sigma(v: &[f32]) -> f32 {
-    crate::float::sqrtf(v.iter().copied().fold(0., f32::max))
+    v.iter().copied().fold(0., f32::max).sqrt()
 }
 fn numeric(e: navigation::covariance::NumericalError) -> RuntimeError {
     RuntimeError::Filter(navigation::FilterError::Numerical(e))

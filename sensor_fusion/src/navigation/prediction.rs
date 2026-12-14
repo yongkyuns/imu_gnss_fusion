@@ -9,6 +9,9 @@ use super::measurement::{self, Geometry, Model};
 use super::state::{
     ErrorMatrix, ErrorState, InputJacobian, ModelError, NominalState, StoredDirection,
 };
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)] // Tests or unified dependencies can also link std.
+use stack_algebra::Float as _;
 use stack_algebra::Quaternion;
 
 // Only position, velocity and the sensor quaternion have continuous dynamics.
@@ -265,7 +268,7 @@ pub fn gravity(position: Position<Ecef>) -> (Vector3<Ecef>, Mat3) {
     const OMEGA: f32 = 7.292_115e-5;
     // Position remains f64; this smooth local field uses normalized f32 values.
     let x: Vector<3> = position.into_vector().cast();
-    let inverse_radius = 1. / crate::float::sqrtf(x.dot(&x));
+    let inverse_radius = 1. / x.dot(&x).sqrt();
     let u = x * inverse_radius;
     let radial_gravity = MU * inverse_radius * inverse_radius;
     let gradient_scale = radial_gravity * inverse_radius;

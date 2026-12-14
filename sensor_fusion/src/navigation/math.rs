@@ -2,6 +2,11 @@
 //!
 //! Reusable vectors, rotations and rotation calculus come from stack-algebra.
 
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)] // Tests or unified dependencies can also link std.
+use stack_algebra::Float as _;
+use stack_algebra::hypot_f32;
+
 pub use stack_algebra::robotics::{
     QuaternionNormalization, Rotation, Vector3, left_jacobian, left_lift, left_project,
     quaternion_product, rotation_derivative, rotation_matrix, rotation_vector_quaternion, skew,
@@ -44,15 +49,9 @@ pub fn geodetic_to_ecef(
     {
         return None;
     }
-    let (slat, clat) = (
-        crate::float::sin(latitude_rad),
-        crate::float::cos(latitude_rad),
-    );
-    let (slon, clon) = (
-        crate::float::sin(longitude_rad),
-        crate::float::cos(longitude_rad),
-    );
-    let n = WGS84_A / crate::float::sqrt(1. - WGS84_E2 * slat * slat);
+    let (slat, clat) = (latitude_rad.sin(), latitude_rad.cos());
+    let (slon, clon) = (longitude_rad.sin(), longitude_rad.cos());
+    let n = WGS84_A / (1. - WGS84_E2 * slat * slat).sqrt();
     let p = Position::from_array([
         (n + height_m) * clat * clon,
         (n + height_m) * clat * slon,
@@ -68,7 +67,7 @@ pub fn ecef_to_geodetic(position: Position<Ecef>) -> Option<[f64; 3]> {
         return None;
     }
     let [x, y, z] = position.into_array();
-    let p = crate::float::hypot(x, y);
+    let p = x.hypot(y);
     if p == 0. {
         if z == 0. {
             return None;
@@ -79,19 +78,19 @@ pub fn ecef_to_geodetic(position: Position<Ecef>) -> Option<[f64; 3]> {
             z.abs() - WGS84_A * (1. - WGS84_F),
         ]);
     }
-    let mut latitude = crate::float::atan2(z, p * (1. - WGS84_E2));
+    let mut latitude = z.atan2(p * (1. - WGS84_E2));
     // Fixed work and a bounded error for the terrestrial navigation domain.
     // Latitude iteration has contraction approximately e^2 near the surface.
     for _ in 0..8 {
-        let sin_latitude = crate::float::sin(latitude);
-        let n = WGS84_A / crate::float::sqrt(1. - WGS84_E2 * sin_latitude * sin_latitude);
-        latitude = crate::float::atan2(z + WGS84_E2 * n * sin_latitude, p);
+        let sin_latitude = latitude.sin();
+        let n = WGS84_A / (1. - WGS84_E2 * sin_latitude * sin_latitude).sqrt();
+        latitude = (z + WGS84_E2 * n * sin_latitude).atan2(p);
     }
-    let (s, c) = (crate::float::sin(latitude), crate::float::cos(latitude));
-    let n = WGS84_A / crate::float::sqrt(1. - WGS84_E2 * s * s);
+    let (s, c) = (latitude.sin(), latitude.cos());
+    let n = WGS84_A / (1. - WGS84_E2 * s * s).sqrt();
     // Projection along the ellipsoid normal remains well behaved at the poles.
     let height = p * c + z * s - n * (1. - WGS84_E2 * s * s);
-    let result = [latitude, crate::float::atan2(y, x), height];
+    let result = [latitude, y.atan2(x), height];
     result.iter().all(|x| x.is_finite()).then_some(result)
 }
 
@@ -103,14 +102,8 @@ pub fn ned_to_ecef(latitude_rad: f64, longitude_rad: f64) -> Option<Rotation<Ece
     {
         return None;
     }
-    let (slat, clat) = (
-        crate::float::sin(latitude_rad) as f32,
-        crate::float::cos(latitude_rad) as f32,
-    );
-    let (slon, clon) = (
-        crate::float::sin(longitude_rad) as f32,
-        crate::float::cos(longitude_rad) as f32,
-    );
+    let (slat, clat) = (latitude_rad.sin() as f32, latitude_rad.cos() as f32);
+    let (slon, clon) = (longitude_rad.sin() as f32, longitude_rad.cos() as f32);
     Rotation::from_matrix(Matrix::from_rows([
         [-slat * clon, -slon, -clat * clon],
         [-slat * slon, clon, -clat * slon],
@@ -129,8 +122,8 @@ pub fn gravity_alignment(
         return None;
     }
     let down = -specific_force.normalized()?;
-    let roll = crate::float::atan2f(down.y, down.z);
-    let pitch = crate::float::atan2f(-down.x, crate::float::hypotf(down.y, down.z));
+    let roll = down.y.atan2(down.z);
+    let pitch = (-down.x).atan2(hypot_f32(down.y, down.z));
     let qz = rotation_vector_quaternion(&Vector::from_array([0., 0., sensor_yaw_rad]));
     let qy = rotation_vector_quaternion(&Vector::from_array([0., pitch, 0.]));
     let qx = rotation_vector_quaternion(&Vector::from_array([roll, 0., 0.]));
