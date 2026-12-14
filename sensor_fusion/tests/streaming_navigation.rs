@@ -5,7 +5,7 @@
 //! generated physical motion; true rotations are used only for assertions.
 
 use sensor_fusion::navigation::covariance::Udu;
-use sensor_fusion::navigation::math::{self, Car, Ecef, Ned, Rotation, Sensor, Vector3};
+use sensor_fusion::navigation::geodetic::{self, Car, Ecef, Ned, Rotation, Sensor, Vector3};
 use sensor_fusion::navigation::prediction::{self, ImuInput};
 use sensor_fusion::navigation::{
     ConstraintValidity, GnssObservation, ImuInterval, MeasurementCovariance, NavigationFilter,
@@ -32,9 +32,9 @@ fn fixture(
     config.filter.noise.bias_clock =
         SpectralDensity::diagonal(Vector::from_array([0.; 7])).unwrap();
     config.filter.calibration.time_offset = false;
-    let q_en = math::ned_to_ecef(0., 0.).unwrap();
+    let q_en = geodetic::ned_to_ecef(0., 0.).unwrap();
     let state = NominalState {
-        x_e: math::geodetic_to_ecef(0., 0., 0.).unwrap(),
+        x_e: geodetic::geodetic_to_ecef(0., 0., 0.).unwrap(),
         v_e: Vector3::from_array([0.; 3]),
         q_es: q_en.compose(&Rotation::<Ned, Sensor>::identity()),
         b_f: Vector3::from_array([0.; 3]),
@@ -49,7 +49,7 @@ fn fixture(
             .q_es
             .inverse()
             .rotate(-prediction::gravity(state.x_e).0),
-        angular_rate: state.q_es.inverse().rotate(math::EARTH_RATE),
+        angular_rate: state.q_es.inverse().rotate(geodetic::EARTH_RATE),
     };
     let mut variance = [1e-6; 21];
     variance[..3].fill(4.);
@@ -87,7 +87,8 @@ fn fix(t_s: f64) -> GnssSample {
 }
 
 fn receiver(sample: GnssSample) -> GnssObservation {
-    let q_en = math::ned_to_ecef(sample.lat_deg.to_radians(), sample.lon_deg.to_radians()).unwrap();
+    let q_en =
+        geodetic::ned_to_ecef(sample.lat_deg.to_radians(), sample.lon_deg.to_radians()).unwrap();
     let c = q_en.matrix();
     let mut covariance = [[0.; 6]; 6];
     for (base, sigma) in [(0, sample.pos_std_m), (3, sample.vel_std_mps)] {
@@ -104,7 +105,7 @@ fn receiver(sample: GnssSample) -> GnssObservation {
     GnssObservation {
         velocity_projection: sensor_fusion::navigation::VelocityProjection::Ecef,
         stamp_s: sample.t_s,
-        position_e: math::geodetic_to_ecef(
+        position_e: geodetic::geodetic_to_ecef(
             sample.lat_deg.to_radians(),
             sample.lon_deg.to_radians(),
             sample.height_m,
@@ -601,7 +602,7 @@ fn local_bootstrap_with_velocity(
     ]))
     .unwrap();
     truth.q_cs = Rotation::new([(tilt / 2.).cos(), (tilt / 2.).sin(), 0., 0.]).unwrap();
-    truth.q_es = math::ned_to_ecef(0., 0.)
+    truth.q_es = geodetic::ned_to_ecef(0., 0.)
         .unwrap()
         .compose(&Rotation::<Ned, Car>::identity())
         .compose(&truth.q_cs);
@@ -610,7 +611,7 @@ fn local_bootstrap_with_velocity(
             .q_es
             .inverse()
             .rotate(-prediction::gravity(truth.x_e).0),
-        angular_rate: truth.q_es.inverse().rotate(math::EARTH_RATE),
+        angular_rate: truth.q_es.inverse().rotate(geodetic::EARTH_RATE),
     };
     let mut stream = SensorFusion::with_config(config).unwrap();
     let mut initial_fix = fix(f64::from(config.initialization.delay_s));
@@ -650,7 +651,7 @@ fn stationary_bootstrap_honors_manual_considered_calibration_means_and_uncertain
     config.filter.calibration.accelerometer_correction = false;
     let tilt = 0.08_f32;
     truth.q_cs = Rotation::new([(tilt / 2.).cos(), (tilt / 2.).sin(), 0., 0.]).unwrap();
-    truth.q_es = math::ned_to_ecef(0., 0.)
+    truth.q_es = geodetic::ned_to_ecef(0., 0.)
         .unwrap()
         .compose(&Rotation::<Ned, Car>::identity())
         .compose(&truth.q_cs);
@@ -659,7 +660,7 @@ fn stationary_bootstrap_honors_manual_considered_calibration_means_and_uncertain
             .q_es
             .inverse()
             .rotate(-prediction::gravity(truth.x_e).0),
-        angular_rate: truth.q_es.inverse().rotate(math::EARTH_RATE),
+        angular_rate: truth.q_es.inverse().rotate(geodetic::EARTH_RATE),
     };
     let mut stream = SensorFusion::with_config(config).unwrap();
     assert_eq!(stream.process_gnss(fix(0.)).error, None);
@@ -701,7 +702,7 @@ fn delayed_heading_selects_a_recent_disjoint_gravity_window_after_history_wraps(
         1e-6, 1e-6, 1e-6, 2.5e-5, 2.5e-5, 2.5e-5,
     ]))
     .unwrap();
-    let q_en = math::ned_to_ecef(0., 0.).unwrap();
+    let q_en = geodetic::ned_to_ecef(0., 0.).unwrap();
     let mut stream = SensorFusion::with_config(config).unwrap();
     assert_eq!(stream.process_gnss(fix(0.)).error, None);
     for step in 0..=2000 {
@@ -710,7 +711,7 @@ fn delayed_heading_selects_a_recent_disjoint_gravity_window_after_history_wraps(
         let q_ns =
             Rotation::<Ned, Sensor>::new([(roll / 2.).cos(), (roll / 2.).sin(), 0., 0.]).unwrap();
         let q_es = q_en.compose(&q_ns);
-        let mut angular_rate = q_es.inverse().rotate(math::EARTH_RATE);
+        let mut angular_rate = q_es.inverse().rotate(geodetic::EARTH_RATE);
         angular_rate[0] += rate;
         let input = ImuInput {
             specific_force: q_es.inverse().rotate(-prediction::gravity(truth.x_e).0),
@@ -769,7 +770,7 @@ fn detected_motion_clears_completed_and_partial_startup_windows() {
     };
     assert_eq!(stream.process_imu(imu(0.05, motion)).error, None);
     truth.q_cs = Rotation::new([(0.08_f32 / 2.).cos(), (0.08_f32 / 2.).sin(), 0., 0.]).unwrap();
-    truth.q_es = math::ned_to_ecef(0., 0.)
+    truth.q_es = geodetic::ned_to_ecef(0., 0.)
         .unwrap()
         .compose(&Rotation::<Ned, Car>::identity())
         .compose(&truth.q_cs);
@@ -778,7 +779,7 @@ fn detected_motion_clears_completed_and_partial_startup_windows() {
             .q_es
             .inverse()
             .rotate(-prediction::gravity(truth.x_e).0),
-        angular_rate: truth.q_es.inverse().rotate(math::EARTH_RATE),
+        angular_rate: truth.q_es.inverse().rotate(geodetic::EARTH_RATE),
     };
     for time in [0.06, 0.07] {
         assert_eq!(stream.process_imu(imu(time, tilted)).error, None);
@@ -796,7 +797,7 @@ fn detected_motion_clears_completed_and_partial_startup_windows() {
     sample.t_s = 0.09;
     assert_eq!(stream.process_gnss(sample).error, None);
     let state = stream.navigation().expect("new qualified window").state();
-    let c_ns = math::ned_to_ecef(0., 0.)
+    let c_ns = geodetic::ned_to_ecef(0., 0.)
         .unwrap()
         .inverse()
         .compose(&state.q_es)
@@ -1056,8 +1057,9 @@ fn horizontal_rank_two_correlated_covariance_is_supported_away_from_axis_alignme
     let (config, mut state, prior, _) = fixture(0., 0., 0.);
     let latitude = 43.64_f64;
     let longitude = -79.3_f64;
-    state.x_e = math::geodetic_to_ecef(latitude.to_radians(), longitude.to_radians(), 0.).unwrap();
-    state.q_es = math::ned_to_ecef(latitude.to_radians(), longitude.to_radians())
+    state.x_e =
+        geodetic::geodetic_to_ecef(latitude.to_radians(), longitude.to_radians(), 0.).unwrap();
+    state.q_es = geodetic::ned_to_ecef(latitude.to_radians(), longitude.to_radians())
         .unwrap()
         .compose(&Rotation::<Ned, Sensor>::identity());
     let raw = ImuInput {
@@ -1065,7 +1067,7 @@ fn horizontal_rank_two_correlated_covariance_is_supported_away_from_axis_alignme
             .q_es
             .inverse()
             .rotate(-prediction::gravity(state.x_e).0),
-        angular_rate: state.q_es.inverse().rotate(math::EARTH_RATE),
+        angular_rate: state.q_es.inverse().rotate(geodetic::EARTH_RATE),
     };
     let mut sample = fix(0.01);
     sample.lat_deg = latitude;
@@ -1129,7 +1131,7 @@ fn horizontal_velocity_gate_uses_two_degrees_of_freedom() {
             Observations::default(),
         )
         .unwrap();
-    let q_ne = math::ned_to_ecef(0., 0.).unwrap().inverse();
+    let q_ne = geodetic::ned_to_ecef(0., 0.).unwrap().inverse();
     let c_ne = q_ne.matrix();
     let north = core::array::from_fn::<_, 3, _>(|c| c_ne[(0, c)]);
     let covariance = predicted.covariance().to_covariance();
@@ -1162,20 +1164,21 @@ fn straight_alignment_sample(
     heading: f32,
     mount: Rotation<Car, Sensor>,
 ) -> (ImuSample, GnssSample, Rotation<Ecef, Sensor>) {
-    let start = math::geodetic_to_ecef(43_f64.to_radians(), -79_f64.to_radians(), 150.).unwrap();
-    let q_en = math::ned_to_ecef(43_f64.to_radians(), -79_f64.to_radians()).unwrap();
+    let start =
+        geodetic::geodetic_to_ecef(43_f64.to_radians(), -79_f64.to_radians(), 150.).unwrap();
+    let q_en = geodetic::ned_to_ecef(43_f64.to_radians(), -79_f64.to_radians()).unwrap();
     let q_nc =
         Rotation::<Ned, Car>::new([(heading / 2.).cos(), 0., 0., (heading / 2.).sin()]).unwrap();
     let q_ec = q_en.compose(&q_nc);
     let q_es = q_ec.compose(&mount);
     let forward = q_ec.rotate(Vector3::new(1., 0., 0.)).into_array();
     let moving = if accelerate { (time - 3.).max(0.) } else { 0. };
-    let position = math::Position::<Ecef>::from_array(core::array::from_fn(|i| {
+    let position = geodetic::Position::<Ecef>::from_array(core::array::from_fn(|i| {
         start[i] + f64::from(forward[i]) * moving * moving
     }));
     let velocity = forward.map(|x| x * (2. * moving) as f32);
-    let lla = math::ecef_to_geodetic(position).unwrap();
-    let q_ne = math::ned_to_ecef(lla[0], lla[1]).unwrap().inverse();
+    let lla = geodetic::ecef_to_geodetic(position).unwrap();
+    let q_ne = geodetic::ned_to_ecef(lla[0], lla[1]).unwrap().inverse();
     let receiver = GnssSample {
         t_s: time,
         lat_deg: lla[0].to_degrees(),
@@ -1202,14 +1205,14 @@ fn straight_alignment_sample(
     } else {
         [0.; 3]
     };
-    let gravity = prediction::gravity(math::Position::from_array(midpoint_position)).0;
-    let [wx, wy, wz] = math::EARTH_RATE.into_array();
+    let gravity = prediction::gravity(geodetic::Position::from_array(midpoint_position)).0;
+    let [wx, wy, wz] = geodetic::EARTH_RATE.into_array();
     let [vx, vy, vz] = midpoint_velocity;
     let coriolis = [wy * vz - wz * vy, wz * vx - wx * vz, wx * vy - wy * vx];
     let specific_force_e =
         core::array::from_fn(|i| acceleration[i] - gravity[i] + 2. * coriolis[i]);
     let gyro_bias = [0.001, -0.002, 0.0015];
-    let earth_s = q_es.inverse().rotate(math::EARTH_RATE);
+    let earth_s = q_es.inverse().rotate(geodetic::EARTH_RATE);
     let raw = ImuSample {
         t_s: time,
         accel_mps2: q_es.inverse().rotate(Vector3::from_array(specific_force_e)),
@@ -1365,7 +1368,7 @@ fn gyro_turn_requires_observable_sustained_rotation_before_conditioning_mount_ti
     diagonal[18..21].fill(0.);
     let prior = Udu::from_diagonal(Vector::from_array(diagonal)).unwrap();
     let mut stream = SensorFusion::from_prior(config, truth, prior, 0.).unwrap();
-    let q_en = math::ned_to_ecef(0., 0.).unwrap();
+    let q_en = geodetic::ned_to_ecef(0., 0.).unwrap();
     let mut seed = 0x3dd9_7b2a_840f_681c;
     let noise_std = (config.filter.noise.imu.intensity()[(3, 3)] / dt as f32).sqrt();
     let mut quiet_rows = 0;
@@ -1377,7 +1380,7 @@ fn gyro_turn_requires_observable_sustained_rotation_before_conditioning_mount_ti
         let q_es = q_en.compose(
             &Rotation::<Ned, Sensor>::new([(yaw / 2.).cos(), 0., 0., (yaw / 2.).sin()]).unwrap(),
         );
-        let mut gyro = q_es.inverse().rotate(math::EARTH_RATE).into_array();
+        let mut gyro = q_es.inverse().rotate(geodetic::EARTH_RATE).into_array();
         if time > 10. {
             gyro[2] += 0.15;
         }

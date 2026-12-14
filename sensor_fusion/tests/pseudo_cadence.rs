@@ -2,7 +2,7 @@
 use core::num::NonZeroU16;
 use sensor_fusion::Config;
 use sensor_fusion::navigation::covariance::Udu;
-use sensor_fusion::navigation::math::{EARTH_RATE, Vector3};
+use sensor_fusion::navigation::geodetic::{EARTH_RATE, Vector3};
 use sensor_fusion::navigation::prediction::{self, ImuInput};
 use sensor_fusion::navigation::{
     ConstraintValidity, FilterConfig, FilterError, GnssObservation, ImuInterval,

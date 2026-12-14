@@ -1,0 +1,467 @@
+[
+  {
+    "profile": "kernel",
+    "operation": "Prediction::new",
+    "baseline_median_us": 2.502727,
+    "candidate_median_us": 2.2509105,
+    "percent_change": -10.061684714313635,
+    "baseline_range_us": [
+      2.420418,
+      4.054157
+    ],
+    "candidate_range_us": [
+      2.023735,
+      2.35895
+    ],
+    "baseline_round_medians_us": [
+      2.420418,
+      2.512784,
+      2.465558,
+      4.054157,
+      2.722986,
+      2.49267
+    ],
+    "candidate_round_medians_us": [
+      2.262227,
+      2.023735,
+      2.146693,
+      2.312723,
+      2.35895,
+      2.239594
+    ]
+  },
+  {
+    "profile": "kernel",
+    "operation": "Prediction::dense",
+    "baseline_median_us": 1.991129,
+    "candidate_median_us": 2.0304335,
+    "percent_change": 1.9739805909109842,
+    "baseline_range_us": [
+      1.875823,
+      2.202983
+    ],
+    "candidate_range_us": [
+      1.992303,
+      2.102787
+    ],
+    "baseline_round_medians_us": [
+      2.049792,
+      2.202983,
+      1.875823,
+      1.932466,
+      2.101188,
+      1.901036
+    ],
+    "candidate_round_medians_us": [
+      2.102787,
+      2.088663,
+      2.024926,
+      2.005045,
+      1.992303,
+      2.035941
+    ]
+  },
+  {
+    "profile": "kernel",
+    "operation": "Prediction::integrated_constraints",
+    "baseline_median_us": 1.3966015,
+    "candidate_median_us": 1.364161,
+    "percent_change": -2.3228172102063516,
+    "baseline_range_us": [
+      1.350655,
+      1.818786
+    ],
+    "candidate_range_us": [
+      1.330848,
+      1.463831
+    ],
+    "baseline_round_medians_us": [
+      1.409479,
+      1.57951,
+      1.383724,
+      1.818786,
+      1.350655,
+      1.382577
+    ],
+    "candidate_round_medians_us": [
+      1.463831,
+      1.352777,
+      1.330848,
+      1.364738,
+      1.363584,
+      1.391911
+    ]
+  },
+  {
+    "profile": "kernel",
+    "operation": "MotionAlignment::propagate",
+    "baseline_median_us": 7.683439,
+    "candidate_median_us": 7.6225165,
+    "percent_change": -0.7929066658822981,
+    "baseline_range_us": [
+      7.087015,
+      8.365828
+    ],
+    "candidate_range_us": [
+      6.969749,
+      7.898353
+    ],
+    "baseline_round_medians_us": [
+      8.157977,
+      7.087015,
+      7.117931,
+      8.365828,
+      7.931834,
+      7.435044
+    ],
+    "candidate_round_medians_us": [
+      7.87388,
+      7.82511,
+      7.121901,
+      7.419923,
+      6.969749,
+      7.898353
+    ]
+  },
+  {
+    "profile": "kernel",
+    "operation": "Udu::factor21x41",
+    "baseline_median_us": 24.789566999999998,
+    "candidate_median_us": 25.0468425,
+    "percent_change": 1.0378378129799692,
+    "baseline_range_us": [
+      23.520392,
+      27.022615
+    ],
+    "candidate_range_us": [
+      24.335593,
+      26.231378
+    ],
+    "baseline_round_medians_us": [
+      25.851569,
+      24.112763,
+      23.520392,
+      25.466371,
+      27.022615,
+      23.932614
+    ],
+    "candidate_round_medians_us": [
+      25.920219,
+      24.946129,
+      26.231378,
+      24.810881,
+      24.335593,
+      25.147556
+    ]
+  },
+  {
+    "profile": "kernel",
+    "operation": "Udu::transform21",
+    "baseline_median_us": 43.2418605,
+    "candidate_median_us": 43.1676675,
+    "percent_change": -0.17157679882899846,
+    "baseline_range_us": [
+      41.805611,
+      45.794768
+    ],
+    "candidate_range_us": [
+      41.243883,
+      44.969443
+    ],
+    "baseline_round_medians_us": [
+      44.126252,
+      45.794768,
+      43.857057,
+      42.408002,
+      41.805611,
+      42.626664
+    ],
+    "candidate_round_medians_us": [
+      43.321198,
+      43.014137,
+      44.969443,
+      44.896975,
+      41.432535,
+      41.243883
+    ]
+  },
+  {
+    "profile": "kernel",
+    "operation": "condition0",
+    "baseline_median_us": 24.874209,
+    "candidate_median_us": 25.2912335,
+    "percent_change": 1.6765337140971948,
+    "baseline_range_us": [
+      24.433455,
+      25.493806
+    ],
+    "candidate_range_us": [
+      24.211531,
+      27.953821
+    ],
+    "baseline_round_medians_us": [
+      25.493806,
+      24.43834,
+      24.764248,
+      24.433455,
+      25.292628,
+      24.98417
+    ],
+    "candidate_round_medians_us": [
+      27.1812,
+      27.953821,
+      24.211531,
+      24.844317,
+      25.482744,
+      25.099723
+    ]
+  },
+  {
+    "profile": "kernel",
+    "operation": "condition2",
+    "baseline_median_us": 29.687419,
+    "candidate_median_us": 29.6744165,
+    "percent_change": -0.04379801423626262,
+    "baseline_range_us": [
+      29.215142,
+      30.780448
+    ],
+    "candidate_range_us": [
+      28.970323,
+      30.535471
+    ],
+    "baseline_round_medians_us": [
+      29.953246,
+      29.482851,
+      29.79636,
+      29.215142,
+      30.780448,
+      29.578478
+    ],
+    "candidate_round_medians_us": [
+      29.354249,
+      29.994584,
+      29.240349,
+      30.535471,
+      28.970323,
+      30.219275
+    ]
+  },
+  {
+    "profile": "kernel",
+    "operation": "condition4",
+    "baseline_median_us": 32.389532,
+    "candidate_median_us": 32.514969,
+    "percent_change": 0.38727635829995943,
+    "baseline_range_us": [
+      32.100269,
+      33.999408
+    ],
+    "candidate_range_us": [
+      32.206858,
+      34.221699
+    ],
+    "baseline_round_medians_us": [
+      33.999408,
+      32.100269,
+      33.470748,
+      32.300269,
+      32.442988,
+      32.336076
+    ],
+    "candidate_round_medians_us": [
+      32.551656,
+      34.221699,
+      33.674391,
+      32.478282,
+      32.419616,
+      32.206858
+    ]
+  },
+  {
+    "profile": "kernel",
+    "operation": "condition10",
+    "baseline_median_us": 55.3422675,
+    "candidate_median_us": 56.3955985,
+    "percent_change": 1.9033029320672412,
+    "baseline_range_us": [
+      54.232989,
+      56.880292
+    ],
+    "candidate_range_us": [
+      54.927349,
+      57.688306
+    ],
+    "baseline_round_medians_us": [
+      56.880292,
+      55.566346,
+      54.232989,
+      54.921993,
+      55.172365,
+      55.51217
+    ],
+    "candidate_round_medians_us": [
+      56.137989,
+      57.622156,
+      54.927349,
+      55.604941,
+      56.653208,
+      57.688306
+    ]
+  },
+  {
+    "profile": "runtime",
+    "operation": "NavigationFilter::prediction",
+    "baseline_median_us": 24.116996999999998,
+    "candidate_median_us": 22.826417,
+    "percent_change": -5.35132960376451,
+    "baseline_range_us": [
+      23.527343,
+      24.918045
+    ],
+    "candidate_range_us": [
+      22.288055,
+      28.654557
+    ],
+    "baseline_round_medians_us": [
+      24.258278,
+      24.881744,
+      24.918045,
+      23.527343,
+      23.787788,
+      23.975716
+    ],
+    "candidate_round_medians_us": [
+      28.654557,
+      22.459905,
+      22.288055,
+      22.660062,
+      23.109966,
+      22.992772
+    ]
+  },
+  {
+    "profile": "runtime",
+    "operation": "NavigationFilter::constraints_10HzGnss",
+    "baseline_median_us": 126.385786,
+    "candidate_median_us": 120.6677115,
+    "percent_change": -4.52430188628965,
+    "baseline_range_us": [
+      120.012398,
+      130.022341
+    ],
+    "candidate_range_us": [
+      117.492361,
+      126.934961
+    ],
+    "baseline_round_medians_us": [
+      127.887955,
+      120.012398,
+      130.022341,
+      124.883617,
+      122.451346,
+      127.983004
+    ],
+    "candidate_round_medians_us": [
+      123.44398,
+      124.752342,
+      117.718468,
+      126.934961,
+      117.492361,
+      117.891443
+    ]
+  },
+  {
+    "profile": "output",
+    "operation": "motion",
+    "baseline_median_us": 0.0274335,
+    "candidate_median_us": 0.0270325,
+    "percent_change": -1.4617165144804711,
+    "baseline_range_us": [
+      0.022835,
+      0.040963
+    ],
+    "candidate_range_us": [
+      0.02335,
+      0.040826
+    ],
+    "baseline_round_medians_us": [
+      0.022835,
+      0.024187,
+      0.027673,
+      0.027604,
+      0.027263,
+      0.040963
+    ],
+    "candidate_round_medians_us": [
+      0.02335,
+      0.027147,
+      0.030641,
+      0.040826,
+      0.026918,
+      0.024462
+    ]
+  },
+  {
+    "profile": "output",
+    "operation": "full_solution",
+    "baseline_median_us": 4.5100394999999995,
+    "candidate_median_us": 4.731024,
+    "percent_change": 4.899835134481645,
+    "baseline_range_us": [
+      4.378428,
+      4.691884
+    ],
+    "candidate_range_us": [
+      4.633101,
+      4.775756
+    ],
+    "baseline_round_medians_us": [
+      4.482007,
+      4.538072,
+      4.378428,
+      4.602891,
+      4.447631,
+      4.691884
+    ],
+    "candidate_round_medians_us": [
+      4.772618,
+      4.641251,
+      4.633101,
+      4.744324,
+      4.717724,
+      4.775756
+    ]
+  },
+  {
+    "profile": "output",
+    "operation": "health",
+    "baseline_median_us": 0.9027755,
+    "candidate_median_us": 0.875385,
+    "percent_change": -3.0340322704814238,
+    "baseline_range_us": [
+      0.866864,
+      0.939609
+    ],
+    "candidate_range_us": [
+      0.827493,
+      1.314608
+    ],
+    "baseline_round_medians_us": [
+      0.867855,
+      0.866864,
+      0.900586,
+      0.911121,
+      0.904965,
+      0.939609
+    ],
+    "candidate_round_medians_us": [
+      0.837041,
+      0.871381,
+      0.827493,
+      0.879389,
+      0.955706,
+      1.314608
+    ]
+  }
+]

@@ -1,0 +1,160 @@
+{
+  "baseline-final": {
+    "summary": {
+      "label": "baseline-final",
+      "allocated_sections": {
+        ".ARM.exidx": 16,
+        ".rodata": 828,
+        ".text": 218586
+      },
+      "allocated_total": 219430,
+      "elf_sha256": "3dccae6857526746f633760de6c5b7c23ded27a26c24f035e09fc1ee8734984b",
+      "allocator_symbol_count": 0,
+      "undefined_symbol_count": 0,
+      "metadata_allocated_code_identical": true,
+      "frame_count": 121,
+      "largest_function_frames": {
+        "_start": 26760,
+        "<sensor_fusion::fusion::SensorFusion>::try_manual_alignment": 22968,
+        "<sensor_fusion::navigation::filter::NavigationFilter>::condition": 21472,
+        "<sensor_fusion::navigation::initialization::motion::MotionAlignment>::finish": 11584,
+        "sensor_fusion::navigation::initialization::refine_gravity_prior_with_policy": 11528,
+        "<sensor_fusion::fusion::SensorFusion>::try_initialize": 10888,
+        "<sensor_fusion::navigation::initialization::motion::MotionAlignment>::advance": 7264,
+        "<sensor_fusion::navigation::prediction::Prediction>::new": 6384,
+        "<stack_algebra::covariance::Udu<21>>::transform": 4104,
+        "<sensor_fusion::navigation::prediction::Prediction>::linearize_at": 2784,
+        "<sensor_fusion::navigation::prediction::Prediction>::dense": 2640,
+        "<stack_algebra::covariance::Udu<21>>::from_factor_in_place::<33>": 2344
+      },
+      "limitation": "Static individual function frames; no complete call-stack high-water or physical MCU timing claim."
+    },
+    "diagnostic_code_equivalence": {
+      "identical_allocated_sections": true,
+      "normal": {
+        ".ARM.exidx": {
+          "addr": 65748,
+          "size": 16,
+          "type": 1879048193,
+          "sha256": "36848bae01140901a328290cc65fff85604afa6109c4162b3c1e5c25ac828166"
+        },
+        ".rodata": {
+          "addr": 65768,
+          "size": 828,
+          "type": 1,
+          "sha256": "0dbcae44555706ad3877a45e0b2280416c719c517f20ad6652cab83079553730"
+        },
+        ".text": {
+          "addr": 132136,
+          "size": 218586,
+          "type": 1,
+          "sha256": "04f519342a58bf4c9857e55b9345bae3ceb34c24c01bb7a813ef833535a9e467"
+        }
+      },
+      "metadata": {
+        ".ARM.exidx": {
+          "addr": 65748,
+          "size": 16,
+          "type": 1879048193,
+          "sha256": "36848bae01140901a328290cc65fff85604afa6109c4162b3c1e5c25ac828166"
+        },
+        ".rodata": {
+          "addr": 65768,
+          "size": 828,
+          "type": 1,
+          "sha256": "0dbcae44555706ad3877a45e0b2280416c719c517f20ad6652cab83079553730"
+        },
+        ".text": {
+          "addr": 132136,
+          "size": 218586,
+          "type": 1,
+          "sha256": "04f519342a58bf4c9857e55b9345bae3ceb34c24c01bb7a813ef833535a9e467"
+        }
+      }
+    },
+    "allocator_scan": {
+      "allocator_symbol_matches": [],
+      "undefined_symbols": [],
+      "scope": "Linked Thumb probe symbol scan; no physical execution or whole-program allocation-count claim."
+    }
+  },
+  "final": {
+    "summary": {
+      "label": "final",
+      "allocated_sections": {
+        ".ARM.exidx": 16,
+        ".rodata": 792,
+        ".text": 215658
+      },
+      "allocated_total": 216466,
+      "elf_sha256": "2865bae7229776ea8ac58da6457beb545dc2af712e0e89cf1f75a37833b96f34",
+      "allocator_symbol_count": 0,
+      "undefined_symbol_count": 0,
+      "metadata_allocated_code_identical": true,
+      "frame_count": 120,
+      "largest_function_frames": {
+        "_start": 26776,
+        "<sensor_fusion::fusion::SensorFusion>::try_manual_alignment": 21128,
+        "<sensor_fusion::navigation::filter::NavigationFilter>::condition": 18128,
+        "<sensor_fusion::fusion::SensorFusion>::try_initialize": 10888,
+        "sensor_fusion::navigation::initialization::refine_gravity_prior_with_policy": 10792,
+        "<sensor_fusion::navigation::initialization::motion::MotionAlignment>::finish": 10528,
+        "<sensor_fusion::navigation::initialization::motion::MotionAlignment>::advance": 7264,
+        "<stack_algebra::covariance::Udu<21>>::transform": 4104,
+        "<sensor_fusion::navigation::prediction::Prediction>::new": 2432,
+        "<stack_algebra::covariance::Udu<21>>::from_factor_in_place::<33>": 2344,
+        "<sensor_fusion::fusion::SensorFusion>::install_initial_prior": 2104,
+        "<sensor_fusion::navigation::initialization::motion::MotionAlignment>::new": 2016
+      },
+      "limitation": "Static individual function frames; no complete call-stack high-water or physical MCU timing claim."
+    },
+    "diagnostic_code_equivalence": {
+      "identical_allocated_sections": true,
+      "normal": {
+        ".ARM.exidx": {
+          "addr": 65748,
+          "size": 16,
+          "type": 1879048193,
+          "sha256": "8b5da6b25af493e84fabd2943984fc315b90830d5512f079b5add9821344a465"
+        },
+        ".rodata": {
+          "addr": 65768,
+          "size": 792,
+          "type": 1,
+          "sha256": "dc4e3da79d1e022c5ba1bee7782a71c36b220892c2913b287bfad65f32a63df8"
+        },
+        ".text": {
+          "addr": 132096,
+          "size": 215658,
+          "type": 1,
+          "sha256": "a6d52bf0f076dee9d189e753e94972066e168a0d27d7d87afb05b6ca6f7c1bc1"
+        }
+      },
+      "metadata": {
+        ".ARM.exidx": {
+          "addr": 65748,
+          "size": 16,
+          "type": 1879048193,
+          "sha256": "8b5da6b25af493e84fabd2943984fc315b90830d5512f079b5add9821344a465"
+        },
+        ".rodata": {
+          "addr": 65768,
+          "size": 792,
+          "type": 1,
+          "sha256": "dc4e3da79d1e022c5ba1bee7782a71c36b220892c2913b287bfad65f32a63df8"
+        },
+        ".text": {
+          "addr": 132096,
+          "size": 215658,
+          "type": 1,
+          "sha256": "a6d52bf0f076dee9d189e753e94972066e168a0d27d7d87afb05b6ca6f7c1bc1"
+        }
+      }
+    },
+    "allocator_scan": {
+      "allocator_symbol_matches": [],
+      "undefined_symbols": [],
+      "scope": "Linked Thumb probe symbol scan; no physical execution or whole-program allocation-count claim."
+    }
+  }
+}

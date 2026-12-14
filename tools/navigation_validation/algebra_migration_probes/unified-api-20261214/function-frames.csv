@@ -1,0 +1,127 @@
+function,baseline_bytes,final_bytes,delta_bytes
+"<&stack_algebra::Matrix<3, 1, f64> as core::ops::arith::Sub>::sub",64,64,0
+"<[[f32; 21]; 1]>::try_map::<core::ops::try_trait::NeverShortCircuit<[f32; 21]>, <core::ops::try_trait::NeverShortCircuit<[f32; 21]>>::wrap_mut_1<[f32; 21], <stack_algebra::Matrix<21, 1>>::map<f32, <sensor_fusion::fusion::SensorFusion>::try_manual_alignment::{closure#5}>::{closure#0}>::{closure#0}>",48,48,0
+"<core::iter::adapters::chain::Chain<core::slice::iter::Iter<f32>, core::slice::iter::Iter<f32>> as core::iter::traits::iterator::Iterator>::try_fold::<(), core::iter::traits::iterator::Iterator::all::check<&f32, <sensor_fusion::navigation::prediction::Prediction>::new::{closure#2}>::{closure#0}, core::ops::control_flow::ControlFlow<()>>",8,,
+<sensor_fusion::fusion::SensorFusion>::clear_gravity_qualification,16,16,0
+<sensor_fusion::fusion::SensorFusion>::discard_imu_through,40,40,0
+<sensor_fusion::fusion::SensorFusion>::drain_alignment,144,144,0
+<sensor_fusion::fusion::SensorFusion>::health,544,544,0
+<sensor_fusion::fusion::SensorFusion>::install_initial_prior,2104,2104,0
+<sensor_fusion::fusion::SensorFusion>::try_initialize,10888,10888,0
+<sensor_fusion::fusion::SensorFusion>::try_manual_alignment,22968,21128,-1840
+<sensor_fusion::navigation::config::MeasurementCovariance<3>>::correlated,136,136,0
+<sensor_fusion::navigation::config::MeasurementCovariance<6>>::from_factor::<6>,440,440,0
+<sensor_fusion::navigation::config::SpectralDensity<6>>::intensity,456,456,0
+<sensor_fusion::navigation::filter::NavigationFilter>::condition,21472,18128,-3344
+<sensor_fusion::navigation::filter::VelocityProjection>::apply,560,96,-464
+<sensor_fusion::navigation::filter::VelocityProjection>::matrix,16,8,-8
+<sensor_fusion::navigation::initialization::motion::MotionAlignment as core::clone::Clone>::clone,80,80,0
+<sensor_fusion::navigation::initialization::motion::MotionAlignment>::advance,7264,7264,0
+<sensor_fusion::navigation::initialization::motion::MotionAlignment>::finish,11584,10528,-1056
+<sensor_fusion::navigation::initialization::motion::MotionAlignment>::new,2016,2016,0
+<sensor_fusion::navigation::initialization::motion::MotionAlignment>::rebase,280,280,0
+<sensor_fusion::navigation::initialization::motion::geometry::Problem>::direction,488,488,0
+<sensor_fusion::navigation::initialization::motion::geometry::Problem>::evaluate,1080,1080,0
+<sensor_fusion::navigation::initialization::motion::geometry::Problem>::inverse_jacobian,416,416,0
+<sensor_fusion::navigation::initialization::motion::geometry::Problem>::velocity_change,128,128,0
+<sensor_fusion::navigation::prediction::DynamicsDerivative>::apply,80,80,0
+<sensor_fusion::navigation::prediction::DynamicsDerivative>::new,152,152,0
+<sensor_fusion::navigation::prediction::Prediction>::dense,2640,1264,-1376
+<sensor_fusion::navigation::prediction::Prediction>::dynamic_at,,896,
+<sensor_fusion::navigation::prediction::Prediction>::euler_direction,360,360,0
+<sensor_fusion::navigation::prediction::Prediction>::linearize_at,2784,,
+<sensor_fusion::navigation::prediction::Prediction>::new,6384,2432,-3952
+<sensor_fusion::navigation::prediction::Prediction>::propagate_error,,64,
+<sensor_fusion::navigation::prediction::Prediction>::propagate_input,,32,
+<sensor_fusion::navigation::prediction::Prediction>::state_and_normalization_at,64,64,0
+<sensor_fusion::navigation::prediction::Prediction>::state_at,144,144,0
+<sensor_fusion::navigation::state::NominalState>::car_attitude,48,48,0
+<sensor_fusion::navigation::state::NominalState>::inject,240,240,0
+<sensor_fusion::navigation::state::NominalState>::validate,40,40,0
+"<stack_algebra::Matrix<21, 21>>::eye",16,16,0
+"<stack_algebra::Matrix<3, 1, f64> as core::ops::arith::AddAssign>::add_assign",48,48,0
+"<stack_algebra::Matrix<3, 15> as core::ops::arith::Neg>::neg",8,8,0
+"<stack_algebra::Matrix<3, 3> as core::ops::arith::Mul<&stack_algebra::Matrix<3, 1>>>::mul",8,8,0
+"<stack_algebra::Matrix<3, 3> as core::ops::arith::Mul<stack_algebra::Matrix<3, 1>>>::mul",8,8,0
+"<stack_algebra::Matrix<3, 3> as core::ops::arith::Mul<stack_algebra::Matrix<3, 6>>>::mul",72,72,0
+"<stack_algebra::Matrix<3, 3> as core::ops::arith::Mul>::mul",16,16,0
+"<stack_algebra::Matrix<3, 6> as core::ops::arith::Mul<f32>>::mul",8,8,0
+"<stack_algebra::Matrix<3, 6> as core::ops::arith::Mul<stack_algebra::Matrix<6, 6>>>::mul",160,,
+"<stack_algebra::Matrix<3, 6> as core::ops::arith::Neg>::neg",8,8,0
+"<stack_algebra::Matrix<4, 4> as core::ops::arith::Mul<stack_algebra::Matrix<4, 1>>>::mul",8,8,0
+"<stack_algebra::Matrix<6, 21> as core::ops::arith::Mul<stack_algebra::Matrix<21, 1>>>::mul",8,8,0
+<stack_algebra::covariance::Udu<21>>::factor_leading_into::<62>,488,488,0
+<stack_algebra::covariance::Udu<21>>::from_diagonal,24,24,0
+<stack_algebra::covariance::Udu<21>>::from_factor_in_place::<33>,2344,2344,0
+<stack_algebra::covariance::Udu<21>>::square_root,1808,1808,0
+<stack_algebra::covariance::Udu<21>>::transform,4104,4104,0
+<stack_algebra::covariance::Udu<21>>::zero,16,16,0
+<stack_algebra::covariance::Udu<3>>::from_covariance,8,8,0
+<stack_algebra::covariance::Udu<3>>::square_root,48,48,0
+<stack_algebra::geometry::Quaternion>::from_rotation_matrix,72,72,0
+<stack_algebra::robotics::QuaternionNormalization>::new,56,56,0
+"<stack_algebra::robotics::Rotation<sensor_fusion::navigation::geodetic::Ecef, sensor_fusion::navigation::geodetic::Car>>::compose::<sensor_fusion::navigation::geodetic::Sensor>",48,48,0
+"<stack_algebra::robotics::Rotation<sensor_fusion::navigation::geodetic::Ecef, sensor_fusion::navigation::geodetic::Ecef>>::from_rotation_vector",48,48,0
+"<stack_algebra::robotics::Rotation<sensor_fusion::navigation::geodetic::Ned, sensor_fusion::navigation::geodetic::Car>>::from_euler_zyx",56,56,0
+"<stack_algebra::view::StridedMapMut<3, 3, f32> as stack_algebra::view::MatrixWrite<3, 3, f32>>::copy_from::<stack_algebra::Matrix<3, 3>>",16,16,0
+"<stack_algebra::view::StridedMapMut<3, 6, f32> as stack_algebra::view::MatrixWrite<3, 6, f32>>::copy_from::<stack_algebra::Matrix<3, 6>>",24,24,0
+"<stack_algebra::view::StridedMapMut<3, 6, f32> as stack_algebra::view::MatrixWrite<3, 6, f32>>::copy_from::<stack_algebra::view::Block<6, 6, 3, 6, f32>>",48,48,0
+_start,26760,26776,16
+"core::array::try_from_fn::<core::ops::try_trait::NeverShortCircuit<[f32; 21]>, 1, <core::ops::try_trait::NeverShortCircuit<[f32; 21]>>::wrap_mut_1<usize, <stack_algebra::Matrix<21, 1>>::from_fn<<sensor_fusion::navigation::initialization::motion::MotionAlignment>::finish::{closure#3}>::{closure#0}>::{closure#0}>",72,72,0
+"core::array::try_from_fn::<core::ops::try_trait::NeverShortCircuit<[f32; 24]>, 1, <core::ops::try_trait::NeverShortCircuit<[f32; 24]>>::wrap_mut_1<usize, <stack_algebra::Matrix<24, 1>>::from_fn<<sensor_fusion::navigation::initialization::motion::MotionAlignment>::finish::{closure#1}>::{closure#0}>::{closure#0}>",88,88,0
+"core::array::try_from_fn::<core::ops::try_trait::NeverShortCircuit<[f32; 3]>, 1, <core::ops::try_trait::NeverShortCircuit<[f32; 3]>>::wrap_mut_1<usize, <stack_algebra::Matrix<3, 1>>::from_fn<<stack_algebra::view::Block<21, 21, 3, 1, f32>>::to_matrix::{closure#0}>::{closure#0}>::{closure#0}>",8,8,0
+"core::array::try_from_fn::<core::ops::try_trait::NeverShortCircuit<[f32; 3]>, 15, <core::ops::try_trait::NeverShortCircuit<[f32; 3]>>::wrap_mut_1<usize, <stack_algebra::Matrix<3, 15>>::from_fn<<stack_algebra::view::Block<6, 21, 3, 15, f32>>::to_matrix::{closure#0}>::{closure#0}>::{closure#0}>",104,104,0
+"core::array::try_from_fn::<core::ops::try_trait::NeverShortCircuit<[f32; 3]>, 3, <core::ops::try_trait::NeverShortCircuit<[f32; 3]>>::wrap_mut_1<usize, <stack_algebra::Matrix<3, 3>>::from_fn<<stack_algebra::view::Block<6, 3, 3, 3, f32>>::to_matrix::{closure#0}>::{closure#0}>::{closure#0}>",24,24,0
+"core::array::try_from_fn::<core::ops::try_trait::NeverShortCircuit<[f32; 3]>, 3, <core::ops::try_trait::NeverShortCircuit<[f32; 3]>>::wrap_mut_1<usize, <stack_algebra::Matrix<3, 3>>::from_fn<<stack_algebra::view::Block<6, 6, 3, 3, f32>>::to_matrix::{closure#0}>::{closure#0}>::{closure#0}>",24,24,0
+"core::array::try_from_fn::<core::ops::try_trait::NeverShortCircuit<[f32; 3]>, 3, <core::ops::try_trait::NeverShortCircuit<[f32; 3]>>::wrap_mut_1<usize, <stack_algebra::Matrix<3, 3>>::from_fn<sensor_fusion::fusion::to_ecef::{closure#3}>::{closure#0}>::{closure#0}>",8,8,0
+"core::array::try_from_fn::<core::ops::try_trait::NeverShortCircuit<[f32; 3]>, 6, <core::ops::try_trait::NeverShortCircuit<[f32; 3]>>::wrap_mut_1<usize, <stack_algebra::Matrix<3, 6>>::from_fn<<stack_algebra::view::Block<6, 6, 3, 6, f32>>::to_matrix::{closure#0}>::{closure#0}>::{closure#0}>",32,,
+"core::panicking::assert_failed::<usize, usize>",8,8,0
+core::panicking::assert_failed_inner,8,8,0
+core::panicking::panic_bounds_check,8,8,0
+core::panicking::panic_fmt,8,8,0
+core::result::unwrap_failed,8,8,0
+core::slice::index::slice_index_fail,8,8,0
+libm::math::atan2::atan2,48,48,0
+libm::math::atan2f::atan2f,16,16,0
+libm::math::atan::atan,72,72,0
+libm::math::atanf::atanf,12,12,0
+libm::math::cos::cos,112,112,0
+libm::math::k_sin::k_sin,72,72,0
+libm::math::rem_pio2::rem_pio2,144,144,0
+libm::math::rem_pio2::rem_pio2::medium,96,96,0
+libm::math::rem_pio2_large::rem_pio2_large,888,888,0
+libm::math::rem_pio2f::rem_pio2f,80,80,0
+libm::math::sin::sin,112,112,0
+libm::math::sincosf::sincosf,88,88,0
+libm::math::sinf::sinf,88,88,0
+libm::math::sqrt::sqrt,40,40,0
+libm::math::sqrt::sqrtf,8,8,0
+sensor_fusion::fusion::stationary_gnss,24,24,0
+sensor_fusion::fusion::to_ecef,800,800,0
+sensor_fusion::navigation::filter::append_row::<6>,72,72,0
+sensor_fusion::navigation::geodetic::ecef_to_geodetic,136,136,0
+sensor_fusion::navigation::geodetic::ned_to_ecef,120,120,0
+sensor_fusion::navigation::initialization::motion::local_down,48,48,0
+sensor_fusion::navigation::initialization::motion::receiver_factor,88,88,0
+sensor_fusion::navigation::initialization::refine_gravity_prior_with_policy,11528,10792,-736
+sensor_fusion::navigation::measurement::constraints,392,,
+sensor_fusion::navigation::measurement::constraints_selected,,368,
+sensor_fusion::navigation::measurement::gnss,400,368,-32
+sensor_fusion::navigation::measurement::kinematics,96,96,0
+sensor_fusion::navigation::prediction::advance,232,232,0
+sensor_fusion::navigation::prediction::gravity,80,80,0
+stack_algebra::covariance::compensated_dot,72,72,0
+stack_algebra::covariance::exactly_dependent_rows,80,80,0
+stack_algebra::covariance::normalize_pivot_amplitudes,64,64,0
+"stack_algebra::covariance::validate_factor::<10, 65>",16,,
+"stack_algebra::covariance::validate_factor::<21, 21>",8,8,0
+"stack_algebra::covariance::validate_factor::<21, 24>",8,8,0
+"stack_algebra::covariance::validate_factor::<21, 65>",16,16,0
+"stack_algebra::ops::matmul_view_into::<21, 21, 21, f32, stack_algebra::Matrix<21, 21>, stack_algebra::Matrix<21, 21>, stack_algebra::view::StridedMapMut<21, 21, f32>>",120,120,0
+"stack_algebra::ops::matmul_view_into::<3, 3, 21, f32, stack_algebra::Matrix<3, 3>, stack_algebra::view::Block<6, 21, 3, 21, f32>, stack_algebra::view::BlockMut<21, 21, 3, 21, f32>>",32,32,0
+"stack_algebra::ops::matmul_view_into::<3, 3, 6, f32, stack_algebra::Matrix<3, 3>, stack_algebra::view::Block<6, 6, 3, 6, f32>, stack_algebra::view::StridedMapMut<3, 6, f32>>",24,24,0
+"stack_algebra::ops::matmul_view_into::<3, 6, 6, f32, stack_algebra::view::Block<6, 6, 3, 6, f32>, stack_algebra::Matrix<6, 6>, stack_algebra::Matrix<3, 6>>",,96,
+stack_algebra::robotics::left_jacobian::<f32>,80,80,0
+stack_algebra::robotics::orthonormal_basis_direction::<f32>,88,88,0
+stack_algebra::robotics::rotation_matrix::<f32>,8,8,0
+stack_algebra::robotics::triad_rotation::<f32>,96,96,0

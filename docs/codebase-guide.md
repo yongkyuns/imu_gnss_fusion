@@ -7,7 +7,7 @@
 | Streaming API, startup and buffering | `sensor_fusion/src/fusion.rs`, `fusion_types.rs` |
 | State ordering and correction/reset | `sensor_fusion/src/navigation/state.rs` |
 | Frame-aware algebra, rotations and derivatives | `stack-algebra::robotics` |
-| Application frames and WGS84 conversions | `sensor_fusion/src/navigation/math.rs` |
+| Application frames and WGS84 conversions | `sensor_fusion/src/navigation/geodetic.rs` |
 | Heun prediction and analytic derivatives | `sensor_fusion/src/navigation/prediction.rs` |
 | Measurement-specific models | `sensor_fusion/src/navigation/measurement/` |
 | Stationary prior refinement | `sensor_fusion/src/navigation/initialization.rs` |

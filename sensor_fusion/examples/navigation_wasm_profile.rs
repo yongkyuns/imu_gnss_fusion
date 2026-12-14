@@ -2,7 +2,7 @@
 //! Build with `--features std,portable-math --target wasm32-unknown-unknown`,
 //! then run profile_wasm.mjs.
 use sensor_fusion::navigation::covariance::Udu;
-use sensor_fusion::navigation::math::{self, Car, Ned, Rotation, Sensor, Vector, Vector3};
+use sensor_fusion::navigation::geodetic::{self, Car, Ned, Rotation, Sensor, Vector, Vector3};
 use sensor_fusion::navigation::prediction::{self, ImuInput};
 use sensor_fusion::navigation::{
     ConstraintValidity, GnssObservation, ImuInterval, MeasurementCovariance, NavigationFilter,
@@ -13,10 +13,10 @@ use std::hint::black_box;
 
 fn fixture() -> (Config, NominalState, Udu<21>, ImuInput) {
     let config = Config::default();
-    let q_en = math::ned_to_ecef(0.75, -1.38).unwrap();
+    let q_en = geodetic::ned_to_ecef(0.75, -1.38).unwrap();
     let mount = Rotation::<Car, Sensor>::new([0.9, 0.1, -0.2, 0.3]).unwrap();
     let state = NominalState {
-        x_e: math::geodetic_to_ecef(0.75, -1.38, 100.0).unwrap(),
+        x_e: geodetic::geodetic_to_ecef(0.75, -1.38, 100.0).unwrap(),
         v_e: Vector3::from_array([0.0; 3]),
         q_es: q_en
             .compose(&Rotation::<Ned, Car>::identity())
@@ -33,7 +33,7 @@ fn fixture() -> (Config, NominalState, Udu<21>, ImuInput) {
             .q_es
             .inverse()
             .rotate(-prediction::gravity(state.x_e).0),
-        angular_rate: state.q_es.inverse().rotate(math::EARTH_RATE),
+        angular_rate: state.q_es.inverse().rotate(geodetic::EARTH_RATE),
     };
     let prior = Udu::from_diagonal(config.initialization.prior_std.map(|x| x * x)).unwrap();
     (config, state, prior, raw)

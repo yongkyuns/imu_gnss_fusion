@@ -1,0 +1,10 @@
+type,baseline_bytes,cleanup_bytes,baseline_alignment,cleanup_alignment
+SensorFusion,15120,15120,8,8
+Config,640,640,8,8
+NavigationFilter,2408,2408,8,8
+FilterConfig,428,428,4,4
+NominalState,104,104,8,8
+MotionAlignment,4192,4192,8,8
+Prediction,3032,1160,8,8
+Udu21,1848,1848,4,4
+JointFactor65,8120,8120,4,4
