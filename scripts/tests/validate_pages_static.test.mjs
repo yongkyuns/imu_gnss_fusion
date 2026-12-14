@@ -62,6 +62,7 @@ async function createFixture(options = {}) {
     [
       "<html><head>",
       '<script src="_static/math-overflow.js"></script>',
+      '<script src="_static/docs-media.js"></script>',
       "</head><body>",
       "<main>IMU/GNSS Fusion ",
       '<span class="math notranslate nohighlight">\\(q_{bv}\\)</span>',
@@ -89,16 +90,21 @@ async function writeStaticAssets(siteDir) {
   const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"></svg>\n';
   await mkdir(path.join(staticDir, "diagrams"), { recursive: true });
   await mkdir(path.join(staticDir, "screenshots"), { recursive: true });
+  await mkdir(path.join(staticDir, "gifs"), { recursive: true });
   await writeFile(path.join(staticDir, "custom.css"), ".math-no-scroll { overflow-x: clip; }\n");
   await writeFile(
     path.join(staticDir, "math-overflow.js"),
     "function updateMathOverflow() { document.body.classList.add('math-no-scroll'); }\n",
   );
   await writeFile(path.join(staticDir, "logo.png"), png);
-  await writeFile(path.join(staticDir, "titlebar.png"), png);
-  await writeFile(path.join(staticDir, "diagrams", "estimator-runtime-orthogonal.svg"), svg);
-  await writeFile(path.join(staticDir, "diagrams", "overall-runtime-architecture.svg"), svg);
-  await writeFile(path.join(staticDir, "screenshots", "web-visualizer-overview.png"), png);
+  await writeFile(path.join(staticDir, "docs-media.js"), "// Static-first documentation media.\n");
+  for (const name of ["overall-runtime-architecture", "interval-conditioning", "navigation-frames", "navigation-startup"]) {
+    await writeFile(path.join(staticDir, "diagrams", `${name}.svg`), svg);
+  }
+  for (const scene of ["playback", "synthetic"]) {
+    await writeFile(path.join(staticDir, "screenshots", `demo-${scene}-dark.png`), png);
+    await writeFile(path.join(staticDir, "gifs", `demo-${scene}.gif`), "GIF89a");
+  }
 }
 
 async function runValidator(fixture, options = {}) {

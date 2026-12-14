@@ -1,375 +1,411 @@
-# Visualizer And Simulator
+(visualizer-and-simulator)=
+# Demo user guide
 
-The visualizer is a replay and simulation environment for the fusion runtime,
-not only a plotting frontend. Each run feeds recorded or synthesized IMU/GNSS
-samples through the Rust `SensorFusion` implementation and `road_events`
-detectors, then plots the resulting states, diagnostics, map traces, and events.
-The browser version runs the wasm-compiled visualizer and fusion code.
+The [interactive demo](https://yongkyuns.github.io/imu_gnss_fusion/?dataset=urban-short-turn-loop-nominal-001) runs recorded
+or synthetic IMU/GNSS samples through the same Rust navigation filter used by
+native and mobile applications. Use its linked map, plots, and timeline to
+inspect a result, compare settings, and export the samples behind a comparison.
+No installation is needed for the hosted demo. Start with recorded playback to
+inspect a real trip. Use synthetic motion to compare the estimate with known
+truth and explore the effect of noise and configuration changes.
 
-Use synthetic runs to study theoretical properties of the filter under
-controlled motion, and use experimental runs to evaluate performance on real
-sensor data.
+## Browser workflow
 
-```{figure} ../_static/screenshots/eval-workspace-dark.png
-:alt: Dark workspace with a large trajectory view, linked heading and mounting plots, and a shared timeline.
-:class: framed
+The upper-right run button reads **Run evaluation** initially and **Run with
+changes** when you select a different input or change a setting. The current
+result stays visible until the next evaluation succeeds.
 
-Map workspace rendered from a synthetic replay. Native and browser builds use
-these same Rust UI components; synthetic data is shown in local east/north coordinates.
+(run-a-first-evaluation)=
+### Inspect recorded playback
+
+1. Open [Urban short turn loop 001](https://yongkyuns.github.io/imu_gnss_fusion/?dataset=urban-short-turn-loop-nominal-001)
+   in a browser with WebGPU or WebGL2 support. This link selects **Recorded data**,
+   loads the trip, and runs the evaluation automatically.
+2. Wait for replay to finish. The recording label identifies the result now
+   shown. The default wide layout places **Car heading** and **Mount pitch**
+   beside the geographic map, with the shared timeline below.
+   If the app restores a different layout, select **Layout → Reset layout**
+   and **Plots → Default plots**, then close **Recording** before continuing.
+3. Move across either plot to inspect the same time on the map and other plots.
+   Click to pin that time, move the pointer away, then press **Esc** to follow it
+   again.
+4. **Shift-drag** across a turn to select an interval. The plot time axes and
+   highlighted route segment now show that part of the trip. **Whole recording**
+   clears the selection.
+5. Pin an interesting point and open **Inspect update** to examine the nearby
+   measurement diagnostics. Use **±3σ** to show modeled uncertainty where available.
+
+```{raw} html
+<figure class="demo-animation">
+  <img src="../_static/screenshots/demo-playback-dark.png" data-animation-src="../_static/gifs/demo-playback.gif" alt="Recorded urban trip in the dark geographic workspace: the pointer moves linked cursors, pins a time, and selects a turn interval." width="1440" height="760">
+  <figcaption>Recorded playback: Urban short turn loop 001. Inspect the route and signals together, pin a time, then focus on the turns. Captured from the shared Rust UI with automatic initialization; reference streams are comparisons. <a href="../_static/gifs/demo-playback.gif">Open playback animation</a>.</figcaption>
+</figure>
 ```
 
-## Choosing A Run Type
+### Explore synthetic motion
 
-Synthetic runs are for filter reasoning. They are useful when checking:
+1. Open **Recording → Synthetic**, choose **City blocks** and **Low noise**,
+   then select **Run with changes**. Synthetic routes use local east/north axes
+   instead of geographic map tiles.
+2. Compare the navigation traces with **Synthetic truth**. Toggle **±3σ** to
+   inspect the reported uncertainty around the estimate.
+3. Use **Arrange → Expand this plot** on **Mount pitch** to study its initial
+   uncertainty and response to motion. **Shift-drag** over a turn for a closer look.
+4. Select **Show all plots** beside the timeline to restore the workspace. To study a
+   configuration change, save a baseline and follow the
+   [comparison workflow](#compare-a-configuration-change).
 
-- whether a motion pattern should make mount, attitude, velocity, or bias
-  observable;
-- how initialization and the navigation filter behave when the ground-truth trajectory is known;
-- how noise level, mount angle, acceleration, turns, stops, and GNSS outages
-  affect convergence;
-- whether a proposed model change fixes the intended theoretical case without
-  relying on dataset-specific behavior.
-
-Experimental runs are for actual performance. They are useful when checking:
-
-- whether the filter remains stable on real IMU/GNSS timing, noise, and outages;
-- whether mount, correction offsets, position, velocity, and attitude estimates are consistent
-  across trips;
-- whether road-event detectors match observed bumps, roughness, hills, reverse,
-  harsh acceleration/braking, and cornering;
-- whether iOS-exported recordings and hosted datasets replay correctly.
-
-The distinction matters: synthetic data can show that a formulation is
-internally plausible, but real recordings determine whether the implementation
-is robust to sensor quality, mounting, road geometry, and driving behavior.
-
-## Browser Workflow
-
-Open the hosted visualizer:
-
-```text
-https://yongkyuns.github.io/imu_gnss_fusion/
+```{raw} html
+<figure class="demo-animation">
+  <img src="../_static/screenshots/demo-synthetic-dark.png" data-animation-src="../_static/gifs/demo-synthetic.gif" alt="Synthetic turn scenario in the dark local-coordinate workspace: show uncertainty, expand mount pitch, and inspect a turn against known truth." width="1440" height="760">
+  <figcaption>Synthetic evaluation: a short low-noise turn scenario with an independent initial heading prior. Compare known truth with the estimate, inspect uncertainty, and expand a plot to focus on a turn. <a href="../_static/gifs/demo-synthetic.gif">Open synthetic animation</a>.</figcaption>
+</figure>
 ```
 
-1. Open **Recording**. Choose **Synthetic** and a scenario/noise preset, or
-   **Recorded data** and a hosted recording. Local CSV files can be dropped onto
-   the app; `imu.csv` and `gnss.csv` are required, with optional reference files.
-2. Select **Run evaluation**. The currently displayed result remains visible
-   while the worker evaluates a new run. The recording label above the workspace
-   identifies the displayed result.
-3. Start with the map, heading, and mount-pitch panels. Use **Plots** to search
-   for additional signals and **Layout** to arrange them.
-4. Open **Configure** to edit the navigation filter, initialization, or road
-   event settings. A changed-settings indicator means the controls differ from
-   the displayed result. Select **Run with changes** to apply them.
+You now have a result you can inspect without rerunning the filter. Layout,
+layer, theme, and timeline changes affect the view. Changes under **Configure**
+apply when you select **Run with changes**.
 
-Hosted recordings are listed in `web/datasets/manifest.json`. Optional reference
-files provide attitude, mounting, position, or vehicle-motion comparisons.
-Reference availability is summarized in the Recording panel; a supplied reference
-solution is not necessarily independent ground truth.
+### Open a hosted recording
 
-Fresh sessions use dark theme and 90% application scale. Application scale is
-initialized once in the shared Rust runtime, independently of browser zoom or
-display density. A saved or explicitly configured theme remains in effect.
+Select **Recording → Recorded data**, open the **Input** list, and use
+**Search recordings** to find a trip. Use the run button to fetch and
+replay it. The list groups recordings under **UBX/reference datasets** and
+**iOS recordings**. [Hosted datasets](../data/hosted-datasets.md) describes useful
+starting points and the available reference streams.
 
-### Map Provider And Demo Configuration
+A link with `?dataset=<id>` selects, loads, and evaluates that recording after
+the manifest is available. For example,
+[open the covered-parking recording](https://yongkyuns.github.io/imu_gnss_fusion/?dataset=covered-parking-urban-drive-gnss-outage-001).
 
-The shared Rust map widget selects Mapbox when a token is configured. Dark theme
-uses `mapbox/dark-v11`; an explicit light-theme selection uses `mapbox/light-v11`.
-Unconfigured builds retain OpenStreetMap. The map displays provider attribution
-and the OpenStreetMap copyright link in either configuration.
+Check **Recording → Reference availability** before comparing traces. A
+reference may be another estimator's output and may cover only part of a trip.
+Its presence does not make it independent ground truth.
 
-For the published demo, set the repository Actions secret
-`MAPBOX_PUBLIC_TOKEN` to a dedicated public `pk` token. The Pages workflow
-generates `config.js` only in its staged artifact; the checked-in config contains
-no token. The generator rejects secret or malformed tokens without logging their
-values. Secret storage masks the token in Actions logs; the delivered browser
-config and tile requests still expose the public token. The generated config
-does not set a theme, preserving the user's stored theme preference.
-Local development may use ignored `web/local-config.js`; native builds read
-`MAPBOX_ACCESS_TOKEN`.
+### Open local CSV files
 
-The current raster endpoint requires the public `styles:tiles` scope. Set the
-demo token's allowed URL to `https://yongkyuns.github.io`, without the repository
-path, because cross-origin browser requests send the origin as their referrer.
-Do not configure `no-referrer` or `same-origin` referrer policies for this page.
-URL restrictions do not accept wildcards or IP addresses; localhost and native
-development require separately appropriate tokens. Mapbox documents these
-requirements in [Token management](https://docs.mapbox.com/accounts/guides/tokens/)
-and [Referrer policies](https://docs.mapbox.com/mapbox-gl-js/guides/security-and-testing/#referrer-policies).
+Drop plain UTF-8 `imu.csv` and `gnss.csv` files onto the app. Optional files are
+`reference_attitude.csv`, `reference_mount.csv`, `reference_position.csv`, and
+`reference_motion.csv`. The **Recording** panel switches to **Dropped CSV files**;
+check **Loaded files**, then use the run button. Dropping a file stages it
+for the next run.
 
-The public token is visible in browser requests and the delivered config, so
-the allowed origin and read scope define its intended use. A secret `sk` token
-must not be deployed. If the basemap is blank, inspect tile requests for `401`
-(invalid token) or `403` (scope, account, or URL-restriction failure); see the
-[Static Tiles API errors](https://docs.mapbox.com/api/maps/static-tiles/#static-tiles-api-errors).
-Trajectory overlays and analysis remain available without fetched tiles. The
-masked field under **Theme → Map provider…** allows a local token override.
-Browser startup uses a URL override first, then a saved provider preference,
-then the deployed or local configuration. Clearing the field explicitly selects
-OpenStreetMap and preserves that choice after reload. Secret or malformed tokens
-are rejected at startup and in the field; an invalid edit leaves the applied
-provider unchanged, including when the theme changes.
+Extract gzip files before dropping them. Hosted packages use compressed files,
+but the local drop handler reads CSV text. File headers, units, missing values,
+and the historical mounting-reference format are described in
+[Data and simulation](../data-and-simulation.md).
 
-## Native Workflow
+## Timeline and inspection
 
-Run a generic replay directory:
+The timeline is shared by the workspace and detailed analysis views. Hovering
+anywhere inside a time-series plot updates the inspected time, even when the
+pointer is between traces. The last inspected time remains visible when the
+pointer leaves the plot.
+
+| Action | Result |
+| --- | --- |
+| Hover a plot | Move the timeline, visible cursors, route markers, and update-inspector time together. |
+| Click a plot, drag the timeline, or edit its time field | Pin the inspected time. Trace tooltips can still follow the pointer. |
+| Press **Esc** or select **Pinned** | Release the pin and resume **Follow pointer**. |
+| Press **Left / Right** | Step through time and pin the new position. Hold **Shift** for a larger step. |
+| Scroll normally | Scroll the plot area without changing the plot bounds. |
+| **Ctrl/Cmd-scroll** or pinch | Zoom a plot. |
+| Drag a plot | Pan its view. |
+| Right-drag | Select a zoom box. |
+| Double-click a plot | Reset its view bounds. |
+| **Shift-drag** horizontally | Select a time interval. Release to apply it; **Esc** cancels the drag. |
+
+Time-stepping shortcuts are inactive while typing in a field. Hover the
+**Timeline** label to check whether its seconds use recording time or GNSS time
+of week; keep that time basis when comparing exported results.
+
+### Focus on one interval
+
+Use **Shift-drag** on a plot, or open **Interval** and enter **From** and **To**.
+The interval sets the linked plot time axes and emphasizes the corresponding
+route segment. Drag the interval handles below the timeline to refine it.
+**Whole recording** clears the selection.
+
+You can still pan and zoom after selecting an interval. **Recenter** fits the
+visible route. A different recording fits automatically; rerunning the same
+recording preserves the current view.
+
+To inspect a rejected measurement or a change in mounting, pin the time and
+open **Inspect update**. It shows the available measurement diagnostics near
+that time. For the meaning of residuals, innovation tests, and corrections, see
+[Navigation diagnostics](../navigation-diagnostics.md).
+
+## Workspace controls
+
+On a wide window, **Plots beside map** keeps the route visible while the plot
+area scrolls. Narrow windows stack the map above the plots. Drag the divider to
+resize these areas. Drag the bottom edge of a plot to change the normal height
+of all selected plots; **Layout** also provides exact size controls.
+
+| Control | Use |
+| --- | --- |
+| **Recording** | Choose an input and inspect the completed run's label, duration, reference availability, and applied configuration. |
+| **Plots** | Search for signals, add or hide plots, or restore **Default plots**. |
+| **Layout** | Choose **Plots beside map**, **Map above plots**, or **Map focus**; set plot columns, plot height, and map share. |
+| **Arrange** on a panel | Move it earlier or later, expand it, or hide it. Dragging its title also changes its order. |
+| **±3σ** | Show or hide modeled uncertainty bands. |
+| **Layers** | Select navigation, reference/truth, input GNSS, heading arrows, and road-event overlays. |
+| **Compare** | Keep a baseline, compare the applied settings, and export selected plots. |
+| **Inspect update** | Open the measurement inspector at the shared inspection time. |
+| **Dark / Light** | Choose the theme; the menu also contains **Map provider…** in the browser. |
+| **Configure** | Edit the navigation, initialization, or road-event settings for the next run. |
+
+**Arrange → Expand this plot** fills the plot area. **Show all plots** beside the
+timeline, or **Arrange → Show all selected plots**, restores the earlier
+arrangement and normal plot height. **Default plots**
+restores heading and mount pitch; **Layout → Reset layout** restores the default
+arrangement and sizes.
+
+The app saves plot selection and order, layout, panel sizes, layers, map
+coloring, and uncertainty visibility on this device. Run data, pending filter
+settings, the baseline, and inspection time are session state. Browser theme
+and map-provider choices are saved separately.
+
+### Set the vehicle-constraint update rate
+
+Open **Configure → Navigation filter → Qualified vehicle constraints** and edit
+**Pseudo measurement stride [IMU intervals]**. This positive integer sets the
+number of IMU intervals between scheduled rear-axle and gyro-turn observation
+opportunities. The default is **10**, or approximately **10 Hz** with a 100 Hz
+IMU. A smaller value schedules these observations more often; **1** uses every
+interval. Motion qualification and measurement rejection can reduce the rate of
+accepted updates.
+
+Every physical IMU interval still propagates state and covariance, and GNSS
+fixes are processed at their own physical epochs. Keep the original input
+samples and timestamps when changing this setting. To compare settings,
+[save the current run as a baseline](#compare-a-configuration-change) before
+selecting **Run with changes**. The
+[navigation formulation](../algorithms/navigation-filter.md#noise-and-rate-semantics)
+explains how the represented constraint duration determines its noise model.
+
+## Baseline comparison and export
+
+### Compare a configuration change
+
+1. Complete an evaluation and select
+   **Compare → Use current run as baseline**.
+2. Leave **Keep baseline on rerun** enabled to hold that result fixed.
+3. Open **Configure** and change the setting you want to study. The header shows
+   **Settings changed · results unchanged** until you run it.
+4. Select **Run with changes**, then enable **Show baseline traces** in
+   **Compare**. Dashed baseline traces appear on the map and compatible plots.
+5. Open **Applied settings differences** to check what changed between the two
+   completed runs. Use the same interval and plot selection for the comparison.
+
+With **Keep baseline on rerun** disabled, a successful rerun of the same input
+moves the outgoing result into the baseline slot. A failed run preserves both
+results. A successful change of input clears the baseline, and reloading the
+app clears the session. **Recording** retains the complete applied configuration
+for each displayed result; pending edits are excluded from the comparison.
+
+### Export the selected plots
+
+Select the plots and, if useful, an interval before opening **Compare**.
+The exports include every source series in those selected plots, including a
+saved baseline, regardless of current layer visibility.
+
+| Export | Contents |
+| --- | --- |
+| **Comparison JSON** | Samples, current/baseline labels and applied configurations, time basis, selected interval, and sampling limits. Use this to retain the context of a comparison. |
+| **Samples CSV** | Rows with `run`, `plot`, `trace`, `sigma_for`, `time_s`, and `value`. Use this for analysis in another tool. |
+
+When **±3σ** is enabled, matching uncertainty channels are included. Their values
+are **one** standard deviation; JSON records the display multiplier separately
+as `sigma_multiplier: 3`.
+
+Exports preserve retained timestamps and values without resampling or aligning
+the two runs. They do not apply display-only angle wrapping or export band
+boundaries. Missing samples appear as `null` in JSON and empty numeric cells in
+CSV. Browser traces may already be reduced for transport, so these are retained
+plot samples, not a full-resolution benchmark output.
+
+The browser starts a download. The native app writes to the **Folder** entered
+in the menu and reports the saved path; it does not overwrite an existing file.
+
+## Estimated-state uncertainty
+
+A shaded band represents the estimate plus or minus three modeled marginal
+standard deviations in the plot's displayed coordinate and units. It describes
+the filter covariance, not a guaranteed error bound.
+
+Bands are available for NED position and velocity, car attitude, sensor-to-car
+mounting angles, and additive IMU corrections when matching covariance exists.
+The attitude and mounting bands use the corresponding Euler-angle covariance,
+including cross terms. Car-attitude uncertainty includes both sensor attitude
+and mounting uncertainty. The mount tangent-axis standard deviations in the
+diagnostics are a different quantity; see
+[Frames and error conventions](../algorithms/frames.md).
+
+Car heading wraps at 0–360°; roll and mounting yaw/roll wrap at −180–180°.
+Periodic lines split at the boundary, and bands wrap with them. Pitch is
+nonperiodic. Invalid covariance, missing samples, or an Euler singularity can
+split or omit a band. An absent band does not mean zero uncertainty.
+
+Derived speed, car-frame motion, and reference-error plots have no band unless
+matching covariance is available. In particular, estimate uncertainty alone
+does not describe uncertainty in the difference from a reference.
+
+## Detailed analysis views
+
+Use **Analysis views** to open a focused view; **Workspace** returns to the
+linked map and selected plots. These views share the same time, interval, layer
+visibility, baseline, and uncertainty settings.
+
+| View | What to inspect |
+| --- | --- |
+| **Motion** | NED and car-frame forward/right/down motion, attitude, position, and reference errors. |
+| **Alignment & mounting** | Sensor-to-car roll, pitch, and yaw; mounting uncertainty; reference comparisons; orientation views. |
+| **Sensor corrections** | Additive gyro and specific-force corrections and their uncertainty. |
+| **Input sensors** | Measured IMU channels and available GNSS signal-quality data. |
+| **Road events** | Detector signals, trip summary, event markers, and trigger traces. |
+| **Measurement diagnostics** | Physical measurement tests, accepted/rejected updates, residuals, and correction details. |
+
+The sensor frame is $s$, the car frame $c$ is forward/right/down, and $n$ is
+north/east/down. Mounting is sensor to car, $q_{cs}$. The displayed car attitude
+is $q_{nc}$; it is derived from the navigation state. The correction plots show
+quantities added to the measured IMU channels. See
+[API and conventions](../api-and-conventions.md) for the precise input contract.
+
+## Map and hover
+
+Recorded geographic data uses a tile map. Synthetic data uses a local
+trajectory plot. **Layers** controls which paths and overlays are visible.
+The map color selector can show speed, longitudinal or lateral acceleration,
+road roughness, or vehicle pitch along the navigation path.
+
+Road events appear as points, such as bumps and shocks, or segments, such as
+rough road, hills, reverse, and harsh maneuvers. Where trigger traces are
+available, hover cards show the nearby signals behind the event. Event
+interpretation is described in [Road events](../algorithms/road-events.md).
+
+### Map provider and demo configuration
+
+A configured public Mapbox token selects `mapbox/dark-v11` or
+`mapbox/light-v11` with the chosen theme. Without a token, the app uses
+OpenStreetMap raster tiles. Attribution stays visible below the map.
+Trajectory overlays and plots remain usable if tiles cannot be fetched.
+
+In the browser, open **Dark / Light → Map provider…** to set a local public
+`pk.` token. **Clear** selects OpenStreetMap and remembers that choice.
+Invalid or secret tokens leave the applied provider unchanged. A URL override
+applies to the current page load; otherwise a saved provider choice takes
+precedence over deployment configuration.
+
+A public token is visible in browser requests even though the entry field is
+masked. Maintainers can configure the published demo through
+`MAPBOX_PUBLIC_TOKEN`; native builds read `MAPBOX_ACCESS_TOKEN`. See the
+[browser hosting instructions](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/web/README.md#published-demo-configuration)
+for the required scope, allowed origin, and deployment setup.
+
+## Choosing a run type
+
+| Input | Useful for | Interpretation |
+| --- | --- | --- |
+| **Synthetic** | Study observability, initialization, turns, stops, noise, and injected faults with a known trajectory. | Agreement is evidence for the modeled case; real sensor and road behavior still need recording-based checks. |
+| **Recorded data** | Evaluate actual timing, outages, mounting, and motion; inspect phone exports or receiver logs. | Check reference availability, startup assumptions, and measurement quality before treating trace differences as filter error. |
+
+The **None**, **Low noise**, **Mid noise**, and **High noise** choices change the
+generated measurements. Hover **Noise** for their values. Filter settings remain
+under **Configure**.
+
+Automatic startup uses a qualified stationary gravity interval for initial
+sensor tilt, then informative IMU/GNSS motion to establish yaw. The first
+informative motion must match the configured forward/reverse assumption.
+Subsequent gyro-turn updates refine mounting tilt. Tilt readiness and yaw
+readiness are separate, and both are required for coarse alignment completion.
+The [initialization guide](../algorithms/initialization.md) explains the sequence.
+
+**Configure → Navigation filter → Reference prior** uses supplied reference
+mounting as prior information. Such a run evaluates that assisted setup; it
+cannot be used to demonstrate automatic mounting recovery without a prior.
+
+## Native workflow
+
+From the repository root, run a synthetic scenario with a current stable Rust
+toolchain and the native GUI dependencies described in
+[Quick start](../quick-start.md):
 
 ```bash
-cargo run --release -p fusion_tools --bin visualizer -- \
-  --generic-replay-dir /path/to/replay-dir
-```
-
-Run a synthetic scenario:
-
-```bash
-cargo run --release -p fusion_tools --bin visualizer -- \
+cargo run --release -p fusion_tools --bin visualizer --locked -- \
   --synthetic-motion-def tools/motion_profiles/city_blocks_15min.scenario \
   --synthetic-noise low
 ```
 
-Use native replay when browser decimation or browser memory limits hide a
-high-rate detail. Native recording inputs are supplied at launch; in-app rerun
-is currently available for synthetic inputs. Browser recording inputs can be
-selected and rerun through Recording.
+Replay a directory containing plain CSV inputs:
 
-## Workspace Controls
-
-The desktop default places a full-height map on the left and the analysis dock
-on the right. The map starts at 63% of the available width; the dock retains a
-minimum usable width and scrolls independently as plots are added. Narrow
-windows use the stacked layout. Drag the divider to resize the map and plot
-dock. Drag a plot's bottom edge to change the shared panel height. Both sizes
-can also be set in **Layout**. Expanding a plot fills the dock; returning to all
-plots restores their arrangement and normal height.
-
-The app remembers plot selection and order, layout, panel sizes, layers, map
-coloring, and the uncertainty toggle on this device. **Layout → Reset layout**
-restores the default arrangement and sizes. Saved display preferences do not
-include recording data, filter settings, inspection times, or access tokens.
-**Default plots** restores the heading and
-mount-pitch panels beside the map, and adding a plot from **Map focus** returns
-to the same desktop layout.
-
-| Control | Behavior |
-| --- | --- |
-| **Recording** | Opens the input picker, recording duration, reference availability, and applied-run configuration. |
-| **Plots** | Searches and toggles individual analysis panels. Missing signals have an explicit empty state. |
-| **Layout** | Switches between plots beside map (default), map above plots, and map focus. Plot selection and order are retained. Plot columns, height, and map share are adjustable. |
-| **Arrange** | Moves, expands, or hides a panel. Dragging its title also reorders panels. |
-| **±3σ** | Toggles uncertainty bands for estimated states with matching modeled covariance. |
-| **Layers** | Controls navigation, reference/truth, input GNSS, heading arrows, and road-event overlays. |
-| **Compare** | Saves or follows a baseline, toggles its dashed map and plot traces, shows applied-setting differences, and exports the selected plots. |
-| **Inspect update** | Opens measurement residual/correction details near the inspected time. |
-| **Dark / Light** | Switches the entire UI, plots, and geographic tile style. Browser selection is remembered. |
-| **Configure** | Opens navigation, initialization, or road-event configuration for the next run. |
-
-The plot catalog and time-series renderer are shared across workspace layouts.
-The detailed analysis pages use the same trace visibility, cursor, interval,
-colors, uncertainty renderer, and baseline behavior.
-
-Changing layout, plots, layers, theme, or inspection time does not rerun the
-filter. Changing inputs or model settings requires a new evaluation.
-
-The configuration panels edit the same physical navigation profile used by
-`SensorFusion`: continuous IMU and correction-drift intensities, receiver
-covariance supplied with each fix, qualified vehicle constraints, geometry,
-timing, initialization, and health limits. A single navigation filter owns
-both initialization and running estimates. Initialization markers indicate
-lifecycle transitions; there is no separate alignment filter or
-measurement-specific gain mask. Automatic startup obtains sensor tilt from a
-qualified stationary gravity interval, then obtains yaw by matching IMU and
-GNSS velocity changes. Its first informative motion has the direction selected
-in the initialization profile (forward by default). A reference-assisted run
-must be interpreted as using that supplied mounting prior.
-
-A completed run that never creates a navigation solution shows **Navigation did
-not initialize** persistently above the workspace. **Initialization** opens the
-startup configuration: automatic startup waits for enough motion information
-to determine yaw with the configured uncertainty. It never treats course at
-rest as a heading measurement or uses reference/truth angles as automatic
-initialization inputs. A known installation and independent heading can instead
-start from a local prior while stationary. Raw inputs and supplied references remain inspectable,
-and baseline overlays retain their usual meaning. The outcome is recorded
-before display trimming, so an empty navigation trace alone does not mean that
-initialization failed.
-
-### Timeline And Inspection
-
-Hover anywhere inside a plot to move the timeline slider and time readout,
-other visible plot cursors, and map markers together. The last inspected time
-stays visible when the pointer leaves the plot. Click a plot, drag the timeline
-slider, or edit the numeric time to pin inspection. A pin keeps the shared time
-fixed while trace tooltips remain available at the pointer. Left/right arrow
-keys step through time; Shift increases the step. Escape or the **Pinned**
-control releases the pin and resumes **Follow pointer**. These shortcuts are
-inactive while typing in a field.
-
-Ordinary scrolling moves through the plot dock without changing plot bounds.
-Use Ctrl/Cmd-scroll or pinch to zoom, drag to pan, right-drag to select a zoom
-box, and double-click to reset the plot view.
-
-Hold **Shift** and drag horizontally inside a time-series plot to select an
-interval. The shaded preview commits on release; Escape cancels it. Ordinary
-dragging continues to pan. Once an interval is selected, drag its start/end
-handles beneath the timeline to adjust it. **Interval** also accepts exact
-start/end times, and **Whole recording** clears the selection.
-
-A selected interval applies to linked plot time axes and emphasizes the
-corresponding geographic route segment. Pan and zoom remain available after the
-interval has been applied. Recenter fits the visible route; a new recording also
-fits automatically. Rerunning the same recording preserves the current view.
-
-The map remains visible while the plot dock scrolls. At narrower widths the
-beside-map layout falls back to stacked map and plots. Details and configuration
-remain available through the header without permanently occupying the canvas.
-
-### Baseline Comparison And Export
-
-**Compare → Use current run as baseline** retains the displayed result and
-the configuration that produced it. **Keep baseline on rerun** holds that result
-while subsequent evaluations change the current result. When the option is off,
-the next successful rerun of the same input moves the outgoing result into the
-baseline slot. A failed run preserves both results. A successful change of input
-clears the baseline. One baseline is retained for the current session; reloading
-the application clears it.
-
-**Show baseline traces** controls dashed navigation traces on both the map and
-plots. **Recenter** includes visible baseline paths. **Applied settings
-differences** compares completed runs; edits that have not been evaluated are
-excluded. Full applied configurations remain available in **Recording**.
-
-**Comparison JSON** exports one file containing the plots selected in the
-workspace picker, selected interval, time basis, current result, available
-baseline, and their applied configurations. Matching sigma channels are included
-when **±3σ** is enabled. They contain one-standard-deviation samples; the JSON
-records the display multiplier separately as `sigma_multiplier: 3`.
-**Samples CSV** exports sample rows with `run`, `plot`, `trace`, `sigma_for`,
-`time_s`, and `value` columns. The CSV contains samples only; use JSON when the
-configuration and sampling context are also required. All source series from
-the selected plots are included, independently of layer visibility.
-
-Exports retain each trace's original timestamps and values without aligning or
-resampling current and baseline values. They do not apply display-only angular
-normalization or export the rendered band boundaries. Missing samples remain
-explicit gaps: JSON uses `null`, and
-CSV uses empty numeric cells. Browser data may already have been reduced for
-transport, so these files contain retained plot data rather than full-resolution
-benchmark results. The browser downloads the file; the native application saves
-it to the folder entered in the menu and does not overwrite an existing file.
-
-### Estimated-State Uncertainty
-
-A shaded region represents the estimate plus or minus three modeled marginal
-standard deviations **in the coordinate and units displayed by that plot**.
-The checkbox controls the bands in both workspace and detailed analysis views.
-These are covariance visualizations; they do not guarantee actual error bounds.
-
-Bands are available for navigation position and velocity in the displayed NED
-frame, car roll/pitch/heading, sensor-to-car mounting angles, and additive
-gyro/specific-force corrections. Euler-angle covariance is projected from the
-full destination-frame left-error covariance, including cross terms. Car
-attitude covariance includes the sensor-attitude and mounting cross terms.
-Position and velocity covariance are rotated from ECEF into the fixed display
-NED frame. Mount tangent-axis standard deviations remain separate diagnostics;
-they are not used as Euler-angle bands.
-
-Periodic angle lines split at their display boundary. Car heading uses 0–360°;
-roll and mounting yaw/roll use −180–180°. Their uncertainty bands wrap into both
-sides of the displayed range, and a band spanning the full period fills that
-range once. Pitch remains nonperiodic. Angular interpolation takes the shortest
-path across the boundary, including in derived reference-error plots.
-
-Missing or invalid covariance, Euler singularities, and gaps split or omit the
-band. The renderer does not extrapolate covariance
-beyond its available samples. Browser reduction retains known missing-data
-boundaries; matching uses retained sampling cadence rather than a fixed
-wall-clock cutoff. An absent band does not indicate zero uncertainty.
-
-Derived speed, car-frame motion, and reference-error curves do not receive a
-band unless a matching covariance is available. In particular, uncertainty of
-an estimate is not automatically uncertainty of its difference from a reference.
-
-## Detailed Analysis Views
-
-Open these through **Analysis views**; **Workspace** returns to the map layout.
-
-| View | Contents |
-| --- | --- |
-| **Motion** | NED and car-frame FRD velocity, acceleration, attitude errors, position, and all-axis attitude inspection. |
-| **Alignment & mounting** | Sensor-to-car roll/pitch/yaw, reference comparison, covariance, and orthogonal orientation inspection. |
-| **Sensor corrections** | Gyro and specific-force correction states and covariance diagnostics. |
-| **Input sensors** | Raw/calibrated IMU and GNSS signal strength. |
-| **Road events** | Detector signals, trip summary, event markers, and trigger traces. |
-| **Measurement diagnostics** | Physical-block innovation tests, navigation updates, residuals, and joint correction allocation. |
-
-```{figure} ../_static/screenshots/eval-workspace-light.png
-:alt: Light workspace with trajectory and simultaneous analysis plots.
-:class: framed
-
-Light theme with the same workspace, plot catalog, and analysis controls.
+```bash
+cargo run --release -p fusion_tools --bin visualizer --locked -- \
+  --generic-replay-dir /path/to/replay-dir
 ```
 
-## Map And Hover
+Native recorded inputs are selected at launch. In-app rerun is currently
+available for synthetic inputs; use the browser or relaunch the native command
+to evaluate another configuration on recorded input. Add
+`--navigation-profile /path/to/profile.json` to use a serialized physical
+navigation profile. `--profile-only` runs the native evaluation and prints
+summaries without opening a window.
 
-Real-data runs use a geographic map when latitude/longitude are available.
-Synthetic runs use a plot-style local trajectory view.
-Without a configured token, OpenStreetMap raster tiles are used. Dark mode
-applies a restrained shade to these tiles while retaining their street labels.
-Mapbox uses its light or dark style when an optional access token is supplied.
-Provider attribution remains visible at the bottom of the geographic map.
+## Troubleshooting
 
-Native tile requests identify the visualizer and use a persistent HTTP cache in
-the platform cache directory. Browser requests use the browser's HTTP cache and
-user agent. The OpenStreetMap service is used for interactive viewing; the
-visualizer does not prefetch regions or offer offline tile downloads.
+| What you see | What to check |
+| --- | --- |
+| The canvas fails to start or reports a graphics-adapter error | The browser needs WebGPU or WebGL2 and an available graphics adapter. Check its graphics settings, or use the native application. |
+| The run button is unavailable | A run may still be active. For dropped files, both `imu.csv` and `gnss.csv` are required. Native recorded data is evaluated at launch. |
+| **Navigation did not initialize** | Open **Initialization**. Check for a stationary gravity window followed by informative motion, or supply a valid prior. Raw and reference streams remain inspectable. |
+| **Navigation degraded** | Open **Measurement diagnostics**. The banner reports health at replay end, including rejected or stale GNSS or failed health limits; it is distinct from startup failure. |
+| **No samples for this signal** | The input may omit that channel or reference. Check **Reference availability** and choose another plot. |
+| **All series are hidden** | Enable a source under **Layers**. |
+| The map is blank but the route is visible | Check network access and the map provider. For Mapbox, verify the public token's `styles:tiles` scope and allowed website origin, or select **Clear** to use OpenStreetMap. |
+| The pointer no longer moves the shared time | Inspection is pinned. Press **Esc** or select **Pinned**. |
+| Settings changed but the plots did not | Select **Run with changes**. The old result remains visible until a new evaluation succeeds. |
+| A high-rate feature is missing from a browser export | Browser plot data may be reduced. Use native replay or the original CSV inputs for full-rate analysis. |
 
-The map can show navigation, GNSS, synthetic truth, and reference paths depending on
-the dataset. The map color selector can color the navigation path by speed,
-longitudinal acceleration, lateral acceleration, road roughness, or vehicle
-pitch. Plot inspection synchronizes the cursor time across visible panels and
-corresponding route markers.
+## Shared replay and rendering
 
-Road events appear as point markers or route segments. Point events include
-speed bumps and shocks. Segment events include rough road, hills, reverse, and
-harsh maneuvers. When trigger traces are available, hover cards show the local
-signals that caused the event.
+Replay feeds each physical sample through `SensorFusion` and `road_events`,
+then produces traces, map paths, event outputs, statistics, and diagnostics.
+The browser runs replay in a Web Worker. The UI displays the completed result;
+changing visibility or inspection time does not modify estimator state.
+Display reduction does not change which input samples the filter consumes.
 
-## Shared Replay And Rendering
-
-When **Run evaluation** is pressed, the visualizer builds a replay job from the selected
-input and current tuning values. In the browser, that replay job is executed by
-the wasm-compiled Rust visualizer/fusion code. The replay path feeds each
-recorded or synthesized sample through `SensorFusion` and `road_events`, then
-returns one render product containing time-series traces, map traces, event
-outputs, trip statistics, and diagnostic samples. The UI only displays and
-filters that render product; it does not change estimator state after replay
-finishes.
-
-Browser replay runs this job in a web worker so the page can remain responsive.
-Dense browser traces are decimated for transport and rendering. Native replay is
-the better tool when every high-rate sample matters.
+Developers can follow the implementation from
+`tools/src/visualizer/replay_job.rs` through `pipeline/` and `ui/`. The plot
+catalog and rendering code are shared by workspace layouts and detailed views.
+[Architecture](../architecture.md) and [Codebase guide](../codebase-guide.md)
+explain these boundaries.
 
 ## Useful URLs
 
-- `?theme=light` or `?theme=dark` selects the initial visual theme.
-- `?dataset=<id>` auto-loads a hosted dataset after the manifest is fetched.
-- `?scenario=<name>` and `?noise=<level>` initialize synthetic controls.
-- `?mapbox_token=...` overrides the map provider for the current page load.
-- `?bench=1` enables browser-frame timing diagnostics.
+| Query | Effect |
+| --- | --- |
+| `?theme=light` or `?theme=dark` | Select the starting theme. |
+| `?dataset=<id>` | Load and evaluate the hosted recording after fetching the manifest. |
+| `?scenario=<name>&noise=<level>` | Select and automatically evaluate a synthetic scenario. Later control changes require a new run. |
+| `?mapbox_token=<public-token>` | Override the map provider for this page load. |
+| `?bench=1` | Enable browser-frame timing diagnostics. |
 
 ## Verification
 
-`cargo test -p fusion_tools --lib` includes covariance-coordinate checks,
-uncertainty-gap and band construction tests, plot catalog/state checks, theme
-color checks, and finite rendered geometry across light/dark themes and workspace
-layouts. These run in the existing workspace CI test job.
-
-An optional native GPU capture renders actual egui frames into PNG files:
+The existing UI tests exercise linked hover, pinning, interval selection,
+resizing, expansion, preference storage, uncertainty, and theme rendering:
 
 ```bash
-cargo test -p fusion_tools --lib render_workspace_screenshots -- --ignored --nocapture
+cargo test -p fusion_tools --lib --locked
 ```
 
-The capture requires a native graphics adapter or a software Vulkan adapter and
-writes to `target/visual-qa`. It is separate from browser runtime verification.
+The optional native GPU capture uses the actual egui renderer and writes PNGs
+to `target/visual-qa`:
+
+```bash
+cargo test -p fusion_tools --lib render_workspace_screenshots --locked -- --ignored --nocapture
+```
+
+It needs a native graphics adapter or software Vulkan adapter. Shared-renderer
+captures demonstrate the common UI; testing browser startup and graphics
+support requires a browser run separately.

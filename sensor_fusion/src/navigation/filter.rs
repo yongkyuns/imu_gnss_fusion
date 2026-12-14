@@ -562,8 +562,7 @@ impl NavigationFilter {
         // Its residual is integrated over the raw aperture h, giving the
         // factor sqrt(h)*sqrt(h/T)*sqrt(R). Shared sources are unchanged.
         let scale = |family: usize| {
-            prediction.dt.sqrt()
-                * (prediction.dt / sources.pseudo_valid_duration_s[family]).sqrt()
+            prediction.dt.sqrt() * (prediction.dt / sources.pseudo_valid_duration_s[family]).sqrt()
         };
         let gates = self.config.gates.limits();
 

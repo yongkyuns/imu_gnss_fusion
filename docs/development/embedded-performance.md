@@ -7,6 +7,15 @@ there is no automatic switch to the portable Rust `libm` crate.
 SymPy, Python, high-accuracy integration and scenario generation remain in host
 tools. They add no runtime dependency.
 
+This page combines current qualification guidance with historical measurements.
+Each numerical comparison belongs to its stated revisions and build settings.
+The tables predate the current constraint cadence and do not measure the latest
+object layouts or execution times. Later linked-size and layout evidence is in
+the [algebra cleanup measurements](../algebra-api-performance.md), also scoped
+to its recorded revisions. For current storage abstractions and update flow,
+see [algebra and typed quantities](../algebra-migration.md) and
+[architecture](../architecture.md).
+
 | Quantity | Representation |
 | --- | --- |
 | Global ECEF position and absolute epochs | `f64` |
@@ -28,7 +37,9 @@ MCU. Host synthetic timing does not substitute for that qualification.
 
 Record the target, toolchain, optimization profile, input rate, buffering
 latency, enabled observation families, memory measurements and timing
-percentiles with each benchmark. See [](../testing.md) for mathematical and
+percentiles with each benchmark. Include `pseudo_measurement_stride`: prediction
+processes every interval, while that setting controls constraint opportunities.
+See [](../testing.md) for mathematical and
 build checks that can run before target measurement.
 
 For a reproducible host comparison, the opt-in profile prints type sizes and
@@ -39,8 +50,11 @@ cargo test -p sensor_fusion --release --test navigation_theory \
   profile_navigation_runtime -- --ignored --nocapture
 ```
 
-Record hardware and compiler context with the output, and compare matched
-profiles. No target-MCU timing claim follows from this host result.
+The profile explicitly sets `pseudo_measurement_stride` to one, so its aided
+case evaluates constraints on every interval. It does not measure the default
+stride-ten workload. Record hardware and compiler context with the output, and
+compare matched profiles. No target-MCU timing claim follows from this host
+result.
 
 ## Runtime changes
 
@@ -55,9 +69,19 @@ work without discarding small nonzero uncertainty directions.
 Generic conditioning, factor projection, triangular products and normalization
 derivatives live in `stack-algebra`; navigation owns physical observation gates,
 state mappings and reset blocks. The measurements below used shared-library
-revision `e667e0bf9aabc60d5960dea2e7173f55ced5fb58`. The later
-[API ergonomics comparison](../algebra-migration-performance.md)
-records the subsequent library revision and its matched linked footprint.
+revision `e667e0bf9aabc60d5960dea2e7173f55ced5fb58`, except where a follow-up
+names another revision. The
+[typed-migration report](../algebra-migration-performance.md) and
+[algebra cleanup report](../algebra-api-performance.md) record later matched
+linked-footprint comparisons. Their measurements also require their named
+source and library versions.
+
+The current default schedules vehicle constraints every ten consumed intervals.
+No constraint residual or Jacobian is evaluated between those opportunities;
+prediction and GNSS retain their physical interval schedule. This changes the
+workload relative to the historical profiles below. Measure the configured
+cadence explicitly instead of applying an old per-step timing to the current
+runtime.
 
 UDU, observation and state-gain projections retain direct division. Replacing
 division with a rounded reciprocal left false positive variance for exactly
@@ -78,7 +102,7 @@ display covariance on demand by direct factor projection and a symmetric Gram
 product. Replay and mobile consumers avoid full covariance for nominal-only
 quantities. See [](replay-performance.md) for the complete recorded workload.
 
-## Matched native component measurements
+## Historical native component measurements
 
 Measurements on 2026-12-13 used an AMD EPYC 9V74 x86-64 host, Rust 1.100.1
 (`20ddd0171`, LLVM 23.1.5), Cargo's default release profile, one build job and
@@ -172,11 +196,14 @@ infinite and NaN inputs. Wide-reference and extreme-scale tests check it.
 This norm and the remaining local startup arithmetic use single precision;
 absolute epochs retain double precision.
 
-## Object sizes
+## Historical object sizes
 
-Sizes below use the same x86-64 host ABI. Containing objects overlap with their
-members and must not be added together as a RAM estimate. A smaller temporary
-object does not establish peak stack use.
+These sizes belong to the preceding optimization comparison, before compact
+prediction storage, streamed physical blocks and the current constraint cadence.
+`JointFactor<65>` is the type name at those measured revisions; current inspection
+workspaces use `JointFactor<C, M>`. Sizes below use the same x86-64 host ABI.
+Containing objects overlap with their members and must not be added together
+as a RAM estimate. A smaller temporary object does not establish peak stack use.
 
 | Object | Baseline bytes | Updated bytes | Role |
 | --- | ---: | ---: | --- |
@@ -189,7 +216,7 @@ object does not establish peak stack use.
 | `Prediction` | 3,120 | 3,032 | Temporary RK2 states and derivatives. |
 | `JointFactor<65>` | 8,128 | 8,128 | Temporary common error/observation factor. |
 
-## ARM compiler frame evidence
+## Historical ARM compiler frame evidence
 
 Release assembly for `thumbv7em-none-eabihf`, with the same Rust compiler,
 optimization level 3, 16 codegen units and no cross-crate LTO, reserves the following space
@@ -347,14 +374,14 @@ reservations, but changes the gate marginal's explicit reservation from 3,196
 to 3,332 bytes and saved registers from 44 to 60 bytes. Do not treat the earlier
 chain total as a complete stack bound for the corrected library or firmware.
 
-## Linked Cortex-M footprint
+## Historical linked Cortex-M footprint
 
 The committed link-only probes exercise construction, supplied-prior startup,
 IMU/GNSS processing, solution and mounting health. They use the same
 `thumbv7em-none-eabihf` compiler, optimization level 3, 16 codegen units, no cross-crate LTO,
 panic abort, and disabled debug assertions and overflow checks for both versions.
-The probes link the original `97a8290` core and the final typed implementation;
-they are not flashable firmware images.
+The probes link the original `97a8290` core and the typed implementation measured
+in this historical comparison; they are not flashable firmware images.
 
 | Read-only section | Baseline bytes | Updated bytes |
 | --- | ---: | ---: |

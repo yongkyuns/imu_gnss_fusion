@@ -33,6 +33,19 @@ a function to a duplicate implementation. The mathematical report is a CI
 artifact; ordinary Cargo runs need only the committed fixture. See
 [](development/symbolic-validation.md) for regeneration and interpretation.
 
+Check the sparse constraint schedule separately:
+
+```bash
+cargo test -p sensor_fusion --test pseudo_cadence --locked
+```
+
+These tests cover the default stride of 10, GNSS updates between and at scheduled
+constraint epochs, per-family eligible-duration resets, and cadence rollback
+after a failed step. A constant-turn case with zero IMU/process noise checks
+independent constraint information at equal eligible duration for strides 1, 2,
+10, and 20. It does not establish identical trajectories for arbitrary motion;
+see [the cadence approximation](algorithms/navigation-filter.md#noise-and-rate-semantics).
+
 The committed recordings have a separate release-mode gate:
 
 ```bash
@@ -41,7 +54,8 @@ cargo test -p fusion_tools --release --test navigation_recorded --locked \
 ```
 
 It requires all nine recordings to initialize and complete with the demo
-defaults and every raw aperture retained. Covered parking and slow stop/go
+defaults, retaining every raw aperture for prediction and applying constraints
+at the configured cadence. Covered parking and slow stop/go
 have additional position, velocity, moving-attitude, GNSS acceptance and
 mounting-tilt limits. Their initialization and updates use no reference data.
 
@@ -60,8 +74,10 @@ cargo test -p sensor_fusion --release --test navigation_theory \
   profile_navigation_runtime -- --ignored --nocapture
 ```
 
-It reports type sizes and elapsed host time. It does not measure target MCU
-flash, stack or latency. Numerical correctness and host resource checks do not
+It reports type sizes and elapsed host time with constraint stride 1, so its
+aided workload evaluates constraints on every interval rather than using the
+default stride of 10. It does not measure target MCU flash, stack or latency.
+Numerical correctness and host resource checks do not
 establish field tuning; representative sensor/vehicle characterization remains
 required.
 
@@ -82,7 +98,7 @@ dependency graph contains no portable `libm` crate. It builds the explicit
 `portable-math` fallback on Cortex-M and retains
 these release profiles with the independent mathematical report. Timing on a
 shared runner is an observation, not a fixed pass/fail latency budget. Numerical
-parity, recording accuracy and finite-result checks remain required gates.
+agreement, recording accuracy and finite-result checks remain required gates.
 
 ## Data and site checks
 

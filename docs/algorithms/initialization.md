@@ -1,280 +1,373 @@
 # Initialization and coarse alignment
 
-The navigation filter begins with one nominal state and one joint covariance.
-Automatic initialization first uses gravity to determine sensor tilt, then
-matches IMU and GNSS velocity changes to determine sensor yaw. This stage
-constructs a local prior from arbitrary mounting angles, including an inverted
-sensor. It does not apply a small-angle update about an identity mounting.
+Initialization creates the first nominal state and its joint covariance.
+Coarse alignment then checks whether mounting tilt and yaw have become ready.
+These are separate steps: the filter can start producing navigation estimates
+while mounting is still being refined.
 
-An application can instead supply a complete joint prior through `from_prior`,
-or supply known mounting and independent heading for stationary local-prior
-initialization. Those supplied priors must be within the local convergence
-region. Reference recordings never supply automatic initialization inputs.
+Gravity supplies **initial sensor tilt**. Informative IMU/GNSS motion supplies
+initial sensor yaw and, with a travel-direction assumption, mounting yaw.
+After startup, qualified gyro-turn observations refine mounting tilt through
+the same joint filter used for navigation. Gravity is not repeatedly used to
+level the car or force a zero-roll solution.
+
+## Choose an initialization path
+
+| Path | What the caller supplies | What the runtime establishes |
+| --- | --- | --- |
+| Gravity and motion | A qualified stationary start, then informative motion and GNSS velocity; mounting may be automatic or supplied. | A full-angle sensor-orientation prior, with automatic mounting when `MountMode::Auto` is selected. |
+| Known mounting and independent heading | `MountMode::Manual(q_cs)`, a valid local mounting prior, independent car heading and qualified stationary data | A local prior refined once by gravity. |
+| Complete joint prior | `SensorFusion::from_prior` or `NavigationFilter::new`, including the exact epoch and full covariance | Starts directly from that prior, without a stationary-motion assumption. |
+
+A *local prior* places the nominal rotations near enough to the actual
+orientations for a small-error filter to be meaningful. Automatic acquisition
+constructs such a prior using a full-angle alignment; it does not start a
+small-angle update around identity mounting when the sensor is upside down.
+A supplied prior must already meet that requirement.
+
+Known mounting without independent heading also uses the gravity/motion path:
+motion establishes sensor yaw while retaining the supplied mounting prior.
+
+```{figure} ../_static/diagrams/navigation-startup.svg
+:target: ../_static/diagrams/navigation-startup.svg
+:alt: Three initialization paths create one joint local prior. The same filter runs during coarse alignment. Tilt readiness and yaw readiness are evaluated separately and must both pass to complete alignment; state and covariance continue unchanged into the navigation phase.
+:class: framed
+
+Initialization chooses the first distribution. Readiness changes the reported
+phase, while the same estimator and uncertainty continue through that change.
+```
+
+Reference trajectories used for evaluation never supply inputs to automatic
+initialization. They remain comparisons of the resulting estimates.
+
+(one-state-through-alignment-and-navigation)=
+## Tilt readiness and yaw readiness
+
+Once a navigation state exists, `alignment_readiness()` reports two current
+criteria. Their default thresholds come from `InitializationConfig`:
+
+| Criterion | Required evidence | Default completion limit |
+| --- | --- | --- |
+| `tilt_ready` | Accepted gyro-turn excitation reaches `minimum_turn_angle_rad`, and each car-frame mounting-tilt error is sufficiently certain | At least 0.35 rad of accepted turn angle; each of the first two mounting error standard deviations at most 5°. |
+| `yaw_ready` | Mounting yaw error is sufficiently certain after valid startup | Mounting yaw error standard deviation at most 8°. No gyro-turn excitation requirement. |
+
+**Both must hold at the same epoch** to complete coarse alignment.
+`mount_ready()` records that this completion has occurred and remains true.
+`alignment_readiness()` continues to reflect current uncertainty, which may
+later increase. Applications should choose the current criteria when deciding
+whether uncertainty is acceptable now.
+
+The 5°, 5° and 8° values are completion limits, not imposed covariances and not
+Euler-angle error bounds. They refer to the three local car-frame mounting
+rotation errors. The separate `motion_yaw_sigma_rad` limit controls admission
+of an automatically acquired local state; its default is 0.35 rad, about 20°.
+The actual computed covariance is retained at startup rather than replaced
+with that limit. Initial prior uncertainty is supplied separately through
+`prior_std` or the complete joint covariance.
+
+With sparse constraint updates, the facade accumulates turn angle across
+consecutive eligible IMU intervals. That pending angle counts toward readiness
+only when the scheduled gyro-turn block is accepted. Invalidation or rejection
+clears the pending angle without adding it to accepted excitation. The default
+stride therefore does not count skipped intervals as separately accepted
+observations.
+
+The transition from `Phase::CoarseAlignment` to `Phase::Navigation` changes
+neither observation equations nor gain. GNSS, rear-axle constraints and qualified
+turn observations use the full joint state in both phases. A small diagonal
+variance alone is not proof that the mounting is physically correct; see
+[](observability.md).
+
+These readiness checks belong to `SensorFusion`. Direct core callers own
+lifecycle reporting and can set `NavigationFilter`'s phase explicitly. Changing
+that phase alone does not change estimation.
 
 ## Automatic gravity and motion alignment
 
-A qualified stationary interval supplies mean specific force and angular rate.
-Its full six-axis IMU mean covariance is $Q_{\rm imu}/T_g$, with the declared
-residual-acceleration covariance added to the force block. The mean gyro supplies
-the additive gyro correction after accounting for Earth rotation. Its error
-remains correlated with the gravity direction when the IMU noise is correlated.
+### Collect a qualified stationary window
 
-Stationarity requires qualifying speed, force magnitude and gyro magnitude.
-Successive completed gyro means must also be statistically compatible. For two
-disjoint windows with durations $T_0,T_1$ and centre times $c_0,c_1$, their
-difference has covariance
+A stationary window supplies mean specific force and mean angular rate over its
+actual duration $T_g$. Its six-axis IMU mean covariance is $\mathbf Q_I/T_g$;
+the declared residual-acceleration covariance is added to the force block.
+The quiet gyro supplies an additive correction after accounting for Earth
+rotation. Correlations between accelerometer and gyro errors are retained.
 
-$$
-S_\omega=Q_\omega(1/T_0+1/T_1)
-+Q_{b_\omega}\{c_1-c_0-(T_0+T_1)/6\}.
-$$
-
-The full correlated covariance is used with `stationary_gyro_change_gate`.
-An incompatible mean clears the candidate quiet windows while retaining any
-motion alignment already in progress. This is a consistency test, not proof
-that body rate is zero: constant or sufficiently gradual body motion can still
-be confounded with gyro correction drift. It does not smooth raw input or
-condition the navigation covariance.
-
-While stopped, each new qualified receiver epoch replaces the starting epoch of
-the pending alignment. The initializer therefore uses recent gravity and a
-recent velocity baseline when the vehicle begins to move. These replacements
-are separate candidate initializations, not repeated observations of a filter
-state. Motion invalidates further stationary qualification; it does not erase a
-valid alignment already integrating subsequent IMU data.
-
-Let $t_0$ be the fixed orientation reference epoch of an alignment and let
-$A(t)=C_{s_0s(t)}$ be the relative rotation obtained from the gyro. Define
-$E(t)=\exp([\omega_{ie}^e\times](t-t_0))$, which maps the current Earth-fixed
-axes into their inertial orientation at $t_0$. For a receiver velocity span
-$[t_a,t_b]$, the matched vectors are
+Stationary qualification uses receiver speed, gyro magnitude and proximity of
+specific-force magnitude to gravity. Successive completed gyro means must also
+be statistically compatible. For disjoint windows with durations $T_0,T_1$ and
+centre times $c_0,c_1$, the covariance of their difference is
 
 $$
-\alpha=\int_{t_a}^{t_b} A(t)(\widetilde f_s+b_f)\,dt,
+\mathbf S_\omega
+=\mathbf Q_\omega(1/T_0+1/T_1)
++\mathbf Q_{b_\omega}\left(c_1-c_0-\frac{T_0+T_1}{6}\right).
+$$
+
+`stationary_gyro_change_gate` tests the difference using this full correlated
+covariance. An incompatible mean clears candidate quiet windows while retaining
+any motion alignment already in progress. This test helps reject rocking or
+creeping; constant or sufficiently gradual body rotation can still be confused
+with gyro drift. It does not smooth navigation input or condition an existing
+navigation covariance.
+
+While stopped, a newly qualified receiver epoch replaces the pending alignment's
+starting epoch. The vehicle therefore begins moving from a recent gravity and
+velocity baseline. These are replacement candidates, not repeated measurements
+of an existing filter state. Motion stops further stationary qualification but
+preserves an already valid alignment as subsequent IMU data arrive.
+
+### Match IMU motion to GNSS velocity change
+
+Gravity gives one direction in sensor coordinates. A sufficiently different
+motion direction provides the second direction needed to establish yaw.
+Constant velocity adds no such information.
+
+Let $t_0$ be the fixed orientation-reference epoch. The gyro provides
+$\mathbf A(t)=\mathbf C_{s_0s(t)}$, the relative sensor rotation. Define
+$\mathbf E(t)=\operatorname{Exp}([\boldsymbol\omega_{ie}\times](t-t_0))$.
+For a receiver-velocity span $[t_a,t_b]$, form
+
+$$
+\boldsymbol\alpha
+=\int_{t_a}^{t_b}\mathbf A(t)
+ (\tilde{\mathbf f}_s+\hat{\mathbf b}_f)\,dt,
 $$
 
 $$
-\beta=E(t_b)v^e_b-E(t_a)v^e_a-
-\int_{t_a}^{t_b}E(t)\{g^e(x^e)-[\omega_{ie}^e\times]v^e\}\,dt.
+\boldsymbol\beta
+=\mathbf E(t_b)\mathbf v_b^e-\mathbf E(t_a)\mathbf v_a^e
+-\int_{t_a}^{t_b}\mathbf E(t)
+ \left(\mathbf g^e-[\boldsymbol\omega_{ie}\times]\mathbf v^e\right)dt.
 $$
 
-They obey $C_{e_0s_0}\alpha=\beta$. The stationary force also gives
-$C_{e_0s_0}\bar f_s\parallel-g^e_0$. The first relation determines yaw only
-when the change in velocity has sufficient transverse information relative to
-gravity. Constant velocity and rest do not qualify. Both endpoint velocities
-refer to the IMU, using the same rigid-body lever maps as normal navigation.
+Both endpoint velocities refer to the IMU, after applying the same antenna
+lever model as normal navigation. The matched directions obey
+$\mathbf C_{e_0s_0}\boldsymbol\alpha=\boldsymbol\beta$. Stationary force
+provides $\mathbf C_{e_0s_0}\bar{\mathbf f}_s\parallel-\mathbf g_0^e$,
+where $\bar{\mathbf f}_s$ is the stationary specific-force mean. Automatic
+alignment starts with zero nominal accelerometer correction and retains its
+uncertainty in the shared factor.
+Yaw becomes measurable only when the motion pair has enough information
+transverse to gravity.
 
-For vectors $a,b$, construct an orthonormal basis
-
-$$
-z=\frac{a}{\|a\|},\qquad
-p=(I-zz^T)b,\qquad x=\frac{p}{\|p\|},\qquad y=z\times x,
-\qquad B(a,b)=[x\ y\ z].
-$$
-
-The full-angle solution is
+For two nonparallel vectors $\mathbf a,\mathbf b$, construct a basis:
 
 $$
-C_{e_0s_0}=B(-g^e_0,\beta)B(\bar f_s,\alpha)^T,
-\qquad C_{es}(t_b)=E(t_b)^T C_{e_0s_0}A(t_b).
+\begin{aligned}
+\mathbf z&=\mathbf a/\|\mathbf a\|,\\
+\mathbf p&=(\mathbf I-\mathbf z\mathbf z^{\mathsf T})\mathbf b,\\
+\mathbf x&=\mathbf p/\|\mathbf p\|,\qquad
+\mathbf y=\mathbf z\times\mathbf x,\qquad
+\mathbf B(\mathbf a,\mathbf b)=[\mathbf x\ \mathbf y\ \mathbf z].
+\end{aligned}
 $$
 
-The force integral uses the raw IMU apertures and second-order integration.
-The slowly varying gravity and Coriolis integral uses a trapezoidal rule across
-the bounded alignment span. Earth rotation in the quiet gyro is resolved on the
-same stored integration with its first-order gyro-correction sensitivity; this
-is a local bias correction, not exact reintegration. The quiet window is not
-assimilated a second time. Its corrected-force error and the original gravity
-position and clock errors remain tied to their acquisition epoch after a
-velocity-span restart.
-
-For automatic mounting, the rear-point velocity determines initial car course.
-The first accepted motion must have the configured forward or reverse direction
-and negligible lateral velocity. Car bank and pitch retain their finite prior
-uncertainties. The resulting $C_{cs}=C_{ec}^T C_{es}$ supplies mounting yaw and
-provisional tilt; subsequent qualified gyro turns refine mounting tilt without
-any recurring zero-roll observation. With a supplied mounting prior, its mean
-and covariance are retained instead of deriving mounting from course.
-
-For nonzero lever means, orientation and car course jointly determine the
-corrected velocities. The bounded solve is a nonlinear relation
-$(R,\chi)=\mathcal F(R,\chi;u)$ for physical inputs $u$. Its local left
-rotation and course variations form $d\xi=(d\psi,d\chi)$. The derivative is
+The full-angle solution aligns the two bases:
 
 $$
-(I-F_\xi)d\xi=F_u\,du.
+\mathbf C_{e_0s_0}
+=\mathbf B(-\mathbf g_0^e,\boldsymbol\beta)
+ \mathbf B(\bar{\mathbf f}_s,\boldsymbol\alpha)^{\mathsf T},
+\qquad
+\mathbf C_{es}(t_b)
+=\mathbf E(t_b)^{\mathsf T}\mathbf C_{e_0s_0}\mathbf A(t_b).
+$$
+
+The force integral uses physical IMU apertures and second-order integration.
+The slowly varying gravity/Coriolis integral uses a trapezoidal approximation
+across the bounded span. Quiet-gyro Earth-rate correction uses the stored
+first-order gyro-correction sensitivity; it is not exact reintegration of all
+previous samples.
+
+`motion_window_max_s` bounds each velocity-comparison span. If it does not
+provide sufficient information, its velocity integral restarts at the latest
+receiver epoch while the original gravity direction, relative orientation and
+uncertainty remain. A quiet start followed by slow creeping can therefore wait
+for informative acceleration without discarding the gravity estimate or
+integrating one indefinitely long force span. If useful motion never arrives,
+automatic navigation remains uninitialized.
+
+### Establish mounting and travel direction
+
+With automatic mounting, rear-point velocity establishes initial car course.
+The first accepted movement must match `initial_travel_direction` and have
+negligible lateral velocity. Velocity alone cannot distinguish a forward-facing
+car from a reversing car rotated by 180°, so this assumption is explicit.
+Ordinary GNSS course is not an independent heading measurement.
+
+Car bank and pitch retain finite prior uncertainty. Combining car orientation
+with the acquired sensor orientation gives
+$\mathbf C_{cs}=\mathbf C_{ec}^{\mathsf T}\mathbf C_{es}$.
+This supplies mounting yaw and provisional tilt. Subsequent qualified turns
+refine mounting tilt without imposing zero vehicle roll. A supplied mounting
+prior retains its mean and covariance instead of being recreated from course.
+
+Nonzero lever arms make orientation and car course depend on the same corrected
+velocities. The bounded geometry solve therefore handles them together. If
+$(\mathbf R,\chi)=\mathcal F(\mathbf R,\chi;\mathbf u)$ expresses that
+relation for physical inputs $\mathbf u$, its local derivative satisfies
+
+$$
+(\mathbf I-\mathbf F_\xi)d\boldsymbol\xi
+=\mathbf F_u\,d\mathbf u,
+\qquad d\boldsymbol\xi=(d\boldsymbol\psi,d\chi).
 $$
 
 The same solve includes the quiet gyro's Earth-rate correction. Iterating the
-mean does not repeatedly condition on the input likelihoods.
+mean relation does not count its input measurements repeatedly.
 
-### Initial covariance and Jacobians
+(initial-covariance-and-jacobians)=
+### Preserve shared initial uncertainty
 
-The basis derivatives are analytic. For $u=a/\|a\|$,
-
-$$
-du=\frac{I-uu^T}{\|a\|}\,da,
-$$
-
-and, with the definitions above,
+The initializer differentiates its basis construction analytically. For
+$\mathbf u=\mathbf a/\|\mathbf a\|$,
 
 $$
-dp=(I-zz^T)db-(dz\,z^T+z\,dz^T)b,\quad
-dx=\frac{I-xx^T}{\|p\|}dp,\quad
-dy=dz\times x+z\times dx.
+d\mathbf u
+=\frac{\mathbf I-\mathbf u\mathbf u^{\mathsf T}}{\|\mathbf a\|}
+ d\mathbf a.
 $$
 
-Apply these derivatives to both bases. For $C=B_eB_s^T$,
-$dC=dB_eB_s^T+B_e dB_s^T$ and the left attitude error is
-$\operatorname{vee}((dCC^T-(dCC^T)^T)/2)$.
+The remaining basis derivatives follow from the product and cross-product
+rules. For $\mathbf C=\mathbf B_e\mathbf B_s^{\mathsf T}$,
+$d\mathbf C=d\mathbf B_e\mathbf B_s^{\mathsf T}
++\mathbf B_e d\mathbf B_s^{\mathsf T}$; the skew part of
+$d\mathbf C\mathbf C^{\mathsf T}$ gives the left rotation error.
 
-The temporary preintegration propagates relative-attitude, integrated-force,
-correction, gravity-mean and clock uncertainty. These temporary uncertainty
-coordinates are discarded at initialization; the navigation filter still has
-21 error coordinates. The final factor maps all sources into that state once.
-In particular, the last GNSS velocity supplies both velocity and course:
+Temporary preintegration tracks relative attitude, integrated force, correction,
+gravity-mean and clock uncertainty. These temporary coordinates are mapped into
+the 21-coordinate navigation prior once and then discarded. The final receiver
+velocity is shared by velocity and course, whose differential is
 
 $$
-d\chi=\frac{-v_E\,dv_N+v_N\,dv_E}{v_N^2+v_E^2},\qquad
-d\psi_c=C_{ce}(d\psi_e-d\psi_{ec}).
+d\chi=\frac{-v_E\,dv_N+v_N\,dv_E}{v_N^2+v_E^2}.
 $$
 
-Its columns are shared by velocity, sensor yaw and mounting yaw. Creating
-independent heading noise from this same velocity would discard these
-cross-covariances. Position, lever arms, clock and quiet-IMU errors likewise
-retain their shared columns. A GNSS epoch inside an IMU aperture retains that
-aperture's noise columns through the unused remainder before navigation starts.
+Its error columns therefore also affect sensor yaw and mounting yaw. Assigning
+independent heading noise to course derived from that same velocity would lose
+those correlations. Position, geometry, clock and quiet-IMU sources retain their
+shared columns too. If startup occurs inside an IMU aperture, its unused
+remainder retains the original measured-mean noise before normal propagation.
 
-`motion_yaw_sigma_rad` limits the uncertainty at which a local state may start;
-it does not replace the computed covariance. `motion_window_max_s` bounds the
-velocity-comparison span. If that span has insufficient information, its
-velocity integral restarts at the latest receiver epoch while the original
-gravity direction, relative orientation and their uncertainty remain. This
-allows a quiet start followed by slow creeping before informative acceleration.
-It does not discard the gravity estimate or accumulate one arbitrarily long,
-poorly conditioned force integral. Insufficient excitation leaves navigation uninitialized.
-Neither the legacy CSV course column nor a zero course at rest supplies yaw.
+The original quiet window is not applied a second time. Its gravity-position,
+clock and corrected-force errors stay attached to their original epoch even
+when a later velocity span is restarted.
 
 ## Stationary refinement of a supplied local prior
 
-A validated stationary window may refine the prior once:
+A supplied local prior can use one independent stationary gravity observation:
 
 $$
-0=g^e(x^e)+C_{es}(\bar{\widetilde f}_s+b_f)+\text{errors}.
+\mathbf0=\mathbf g^e(\tilde{\mathbf x}^e)
++\mathbf C_{\tilde e s}
+ (\bar{\tilde{\mathbf f}}_s+\hat{\mathbf b}_f)
++\text{errors}.
 $$
 
-Its nonzero state Jacobian blocks are
+Its nonzero state blocks are
 
 $$
-H_x=\Gamma,\qquad H_{\psi_e}=-[C_{es}\widehat f_s\times],\qquad H_{b_f}=C_{es}.
+\mathbf H_x=\mathbf\Gamma,\qquad
+\mathbf H_{\psi_{e\tilde e}}
+=-[\mathbf C_{\tilde e s}\hat{\mathbf f}_s\times],\qquad
+\mathbf H_{b_f}=\mathbf C_{\tilde e s}.
 $$
 
-The direct mean-force noise map is $C_{es}$. Sensor-window error and residual
-physical acceleration belong in the observation covariance. Bias uncertainty
-already in the joint prior is retained there, not added again to the observation.
+The direct mean-force noise map is $\mathbf C_{\tilde e s}$.
+Sensor-window noise and declared residual physical acceleration belong in the
+observation covariance. Correction uncertainty already present in the joint
+prior is retained there and is not added again as independent sensor noise.
 
-`refine_gravity_prior` accepts an independent stationary window and returns the
-updated nominal state and UDU factor. It applies the same positive-factor
-conditioning and full rotation reset. A window reused for propagation requires
-common noise factors; it cannot be supplied to this independent-window helper
-as another independent observation.
+`refine_gravity_prior` returns the updated nominal state and UDU covariance.
+`refine_gravity_prior_with_policy` also honors explicit considered calibration
+parameters. The stationary facade path uses the policy-aware helper, so a held
+mounting or correction mean remains held from the first observation. Its
+uncertainty and measurement sensitivity remain in the calculation.
 
-`refine_gravity_prior_with_policy` also applies an explicit calibration policy.
-The stationary supplied-prior path uses this entry point, so considered mounting and
-correction means remain fixed from the first likelihood, including a manual
-mounting prior. Their uncertainty and physical observation sensitivities remain
-in the joint calculation. The estimate-all helper is available for a supplied
-prior whose coordinates are all to be refined.
+The helper requires a window independent of propagation inputs. Reusing an
+already propagated window requires shared noise factors and cannot be represented
+as another independent call to this helper.
 
-A gravity observation does not determine heading or uniquely distinguish
-mounting tilt from vehicle bank. Stationary local-prior startup requires a
-supplied mounting and independent car heading in `GnssSample.heading_rad` or
-`Config.initialization.heading_prior_rad`. It does not substitute GNSS course.
+### Heading, window selection and physical time
 
-This stationary path requires qualification to remain valid at
-initialization. Motion invalidates a previously accumulated gravity mean; the
-facade does not wait for vehicle motion and reuse an old gravity direction as
-though it were current. While waiting for heading, it completes successive
-nonoverlapping qualification windows instead of freezing the first mean. Each
-record retains its measured duration and end epoch. Loss of qualification
-clears both completed windows and the current partial accumulation.
+Stationary facade startup needs known mounting and independent car heading from
+`GnssSample.heading_rad` or `initialization.heading_prior_rad`. Gravity cannot
+determine heading or uniquely separate mounting tilt from car bank. A course
+column at rest cannot satisfy that heading requirement.
 
-At the physical GNSS epoch, the initializer selects the newest completed window
-that precedes an available independent lever-rate gyro aperture. That gyro
-aperture ends no later than the initial epoch and is consumed before normal
-propagation. Delayed observations can select an older window; arrival time does
-not replace the acquisition epoch. Only the selected window supplies a gravity
-likelihood. Other cached means are never additional observations. This preserves
-the separation of gravity, lever-rate and propagation input noise.
+Stationary qualification must still be valid when this path initializes.
+While waiting for heading, the facade completes successive nonoverlapping
+windows, each with its actual duration and end epoch. Loss of qualification
+clears those windows and the partial accumulation.
 
-The initial gravity covariance uses the measured-mean intensity divided by the
-selected window's actual duration plus `gravity_residual_std_mps2` squared.
-The requested minimum duration and the unfinished next window are not used as
-its averaging time. That declared residual
-acceleration uncertainty is distinct from `max_gravity_error_mps2`, the
-stationarity acceptance threshold.
+At the physical GNSS epoch, initialization chooses the newest completed window
+that precedes an available, independent gyro aperture for the lever-rate
+calculation. That gyro aperture ends no later than the initial epoch and is
+consumed before normal propagation. Delayed data may select an older completed
+window; packet arrival time does not replace acquisition time. Only the chosen
+window contributes a gravity observation.
 
-Convenience-bootstrap `prior_std` is ordered like the 21-coordinate blocks,
-but its first three vector blocks describe position, velocity and **car**
-attitude in NED. Correction uncertainty is in sensor axes and mounting
-uncertainty in car axes. Initialization transports these into ECEF sensor-error
-coordinates, preserving the induced sensor-attitude/mounting correlation. The
-full joint prior accepted by `from_prior` already uses the core ECEF error
-coordinates and is not replaced by those diagonal convenience values.
+The gravity covariance uses that window's actual duration plus
+`gravity_residual_std_mps2` squared. The requested minimum duration and an
+unfinished next window are not its averaging time. The residual standard
+deviation describes physical acceleration uncertainty;
+`max_gravity_error_mps2` is instead an acceptance threshold.
 
-The receiver initializes only the velocity directions it measures. For a
-horizontal observation, the inverse measurement map uses the ECEF projector
-$\Pi_v=P_v^T P_v$. The orthogonal velocity direction retains its supplied prior
-uncertainty and cross-covariances. The receiver factor, direct gyro lever-arm
-factor and clock sensitivity are mapped through the same projector. A missing
-down-velocity component therefore does not acquire a fabricated zero-velocity
-likelihood. Without a velocity observation, the velocity prior is retained.
-Stationary qualification still needs a finite qualifying speed; unknown velocity
-values do not establish stationarity.
+### Prior coordinates and partial velocity
 
-## One state through alignment and navigation
+Convenience `prior_std` follows the 21-coordinate block order, but its position,
+velocity and **car-attitude** entries are in NED. Corrections are in sensor
+axes and mounting uncertainty is in car axes. The initializer maps them into
+ECEF sensor-attitude error coordinates and retains the induced correlations.
+A complete covariance passed to `from_prior` already uses the core coordinates
+and is not replaced by these diagonal convenience values.
 
-Coarse alignment uses the same navigation state, prediction, joint covariance
-and full accepted gain as subsequent navigation. It is a lifecycle/readiness
-designation. GNSS, rear-axle and qualified gyro-turn observations can update
-any correlated estimated coordinate in either phase.
+Receiver initialization uses only measured velocity directions. With horizontal
+velocity, the inverse measurement map uses the ECEF projector
+$\boldsymbol\Pi_v=\mathbf P_v^{\mathsf T}\mathbf P_v$. The unobserved
+direction keeps its prior uncertainty and cross-covariances. Receiver noise,
+direct gyro lever noise and clock sensitivity use that same projector. With no
+velocity likelihood, the prior velocity is retained. Stationary qualification
+still requires a finite measured speed; an unknown value is not evidence of
+rest.
 
-The turn model observes the two transverse car body rates. It does not impose
-zero roll. Its physical Jacobian retains gyro-correction and Earth-rate
-sensor-attitude sensitivity. In an ideal vertical-axis turn, its direct
-mounting sensitivity is to tilt; the joint gain is not restricted to those two
-coordinates. At zero turn rate, the ideal model supplies no direct mounting
-information, even though prior correlations may mediate state updates.
+## Qualify turn excitation after startup
 
-The default facade also requires sustained turn excitation. Disjoint physical
-windows accumulate a raw gyro mean; its axial car-rate Jacobian includes gyro
-correction, mounting and sensor-attitude uncertainty. The lower confidence
-bound must exceed `min_turn_rate_radps` before the next window is eligible.
-The bound uses the sum of state-projected and mean-noise standard deviations,
-which remains conservative without assuming independence between the current
-state and that past gyro mean. An isolated noisy aperture therefore cannot
-qualify a turn. Accepted observations use the selected raw aperture,
-its actual duration, shared IMU noise and the full joint gain. Sustained axial
-rotation establishes excitation; it does not establish the planar-motion
-assumptions on its own.
+Default `process_imu` requires sustained axial rotation before enabling its
+gyro-turn observation. A completed, disjoint gyro-mean window provides a
+car-axis rate and its uncertainty from gyro correction, mounting, sensor
+attitude and measured-mean noise. The lower confidence bound must exceed
+`min_turn_rate_radps` before the next window is eligible.
 
-The coarse-alignment completion criteria are independent:
+The bound uses the sum of state-projected and mean-noise standard deviations.
+This remains conservative without assuming independence between the current
+state and the previous gyro mean. An isolated noisy sample cannot by itself
+qualify a sustained turn.
 
-- Tilt readiness requires accepted turn excitation of at least
-  `minimum_turn_angle_rad` (default 0.35 rad) and each of the two car-frame
-  mounting tilt error standard deviations to be at most
-  `coarse_tilt_sigma_rad` (default 5 degrees).
-- Yaw readiness requires the mounting yaw error standard deviation to be at
-  most `coarse_yaw_sigma_rad` (default 8 degrees), after a valid startup.
-  It does not depend on gyro-turn excitation. The separate
-  `motion_yaw_sigma_rad` startup limit remains 0.35 rad.
+Qualification and [constraint cadence](navigation-filter.md#constraint-cadence)
+have separate roles. Qualification determines which intervals are eligible.
+`filter.pseudo_measurement_stride` selects when an eligible constraint is
+evaluated; its default is every tenth consumed interval. The selected observation
+uses that original aperture, its actual duration and its shared-noise factor.
+Elapsed eligible time changes only the independent constraint covariance.
+Every IMU interval still propagates the navigation state. The earlier gravity
+and motion acquisition also continues to use every physical input aperture.
 
-Both criteria must hold at the same epoch to complete coarse alignment.
-`alignment_readiness()` reports the current criteria separately; `mount_ready()`
-reports the completed phase, which remains latched. Neither is a requirement
-to start or propagate the navigation state. A phase transition changes neither
-the gain nor the likelihoods and retains all calibration uncertainty and
-cross-covariances. A shrinking diagonal covariance alone is not proof of
-physical observability or a correct mounting estimate.
+Turn qualification establishes excitation. The configured motion assumptions
+must separately support small transverse body rates. Applications with vehicle,
+suspension or slip information can supply explicit per-interval
+`ConstraintValidity` through `process_imu_with_constraints`.
 
-See [](observability.md) and [](../api-and-conventions.md).
+## Find the implementation
+
+| Responsibility | Source |
+| --- | --- |
+| Stationary collection, initialization choice and independent readiness | [`fusion.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/fusion.rs) |
+| Construction fields and default readiness limits | [`fusion_types.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/fusion_types.rs) |
+| Gravity refinement of a supplied prior | [`initialization.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/initialization.rs) |
+| Full-angle acquisition and shared initial covariance | [`initialization/motion.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/initialization/motion.rs) |
+| Coupled mounting/course/lever derivatives | [`initialization/motion/geometry.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/initialization/motion/geometry.rs) |
+
+For how to interpret limited excitation, continue with [](observability.md).
+For construction and stream handling, see [](../api-and-conventions.md) and
+[](../runtime-state-and-persistence.md).

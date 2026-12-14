@@ -1,56 +1,129 @@
 # Codebase guide
 
+Start with the behavior you want to understand, then follow its owner below.
+The core navigation implementation lives in `sensor_fusion/src/navigation/`.
+The streaming wrapper, replay tools and UI adapt inputs and outputs around it.
+The [architecture](architecture.md) explains those boundaries; this page gives a
+reading path through the code.
+
+## Follow one streaming update
+
+Read these files in order to connect an incoming sample with the result shown in
+the demo:
+
+1. [`fusion_types.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/fusion_types.rs)
+   defines `ImuSample`, `GnssSample`, `Config`, `Update` and the reporting types.
+   Begin here for units, timestamps, optional velocity and mounting direction.
+2. [`fusion.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/fusion.rs)
+   implements `SensorFusion`. `process_imu()` and `process_gnss()` validate and
+   queue samples; `drain()` associates receiver fixes with completed IMU
+   intervals. Automatic startup installs a local prior before normal draining.
+3. [`navigation/filter.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/filter.rs)
+   implements `NavigationFilter::step()`. It validates a contiguous interval,
+   predicts every interval, schedules eligible constraints, assembles the shared
+   noise factors, conditions the participating observations and commits a
+   successful result. GNSS retains its own physical aperture.
+4. [`navigation/estimation.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/estimation.rs)
+   contains `ObservationBlock`, `ScalarConditioner` and `InnovationHistory`.
+   It gates each physical block before consuming its accepted scalar rows,
+   preserving the correlations needed by later blocks.
+5. Return to `fusion.rs` for `motion()`, `solution()` and `health()`. They derive
+   presentation quantities and usability from the retained core state.
+
+The GNSS callback queues a fix after initialization; a later IMU call or
+`end_trip()` drains eligible intervals. One public call can therefore process
+several intervals. Use the reported output epoch when matching results to a
+recording. The full contract is in [timing and lifecycle](runtime-state-and-persistence.md).
+
 ## Navigation runtime
 
-| Behavior | Source |
-| --- | --- |
-| Streaming API, startup and buffering | `sensor_fusion/src/fusion.rs`, `fusion_types.rs` |
-| State ordering and correction/reset | `sensor_fusion/src/navigation/state.rs` |
-| Frame-aware algebra, rotations and derivatives | `stack-algebra::robotics` |
-| Application frames and WGS84 conversions | `sensor_fusion/src/navigation/geodetic.rs` |
-| Heun prediction and analytic derivatives | `sensor_fusion/src/navigation/prediction.rs` |
-| Measurement-specific models | `sensor_fusion/src/navigation/measurement/` |
-| Stationary prior refinement | `sensor_fusion/src/navigation/initialization.rs` |
-| Automatic gravity and motion acquisition | `sensor_fusion/src/navigation/initialization/motion.rs` and its private `geometry` module |
-| Joint noise assembly and physical epochs | `sensor_fusion/src/navigation/filter.rs` |
-| Innovation editing and conditioning selection | `sensor_fusion/src/navigation/estimation.rs` |
-| UDU factors, solves and common-noise conditioning | `stack-algebra::covariance`, re-exported by `navigation/covariance.rs` |
-| Physical intensities and immutable profile | `sensor_fusion/src/navigation/config.rs` |
-| Health and presentation diagnostics | `sensor_fusion/src/diagnostics.rs` |
+All paths in this table are under `sensor_fusion/src/`.
 
-Use `SensorFusion` when the application supplies timestamped streams. Use
-`NavigationFilter` when the caller already owns a valid initial distribution and
-physical-interval association. Neither interface accepts a second estimator in
-the host to reinterpret navigation behavior.
+| Question | Read | Main types or operations |
+| --- | --- | --- |
+| What is estimated, and how is a correction applied? | [`navigation/state.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/state.rs) | `NominalState`, `ErrorIndex`, `inject()`, `reset_jacobian()`. |
+| How do samples propagate the state? | [`navigation/prediction.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/prediction.rs) | `ImuInput`, `Prediction`, `DensePrediction`, analytic Heun derivatives. |
+| When are vehicle constraints evaluated? | [`navigation/filter.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/filter.rs) | The consumed-interval schedule, separate eligible durations and independent constraint-noise scaling. |
+| What does an observation predict? | [`navigation/measurement/`](https://github.com/yongkyuns/imu_gnss_fusion/tree/main/sensor_fusion/src/navigation/measurement) | `Model<M>`, `Geometry`, separate GNSS, rear-axle, gyro-turn and gravity modules. |
+| Where are noise units, gates, cadence and estimated/considered choices defined? | [`navigation/config.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/config.rs) | `SpectralDensity`, `MeasurementCovariance`, `NoiseModel`, `InnovationGates`, `CalibrationPolicy`, `FilterConfig.pseudo_measurement_stride`. |
+| Where are gravity orientation and prior refinement defined? | [`navigation/initialization.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/initialization.rs) | `gravity_alignment()`, `GravityObservation`, `refine_gravity_prior_with_policy()`. |
+| How is an automatic starting orientation found? | [`navigation/initialization/motion.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/initialization/motion.rs) | `MotionAlignment`, bounded preintegration, candidate covariance and yaw acceptance. |
+| Where is coupled startup geometry differentiated? | [`navigation/initialization/motion/geometry.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/initialization/motion/geometry.rs) | Sensor orientation, car direction and lever geometry. |
+| Where are Earth coordinates and application frame names defined? | [`navigation/geodetic.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/geodetic.rs) | `Ecef`, `Ned`, `Sensor`, `Car` and WGS84 conversion. |
+| Where does the numerical covariance implementation live? | [`navigation/covariance.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/covariance.rs) | Re-exports `Factor`, `Udu` and `NumericalError` from `stack-algebra`; physical policy stays in navigation. |
+| Which health fields are public? | [`diagnostics.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/diagnostics.rs) and `fusion.rs` | `FusionState`, `FusionHealth`, reason bits and their calculation. |
 
-See [](algebra-migration.md) for the dependency boundary and public API adapters.
+`Model<M>` describes a physical observation: its predicted value, state Jacobian
+`h` and direct six-column IMU-input Jacobian `d`. These matrices are distinct
+from prediction's compact stored derivative and from the temporary common-noise
+factor used for conditioning. This distinction helps when tracing a nonzero
+coefficient from an equation to an update.
 
-## Independent verification
-
-| Evidence | Source |
-| --- | --- |
-| Symbolic primitive equations and derivatives | `tools/navigation_validation/model.py` |
-| Fixture regeneration and theoretical comparisons | `tools/navigation_validation/verify.py` |
-| Checked-in independent numerical reference | `tools/navigation_validation/symbolic_reference.csv` |
-| Production model and scenario comparisons | `sensor_fusion/tests/navigation_theory.rs` |
-| Streaming API integration checks | `sensor_fusion/tests/` |
-
-The symbolic model verifies the runtime; it does not generate production Rust
-fragments. A mathematical change should explain both implementations and the
-independent expected behavior. See [](development/symbolic-validation.md).
+The full state transition and sampled-input Jacobian are available through
+`Prediction::transition()` and `input_jacobian()` for inspection. Normal runtime
+products use the compact blocks directly. See [algebra and typed quantities](algebra-migration.md)
+for frame checking, static access and workspace layout.
 
 ## Applications and data
 
-| Area | Source and ownership |
-| --- | --- |
-| Generic data | `tools/src/datasets/`: CSV schema and input parsing. |
-| Replay and simulation | `tools/src/visualizer/pipeline/`, `tools/motion_profiles/`: event order, synthetic truth and trace construction. |
-| Visualizer | `tools/src/visualizer/ui/`, `web/`: native/browser presentation and worker transport. |
-| iOS | `mobile/ios/`: sensor collection, Rust C ABI, recording, replay and UI. |
-| Road events | `road_events/src/`: event detection from motion quantities, independent of navigation estimation. |
-| Public documentation | `docs/`: Sphinx source and the mathematical paper. |
+| Area | Source | Responsibility |
+| --- | --- | --- |
+| Generic recordings | [`tools/src/datasets/`](https://github.com/yongkyuns/imu_gnss_fusion/tree/main/tools/src/datasets) | Parse the common IMU/GNSS and optional reference schemas. |
+| Replay and simulation | [`tools/src/visualizer/pipeline/`](https://github.com/yongkyuns/imu_gnss_fusion/tree/main/tools/src/visualizer/pipeline) | Build the input event stream, run the shared estimator and collect traces. |
+| Synthetic motion | [`tools/src/synthetic/`](https://github.com/yongkyuns/imu_gnss_fusion/tree/main/tools/src/synthetic) and `tools/motion_profiles/` | Define trajectories and produce truth and measured signals. |
+| Evaluation outputs | [`tools/src/eval/`](https://github.com/yongkyuns/imu_gnss_fusion/tree/main/tools/src/eval) | Replay summaries, trace records and reference comparisons. |
+| Shared visualizer | [`tools/src/visualizer/ui/`](https://github.com/yongkyuns/imu_gnss_fusion/tree/main/tools/src/visualizer/ui) | Map, plots, linked cursor, configuration, inspection and layout preferences. |
+| Browser host | [`web/`](https://github.com/yongkyuns/imu_gnss_fusion/tree/main/web) | WebAssembly entry page, worker messages, hosted datasets and map configuration. |
+| iOS | [`mobile/ios/`](https://github.com/yongkyuns/imu_gnss_fusion/tree/main/mobile/ios) | Sensor collection, C ABI, recording and native UI. |
+| Road events | [`road_events/src/`](https://github.com/yongkyuns/imu_gnss_fusion/tree/main/road_events/src) | Streaming detectors that consume vehicle-motion quantities. |
 
-Changes to sample conventions must update the corresponding adapters and
-reference comparisons. Plot visibility and UI state do not alter estimator
-state after replay. Generated build output belongs under ignored `target/` or
-platform build directories.
+The visualizer's `ui/workspace.rs` arranges the map and plot dock;
+`workspace_state.rs` and `preferences.rs` own its layout and stored preferences.
+`trace_query.rs` and `inspector.rs` connect the selected time to values shown to
+the reader. Those choices affect presentation. Filter configuration changes
+require replay to produce a new trajectory, as described in the
+[visualizer guide](tools/visualizer.md).
+
+## Independent verification
+
+Use the test that owns the behavior under investigation, then follow the
+[testing guide](testing.md) for broader checks.
+
+| Behavior | Source of independent evidence |
+| --- | --- |
+| Equations and analytic derivatives | [`tools/navigation_validation/model.py`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/tools/navigation_validation/model.py), `verify.py` and `symbolic_reference.csv`. |
+| Prediction, observation models and correlated updates | [`sensor_fusion/tests/navigation_theory.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/tests/navigation_theory.rs). |
+| Buffered timing, startup, missing velocity and recovery | [`sensor_fusion/tests/streaming_navigation.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/tests/streaming_navigation.rs). |
+| Constraint cadence, eligible duration, unchanged GNSS timing and failed-step rollback | [`sensor_fusion/tests/pseudo_cadence.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/tests/pseudo_cadence.rs). |
+| Reporting covariance and frame transformations | [`sensor_fusion/tests/navigation_output.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/tests/navigation_output.rs). |
+| Startup and tracking against recorded reference CSVs | [`tools/tests/navigation_recorded.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/tools/tests/navigation_recorded.rs). |
+| Linked cursor, layout and rendered workspace | [`tools/src/visualizer/ui/visual_test.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/tools/src/visualizer/ui/visual_test.rs) and the nearby UI modules. |
+
+The symbolic model is maintained separately from the runtime. A derivative
+regression compares against independently derived values, rather than calling
+the production function to create its own expected answer. Recorded references
+serve a different purpose: they check application behavior on known inputs and
+retain the limits of the reference system.
+
+## Make a change in its owning layer
+
+For a new physical measurement, begin with its meaning, frame, epoch and noise
+sources in the formulation. Implement its model in `measurement/`, connect its
+common-noise columns in `filter.rs`, and add the independent model and reference
+checks. A direct IMU dependence belongs in `d` and the shared noise factor; it
+must remain correlated with prediction.
+
+For a new input format, keep conversion in the adapter and feed the existing
+sample types. Convert coordinates, units, covariance and timestamp meaning
+together. A UI change belongs in the shared visualizer unless it depends on a
+browser-specific capability. Keep navigation policy in the core so native,
+WebAssembly and mobile callers agree.
+
+To browse Rust API documentation locally, run from the repository root:
+
+```sh
+cargo doc -p sensor_fusion --no-deps --locked --open
+```
+
+The generated API pages own exact signatures. This site supplies the physical
+meaning, lifecycle rules and reading paths around those signatures.

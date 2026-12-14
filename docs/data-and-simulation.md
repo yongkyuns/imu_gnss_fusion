@@ -1,93 +1,195 @@
-# Data And Simulation
+# Data and simulation
 
-The common replay format is hardware-agnostic and uses timestamped IMU/GNSS CSV files. Synthetic scenarios and field recordings both convert into this format so the replay, evaluation, and visualizer paths stay shared.
+Native and browser replay use the same CSV input format and Rust navigation
+runtime. This page defines the file boundary: units, coordinate frames,
+timestamps, missing measurements, and optional reference data. Follow the
+[demo user guide](tools/visualizer.md) to load these files interactively.
 
-## Generic Replay Directory
+## Generic replay directory
 
-Required files:
+A replay directory contains `imu.csv` and `gnss.csv`. Both are plain UTF-8 text
+with a header row and numeric comma-separated fields. Use continuous seconds on
+a common time basis. Keep acquisition timestamps distinct from packet arrival
+time, and preserve gaps rather than creating synthetic measurements to fill
+them.
 
-`imu.csv`
+### IMU samples
+
+`imu.csv` has this header and order:
 
 ```text
 t_s,gx_radps,gy_radps,gz_radps,ax_mps2,ay_mps2,az_mps2
 ```
 
-`gnss.csv`
+| Columns | Meaning |
+| --- | --- |
+| `t_s` | End of the physical IMU interval, in continuous seconds. |
+| `gx_radps`, `gy_radps`, `gz_radps` | Mean angular rate in sensor axes $s$, in rad/s. |
+| `ax_mps2`, `ay_mps2`, `az_mps2` | Mean measured specific force in the same sensor axes, in m/s². Gravity has not been removed. |
+
+Apply the fixed sensor calibration and axis mapping before export. Keep the
+installation rotation for the runtime to estimate or accept as a prior; do not
+pre-rotate input into car axes. The adapter must establish which physical
+interval each mean represents. Instantaneous samples, overlapping means, and
+interval means have different noise relationships; changing a filename cannot
+make them interchangeable. See [API and conventions](api-and-conventions.md).
+
+Keep exporting every physical IMU interval when changing the runtime's
+[vehicle-constraint stride](tools/visualizer.md#set-the-vehicle-constraint-update-rate).
+That setting schedules constraint observations within the filter; the CSV
+sampling and each row's represented interval remain unchanged.
+
+### GNSS samples
+
+`gnss.csv` begins with these 13 required columns, in this order:
 
 ```text
-t_s,lat_deg,lon_deg,height_m,vn_mps,ve_mps,vd_mps,pos_std_n_m,pos_std_e_m,pos_std_d_m,vel_std_n_mps,vel_std_e_mps,vel_std_d_mps,heading_rad
+t_s,lat_deg,lon_deg,height_m,vn_mps,ve_mps,vd_mps,pos_std_n_m,pos_std_e_m,pos_std_d_m,vel_std_n_mps,vel_std_e_mps,vel_std_d_mps
 ```
 
-IMU gyro and acceleration columns use fixed-calibrated sensor axes. The adapter must establish the physical mean aperture represented by each row before treating rows as independent interval means. GNSS velocity and standard-deviation columns are local NED.
+| Columns | Meaning |
+| --- | --- |
+| `t_s` | Receiver acquisition timestamp, in continuous seconds. The configured GNSS/IMU time offset is applied by the runtime. |
+| `lat_deg`, `lon_deg`, `height_m` | Antenna position as WGS84 latitude/longitude in degrees and ellipsoidal height in metres. |
+| `vn_mps`, `ve_mps`, `vd_mps` | Antenna velocity in local north/east/down axes $n$, in m/s. |
+| `pos_std_n_m`, `pos_std_e_m`, `pos_std_d_m` | Reported position standard deviations in NED, in metres. |
+| `vel_std_n_mps`, `vel_std_e_mps`, `vel_std_d_mps` | Reported velocity standard deviations in NED, in m/s. |
 
-The first 13 GNSS columns are required. Optional columns are identified by name.
-The historical `heading_rad` column contains course or held course in existing
-recordings; it is display data and never supplies an independent car-heading
-prior. `course_rad` is an explicit alias for that legacy column. Supply at most
-one of these names. A separate `independent_heading_rad` column can provide car
-heading measured independently of velocity, such as dual-antenna heading.
-Unavailable angles use `NaN`. Only `independent_heading_rad` maps to the runtime
-`GnssSample.heading_rad` field; stationary course cannot establish heading.
+These accuracy fields are standard deviations, not variances or confidence
+radii. Convert a receiver's reported accuracy to the intended statistical
+meaning at the adapter boundary.
 
-GNSS files may also include the complete group of three covariance columns:
+Optional columns follow the required 13 and are identified by name:
 
-```text
-vel_cov_ne_m2ps2,vel_cov_nd_m2ps2,vel_cov_ed_m2ps2
-```
+| Column or group | Meaning |
+| --- | --- |
+| `course_rad` | Course from velocity, for display. |
+| `heading_rad` | Historical alias for `course_rad`. Supply one of these names, not both. |
+| `independent_heading_rad` | Independently measured car heading, such as dual-antenna heading. This alone maps to the runtime's `GnssSample.heading_rad`. |
+| `vel_cov_ne_m2ps2`, `vel_cov_nd_m2ps2`, `vel_cov_ed_m2ps2` | Velocity covariance cross terms in m²/s². Supply all three together; their order after the required columns is flexible. |
 
-These are the north/east, north/down and east/down velocity covariances in
-$\mathrm{m}^2/\mathrm{s}^2$. The existing standard-deviation columns supply the
-diagonal variances. Legacy 14-column files retain their diagonal-covariance
-meaning; the 17-column form preserves supplied velocity correlations. The
-independent-heading column can be included with either form. Optional column
-order does not change their interpretation.
+The standard-deviation columns provide the covariance diagonal. Without the
+optional covariance group, the velocity covariance is diagonal. Unknown optional
+column names and repeated names are rejected.
 
-Unavailable velocity components and their standard deviations use `NaN`.
-Finite velocity components with positive finite standard deviations select a
-three-dimensional or horizontal likelihood; absent horizontal uncertainty
-selects a position-only observation. A genuinely known raw horizontal speed
-may remain available for stationary qualification even when its covariance is
-unavailable. Unknown raw speed must remain `NaN`: a zero value claims knowledge
-of zero speed. Position, its accuracy, timestamps and any supplied covariance
-cross terms must remain finite.
+**Course and heading have different meanings.** Existing `heading_rad` CSV
+values may be held course during a stop. They remain display data and cannot
+supply a stationary car-heading prior. Use the explicitly named independent
+heading column only when the source measures it independently of velocity.
 
-Phone exports retain horizontal speed/course covariance, omit unmeasured down
-velocity and preserve position-only fixes. Course does not populate independent
-`independent_heading_rad`. Missing receiver accuracy is not replaced by a tuning default.
+### Missing velocity and angles
 
-Optional reference files can provide attitude, position, motion, and mount streams for plots and evaluation. Reference data is not a normal runtime input unless a tool explicitly runs manual mount mode from reference mount.
+Use `NaN` for an unavailable velocity component, its standard deviation, or an
+unavailable optional angle. A horizontal likelihood requires finite north/east
+velocity and positive finite north/east standard deviations; a full velocity
+likelihood also requires the down component and its uncertainty. Otherwise the
+adapter can retain a position-only fix.
 
-## Hosted Data
+A known measured horizontal speed can still help qualify stationary startup
+when velocity covariance is unavailable. Unknown speed must stay `NaN`: zero
+means a measured stopped vehicle. Position, position accuracy, timestamps, and
+any supplied covariance cross terms must remain finite.
 
-See [](data/hosted-datasets.md) for the checked-in hosted manifest.
+Phone exports preserve horizontal speed/course covariance and position-only
+fixes. They omit unmeasured down velocity and do not derive independent heading
+from course. Missing receiver accuracy is not replaced with a tuning default.
 
-## Synthetic Scenarios
+## Reference files
 
-The repository includes 14 `.scenario` files under `tools/motion_profiles`. They cover city blocks, figure-eight paths, grade/stops, high-speed straight motion, roll/pitch excitation, and robustness cases.
+Optional reference streams support comparisons. Their timestamps need not
+match the IMU rows, but must use the same time basis. Each reference can cover a
+different interval. A reference from another navigation system is an estimate;
+report how it was obtained when interpreting a discrepancy.
 
-Generate a synthetic replay directory:
+| File | Columns | Use |
+| --- | --- | --- |
+| `reference_attitude.csv` | `t_s,roll_deg,pitch_deg,yaw_deg` | Car-attitude overlays and error plots. |
+| `reference_mount.csv` | `t_s,roll_deg,pitch_deg,yaw_deg` | Historical mounting-reference angles, converted at the adapter described below. |
+| `reference_position.csv` | `t_s,lat_deg,lon_deg,height_m,vn_mps,ve_mps,vd_mps,heading_rad` | Geographic path, local position, velocity, and heading overlays. |
+| `reference_motion.csv` | `t_s,wx_radps,wy_radps,wz_radps,ax_mps2,ay_mps2,az_mps2` | Car-frame angular rate and linear acceleration for motion comparisons. |
+
+Current runtime and displayed car axes are forward/right/down. Car attitude
+uses the local NED frame and the rotation convention in
+[Frames and error conventions](algorithms/frames.md). Reference linear
+acceleration is distinct from the measured specific force in `imu.csv`.
+
+### Historical mounting-reference axes
+
+The existing `reference_mount.csv` format stores sensor-to-car angles in
+forward/left/up axes. The replay adapter converts this one historical file
+format to the current sensor-to-car forward/right/down rotation $q_{cs}$ before
+plotting it or using it as a prior. Live/manual mounting inputs already use
+$q_{cs}$ and must not receive that conversion again.
+
+In matrix form the file conversion is
+
+$$
+C_{cs}=\operatorname{diag}(1,-1,-1)\,C_{\mathrm{FLU},s}.
+$$
+
+The source functions are `legacy_reference_mount_rpy_to_q_cs` and
+`q_cs_to_legacy_reference_mount_rpy` in
+`tools/src/visualizer/pipeline/reference.rs`. Use them when adapting or exporting
+these historical reference files.
+
+Reference streams are normally used for display and evaluation. Selecting
+**Reference prior** in the demo, or `--misalignment manual` in the native tool,
+allows reference mounting to seed startup. Record that choice in any reported
+comparison; it changes the information supplied to the filter.
+
+## Hosted data
+
+Hosted packages compress the CSV files for download. Native replay and the
+browser's local drop handler use extracted CSVs. See
+[Hosted datasets](data/hosted-datasets.md) for examples and
+[Dataset maintenance](development/datasets.md) for packaging and validation.
+
+## Synthetic scenarios
+
+The `.scenario` files under `tools/motion_profiles/` describe controlled motion:
+city blocks, figure-eight paths, grades and stops, straight driving, attitude
+excitation, and fault cases. The generator produces IMU/GNSS measurements and a
+known trajectory, which the same replay path evaluates.
+
+From the repository root, run a scenario directly:
 
 ```bash
-cargo run --release -p fusion_tools --bin export_synthetic_replay_generic -- \
-  --motion-def tools/motion_profiles/city_blocks_15min.scenario \
-  --noise low \
-  --output-dir /tmp/city-blocks
+cargo run --release -p fusion_tools --bin visualizer --locked -- \
+  --synthetic-motion-def tools/motion_profiles/city_blocks_15min.scenario \
+  --synthetic-noise low
 ```
 
-## Dataset Packaging And Validation
+The noise options are `truth`, `low`, `mid`, and `high`. Add `--profile-only` for
+summaries without a window. Use the CLI's `--help` to inspect controls for sensor
+rates, mounting, seed, time shift, and injected faults.
 
-Hosted datasets are static packages: `manifest.json`, `imu.csv.gz`,
-`gnss.csv.gz`, and optional gzip reference streams. `scripts/package_dataset.py`
-validates CSV headers, row counts, time bounds, byte counts, and SHA-256 hashes
-before writing the package manifest. It accepts an existing generic replay
-directory or output from the synthetic replay exporter.
+The separate `export_synthetic_replay_generic` binary converts an **existing
+multi-file synthetic dataset** into `imu.csv` and `gnss.csv`:
 
-iOS packaging is layered on top of the same generic format.
-`scripts/package_ios_motionfusion_dataset.py` runs
-`mobile/ios/scripts/export_motionfusion.py` to convert `.motionfusion` JSON into
-generic `imu.csv`/`gnss.csv`, then calls `scripts/package_dataset.py` and upserts
-the web and CI dataset manifests. Browser loading consumes those manifest entries
-and fetches required IMU/GNSS streams plus optional references.
+```bash
+cargo run --release -p fusion_tools --bin export_synthetic_replay_generic --locked -- \
+  /path/to/synthetic-data /path/to/replay-dir \
+  --signal-source meas
+```
 
-Detailed publication commands and CI validation behavior live in
-[](development/datasets.md).
+By default its source directory contains `time.csv`, `gyro-0.csv`,
+`accel-0.csv`, `gps_time.csv`, and `gps-0.csv`. `--data-key` selects another
+measurement suffix; `--signal-source ref` selects the corresponding `ref_gyro`,
+`ref_accel`, and `ref_gps` files. This converter does not accept a `.scenario`
+file. It also accepts sensor-to-car mounting angles and GNSS uncertainty; check
+`--help` before converting a dataset with different assumptions.
+
+## Dataset packaging and validation
+
+`scripts/package_dataset.py` checks headers, numeric values, row counts, time
+ordering and bounds, then writes deterministic gzip files, byte counts, and
+SHA-256 hashes into a package manifest. It packages a generic replay directory
+or converts a supported multi-file synthetic dataset first.
+
+`scripts/package_ios_motionfusion_dataset.py` first converts a `.motionfusion`
+recording through `mobile/ios/scripts/export_motionfusion.py`, then uses that
+same package format and updates the web and CI manifests. The browser loads
+required IMU/GNSS streams and the optional references listed in the manifest.
+
+See [Dataset maintenance](development/datasets.md) for publication commands and
+[Testing](testing.md) for replay checks against committed references.

@@ -1,314 +1,169 @@
 {
   "name": "overall-architecture",
-  "title": "Overall Architecture",
+  "title": "One navigation core across applications",
+  "description": "Live sensor adapters and replay tools both provide timestamped IMU and GNSS samples to SensorFusion. Its bounded startup and scheduling call one NavigationFilter. The filter uses stack-algebra for numerical operations. Motion, solution and health outputs serve applications and optional road-event detection; road events do not feed corrections back into navigation.",
   "output": "docs/_static/diagrams/overall-runtime-architecture.svg",
   "profile": "balanced",
   "direction": "DOWN",
   "edgeRouting": "ORTHOGONAL",
   "layout": {
-    "partitioning": true,
-    "originX": 48,
-    "originY": 56,
-    "columnSpacing": 78,
-    "rowSpacing": 82,
-    "nodeNode": 78,
-    "nodeNodeBetweenLayers": 92,
-    "edgeNode": 46,
-    "edgeEdge": 32,
-    "edgeNodeBetweenLayers": 50,
-    "edgeEdgeBetweenLayers": 38
+    "originX": 24,
+    "originY": 24,
+    "columnSpacing": 52,
+    "rowSpacing": 54,
+    "nodeNode": 52,
+    "nodeNodeBetweenLayers": 54
   },
-  "groups": [
-    {
-      "id": "sources",
-      "title": "Input sources"
-    },
-    {
-      "id": "adapters",
-      "title": "Lightweight host adapters"
-    },
-    {
-      "id": "fusionBoundary",
-      "title": "Sensor fusion runtime boundary"
-    },
-    {
-      "id": "optionalEvents",
-      "title": "Optional demonstration consumer"
-    },
-    {
-      "id": "hostRecords",
-      "title": ""
-    },
-    {
-      "id": "surfaces",
-      "title": ""
-    }
-  ],
   "nodes": [
     {
-      "id": "OfflineSources",
-      "title": "offline sources",
+      "id": "Live",
+      "title": "Live sensor adapters",
       "subtitle": [
-        "hosted datasets, CSV",
-        "synthetic, .motionfusion"
-      ],
-      "role": "storage",
-      "shape": "cylinder",
-      "group": "sources",
-      "row": 0,
-      "column": 0,
-      "width": 330,
-      "height": 88
-    },
-    {
-      "id": "RealtimeSources",
-      "title": "realtime streams",
-      "subtitle": [
-        "IMU, GNSS",
-        "optional vehicle data"
+        "iOS / application inputs"
       ],
       "role": "input",
-      "group": "sources",
       "row": 0,
-      "column": 2,
-      "width": 330,
-      "height": 88
-    },
-    {
-      "id": "ReplayAdapter",
-      "title": "replay / simulation adapter",
-      "subtitle": [
-        "fusion_tools, web worker",
-        "batch replay jobs"
-      ],
-      "role": "process",
-      "group": "adapters",
-      "row": 1,
       "column": 0,
-      "width": 330,
-      "height": 86
+      "width": 280,
+      "height": 86,
+      "titleSize": 18,
+      "subtitleSize": 14
     },
     {
-      "id": "StreamAdapter",
-      "title": "stream adapter",
+      "id": "Replay",
+      "title": "Replay and simulation",
       "subtitle": [
-        "iOS FFI, firmware HAL",
-        "product integration"
-      ],
-      "role": "process",
-      "group": "adapters",
-      "row": 1,
-      "column": 2,
-      "width": 330,
-      "height": 86
-    },
-    {
-      "id": "FusionInputs",
-      "title": "fusion input contracts",
-      "subtitle": [
-        "ImuSample, GnssSample",
-        "optional VehicleSpeed"
+        "fusion_tools · native / browser"
       ],
       "role": "input",
-      "group": "fusionBoundary",
-      "row": 2,
+      "row": 0,
       "column": 1,
-      "width": 390,
-      "height": 90
+      "width": 280,
+      "height": 86,
+      "titleSize": 18,
+      "subtitleSize": 14
     },
     {
-      "id": "SensorFusion",
-      "title": "sensor_fusion",
+      "id": "Streaming",
+      "title": "SensorFusion",
       "subtitle": [
-        "portable align + EKF facade",
-        "navigation state, health, diagnostics"
+        "Startup · queues · physical time"
       ],
       "role": "core",
-      "group": "fusionBoundary",
-      "row": 3,
-      "column": 1,
-      "width": 390,
-      "height": 92
+      "row": 1,
+      "column": 0,
+      "width": 280,
+      "height": 86,
+      "titleSize": 18,
+      "subtitleSize": 14
     },
     {
-      "id": "CoreInvariant",
-      "title": "portable library",
+      "id": "Core",
+      "title": "NavigationFilter",
       "subtitle": [
-        "no OS APIs or file formats",
-        "WASM and embedded compatible"
+        "One ECEF state and covariance"
+      ],
+      "role": "core",
+      "row": 2,
+      "column": 0,
+      "width": 280,
+      "height": 86,
+      "titleSize": 18,
+      "subtitleSize": 14
+    },
+    {
+      "id": "Algebra",
+      "title": "stack-algebra",
+      "subtitle": [
+        "Numerical operations",
+        "called by navigation"
       ],
       "role": "note",
-      "group": "fusionBoundary",
+      "row": 2,
+      "column": 1,
+      "width": 280,
+      "height": 86,
+      "titleSize": 18,
+      "subtitleSize": 14
+    },
+    {
+      "id": "Outputs",
+      "title": "Output views",
+      "subtitle": [
+        "motion() · solution() · health()"
+      ],
+      "role": "process",
       "row": 3,
       "column": 0,
-      "width": 330,
-      "height": 88
+      "width": 280,
+      "height": 86,
+      "titleSize": 18,
+      "subtitleSize": 14
     },
     {
-      "id": "FusionRecords",
-      "title": "navigation records",
+      "id": "Apps",
+      "title": "Applications and displays",
       "subtitle": [
-        "pose, velocity, attitude, mount",
-        "health, covariance, diagnostics"
-      ],
-      "role": "process",
-      "group": "fusionBoundary",
-      "row": 4,
-      "column": 1,
-      "width": 430,
-      "height": 94
-    },
-    {
-      "id": "HostRecords",
-      "title": "host records and logs",
-      "subtitle": [
-        "navigation state",
-        "optional event records"
-      ],
-      "role": "process",
-      "group": "hostRecords",
-      "row": 5,
-      "column": 1,
-      "width": 360,
-      "height": 88
-    },
-    {
-      "id": "VehicleMotion",
-      "title": "vehicle-motion samples",
-      "subtitle": [
-        "speed, pitch, vehicle accel",
-        "height and derived channels"
+        "Map · plots · logs · consumers"
       ],
       "role": "input",
-      "group": "optionalEvents",
       "row": 4,
-      "column": 2,
-      "width": 330,
-      "height": 90
+      "column": 0,
+      "width": 280,
+      "height": 86,
+      "titleSize": 18,
+      "subtitleSize": 14
     },
     {
-      "id": "RoadEvents",
+      "id": "Events",
       "title": "road_events",
       "subtitle": [
-        "demo detectors",
-        "events and trip statistics"
+        "Optional motion-event detection"
       ],
-      "role": "core",
-      "group": "optionalEvents",
-      "row": 5,
-      "column": 2,
-      "width": 330,
-      "height": 88
-    },
-    {
-      "id": "SimulatorSurface",
-      "title": "simulator / visualizer",
-      "subtitle": [
-        "synthetic and replay analysis",
-        "plots, maps, optional event tabs"
-      ],
-      "role": "warning",
-      "group": "surfaces",
-      "row": 6,
-      "column": 0,
-      "width": 330,
-      "height": 88
-    },
-    {
-      "id": "RealtimeSurface",
-      "title": "realtime app",
-      "subtitle": [
-        "Drive UI, alerts",
-        "review and export"
-      ],
-      "role": "warning",
-      "group": "surfaces",
-      "row": 6,
+      "role": "input",
+      "row": 4,
       "column": 1,
-      "width": 330,
-      "height": 88
-    },
-    {
-      "id": "EmbeddedBatchSurface",
-      "title": "embedded / batch outputs",
-      "subtitle": [
-        "telemetry, persisted state",
-        "regression metrics and reports"
-      ],
-      "role": "warning",
-      "group": "surfaces",
-      "row": 6,
-      "column": 2,
-      "width": 330,
-      "height": 88
+      "width": 280,
+      "height": 86,
+      "titleSize": 18,
+      "subtitleSize": 14
     }
   ],
   "edges": [
     {
-      "from": "OfflineSources",
-      "to": "ReplayAdapter"
+      "to": "Streaming",
+      "from": "Live"
     },
     {
-      "from": "RealtimeSources",
-      "to": "StreamAdapter"
-    },
-    {
-      "from": "ReplayAdapter",
-      "to": "FusionInputs",
+      "to": "Streaming",
       "fromSide": "SOUTH",
-      "toSide": "WEST"
+      "toSide": "EAST",
+      "from": "Replay"
     },
     {
-      "from": "StreamAdapter",
-      "to": "FusionInputs",
-      "fromSide": "SOUTH",
-      "toSide": "EAST"
+      "to": "Core",
+      "from": "Streaming"
     },
     {
-      "from": "FusionInputs",
-      "to": "SensorFusion"
-    },
-    {
-      "from": "SensorFusion",
-      "to": "FusionRecords"
-    },
-    {
-      "from": "FusionRecords",
-      "to": "VehicleMotion",
+      "to": "Algebra",
       "fromSide": "EAST",
       "toSide": "WEST",
-      "dashed": true
+      "dashed": true,
+      "from": "Core"
     },
     {
-      "from": "VehicleMotion",
-      "to": "RoadEvents"
+      "to": "Outputs",
+      "from": "Core"
     },
     {
-      "from": "FusionRecords",
-      "to": "HostRecords"
+      "to": "Apps",
+      "from": "Outputs"
     },
     {
-      "from": "RoadEvents",
-      "to": "HostRecords",
-      "fromSide": "WEST",
-      "toSide": "EAST",
-      "dashed": true
-    },
-    {
-      "from": "HostRecords",
-      "to": "SimulatorSurface",
-      "fromSide": "SOUTH",
-      "toSide": "NORTH"
-    },
-    {
-      "from": "HostRecords",
-      "to": "RealtimeSurface"
-    },
-    {
-      "from": "HostRecords",
-      "to": "EmbeddedBatchSurface",
-      "fromSide": "SOUTH",
-      "toSide": "NORTH"
+      "to": "Events",
+      "fromSide": "EAST",
+      "toSide": "NORTH",
+      "from": "Outputs"
     }
   ]
 }

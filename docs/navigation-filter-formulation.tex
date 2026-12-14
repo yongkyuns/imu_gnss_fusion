@@ -58,7 +58,7 @@
 {\Large\bfseries An Error-State IMU/GNSS Navigation Filter\\[3pt]
 with Mounting-Tilt and Time-Offset Estimation\par}
 \vspace{0.7em}
-{\small 13 December 2026}
+{\small 14 December 2026}
 \end{center}
 \vspace{0.2em}
 \begin{abstract}
@@ -970,7 +970,10 @@ observation map.
 
 \subsection{Constraint integration}
 
-Perform one joint constraint update per physical IMU interval.
+The following derivation is the physical-interval reference model, obtained
+with constraint stride 1. It performs one joint constraint update per physical
+IMU interval when constraints are valid. The implementation's default sparse
+schedule is specified separately below.
 For $X\in\{N,T\}$ define the predicted integral and residual
 \begin{equation}
  \hat{\m a}_{X,k}
@@ -1029,6 +1032,37 @@ produces average observations with white covariance
 $\boldsymbol{\mathcal R}_X/\Delta t_k$. This is a change of units, not
 a different filter or an arbitrary information-rate correction.
 An invalid constraint contributes no observation rows.
+
+\paragraph{Sparse representative constraint policy.}
+The positive \texttt{pseudo\_measurement\_stride} defaults to 10 consumed IMU
+intervals. Every raw interval still predicts the state and covariance; only
+scheduled intervals evaluate eligible vehicle constraints. For each family
+$X\in\{N,T\}$, let $T_{X,k}$ be its contiguous eligible duration since the
+previous scheduled opportunity or its most recent invalid interval. The
+selected aperture has duration $h=t_{k+1}-t_k$. Its integrated residual and
+derivatives still use the same two Heun stages above; only the independent
+constraint covariance becomes
+\begin{equation}
+ \m R_{\epsilon,X,k}^{\rm sparse}
+ =\boldsymbol{\mathcal R}_X\frac{h^2}{T_{X,k}}.
+ \label{eq:sparseconstraintcov}
+\end{equation}
+Only these independent constraint-noise columns are rescaled. Shared IMU and
+latent-process factors and per-fix GNSS covariance keep their physical scaling.
+GNSS remains associated with its own aperture, and all accepted blocks present
+in an interval still receive one joint correction. No skipped residuals or
+Jacobians are stored or averaged. An invalid interval clears its family's
+duration; a scheduled opportunity consumes the accumulated durations even
+when a block is statistically rejected. A final partial window is not forced
+into an extra update.
+
+At stride 1, $T_{X,k}=h$ and Eq.~\eqref{eq:Rintegral} is recovered. The sparse
+policy approximates a continuous constraint penalty. With constant state and
+sensitivity, its independent-noise information over equal eligible time matches
+that component of the per-interval reference. It is not the exact
+likelihood of skipped observations: changing motion, shared sensor/process
+uncertainty and rejection decisions can change the total information and the
+resulting estimate. The selected cadence and noise profile require qualification.
 
 \subsection{A common factor for state and observations}
 

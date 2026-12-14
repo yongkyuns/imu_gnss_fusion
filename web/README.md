@@ -1,77 +1,125 @@
-# Browser Visualizer
+# Browser visualizer
 
-This directory is a static host for the wasm visualizer. Build the wasm bundle into `web/pkg/`, then serve this directory from any static file server or GitHub Pages.
+`web/` is the static host for the WebAssembly visualizer. The application and
+navigation logic are Rust code in `tools/` and `sensor_fusion/`; this directory
+supplies the HTML entry point, worker transport, deployment configuration, and
+hosted datasets.
+
+For recording selection, linked plots, baselines, and exports, use the
+[demo user guide](../docs/tools/visualizer.md). This page covers local hosting
+and maintenance.
+
+## Build and serve locally
+
+From the repository root, with a current stable Rust toolchain:
 
 ```bash
-cargo build -p fusion_tools --bin visualizer --release --target wasm32-unknown-unknown
-wasm-bindgen \
-  --target web \
-  --out-dir web/pkg \
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.118 --locked
+cargo build -p fusion_tools --bin visualizer --release \
+  --features portable-math --target wasm32-unknown-unknown --locked
+wasm-bindgen --target web --out-dir web/pkg \
   target/wasm32-unknown-unknown/release/visualizer.wasm
 python3 -m http.server --directory web 8080
 ```
 
-Open `http://localhost:8080`. The browser visualizer can generate built-in synthetic scenarios, load a generic replay by dragging `imu.csv`, `gnss.csv`, and optional reference CSVs into the app, or load an experimental generic dataset from `web/datasets/manifest.json`.
+Open `http://localhost:8080`. The `wasm-bindgen` CLI version must match the crate
+version in `Cargo.lock`; the command above matches the current lockfile. The
+explicit `portable-math` feature permits software math on bare WebAssembly while
+retaining available standard target instructions.
 
-The wasm build enables WebGPU with a WebGL2 fallback through `wgpu`, so browsers that do not expose `navigator.gpu` can still run the visualizer when WebGL2 is available.
+The build enables WebGPU and a WebGL2 fallback through `wgpu`. At least one must
+be available with a working graphics adapter. An unavailable graphics backend
+can prevent the canvas from starting even when the static files load correctly.
 
-The Workspace displays the route map together with selected analysis plots. Browser and native maps are rendered by the Rust `walkers` egui widget, so map interaction stays inside the same canvas as the rest of the visualizer. Fresh sessions use dark theme and 90% application scale. With a configured public Mapbox token, maps use Mapbox Dark (`dark-v11`); explicitly selecting light theme uses Mapbox Light. Both provider and OpenStreetMap attribution remain visible. Without a token, maps use standard OpenStreetMap raster tiles; dark theme adds a restrained shade while preserving street-label contrast.
+Choose **Recording → Synthetic** for a generated scenario, or **Recorded data**
+for a hosted recording. Local drops accept plain UTF-8 `imu.csv`, `gnss.csv`, and
+optional reference CSVs. Extract `.gz` packages before dropping them.
 
-```text
-http://localhost:8080/?theme=light&mapbox_token=<token>
-```
+The serialized navigation profile includes `pseudoMeasurementStride`, a
+positive integer with a default of `10`. It schedules rear-axle and gyro-turn
+observation opportunities in IMU intervals. Replay still consumes every physical
+IMU interval and processes GNSS at its own epochs. The
+[constraint update guide](../docs/tools/visualizer.md#set-the-vehicle-constraint-update-rate)
+shows the control under **Configure → Navigation filter → Qualified vehicle
+constraints** and explains how to compare settings.
 
-The browser stores the selected theme and any token entered in the field in local storage, so they are reused on later reloads. For local development without entering a token manually, create an ignored `web/local-config.js`:
+## Theme, workspace, and map configuration
+
+Fresh sessions start with dark theme and 90% application scale. The shared Rust
+UI remembers selected plots, their order and sizes, layout, layers, map coloring,
+and uncertainty visibility. Recording contents, model settings, baselines, and
+inspection times are session state. Browser theme and provider preferences are
+stored separately in local storage.
+
+The Rust `walkers` map widget uses Mapbox when a valid public token is configured:
+`mapbox/dark-v11` in dark theme and `mapbox/light-v11` in light theme. Otherwise it
+uses OpenStreetMap raster tiles. Provider and OpenStreetMap attribution remain
+visible. Map interaction stays inside the same egui canvas as the plots.
+
+For local development, create the ignored `web/local-config.js` file:
 
 ```js
 window.IMU_GNSS_FUSION_LOCAL_CONFIG = {
-  mapboxToken: "<token>",
-  theme: "dark",
+  mapboxToken: "<your public pk. token>",
 };
 ```
 
-Native visualizer builds use the same default: set `MAPBOX_ACCESS_TOKEN` for Mapbox tiles, or leave it unset for OpenStreetMap. Native requests use an application-specific user agent and a persistent HTTP cache under the platform cache directory; browser requests use the browser's cache and user agent. Tiles are requested for interactive viewing without region prefetch or offline downloads. Set `IMU_GNSS_FUSION_THEME=light` or `IMU_GNSS_FUSION_THEME=dark` to choose the startup theme.
+Replace the placeholder with the complete public token. The file is optional;
+without it the page uses deployment defaults or OpenStreetMap. A `theme` value
+of `"dark"` or `"light"` can force the configured starting theme; omit it to
+respect the saved theme preference.
 
-Browser token precedence is URL override, saved provider choice, then deployment
-or local configuration. Clearing the field stores an explicit OpenStreetMap
-choice that survives reload. Startup and field entry reject secret or malformed
-tokens; an invalid edit leaves the current provider in use. URL overrides apply
-only to the current page load.
+Browser provider precedence is a `mapbox_token` URL override, then a saved
+provider choice, then local/deployment configuration. **Dark / Light → Map
+provider…** opens the masked token field. Clearing it stores an explicit
+OpenStreetMap choice that survives reload. Invalid or secret tokens are
+rejected; an invalid edit keeps the current provider. URL overrides apply only
+to the current page load.
 
-### Published demo configuration
+Native builds use `MAPBOX_ACCESS_TOKEN` and optionally
+`IMU_GNSS_FUSION_THEME=light` or `IMU_GNSS_FUSION_THEME=dark`. Native tile requests
+use the application's user agent and a persistent platform cache; browser
+requests use browser caching. Tiles are fetched for interactive viewing, without
+region prefetch or offline downloads.
+
+## Published demo configuration
 
 Set the repository Actions secret `MAPBOX_PUBLIC_TOKEN` to a dedicated public
-`pk` token. The Pages job runs `scripts/write_pages_config.mjs` after staging the
-site, writing `config.js` only into `target/pages-site/`. The checked-in
-`web/config.js` contains no token. The generator rejects secret or malformed
-tokens before writing and does not print token values. An unset secret keeps
-the OpenStreetMap fallback. Secret storage masks the token in Actions logs; the
-published browser config and tile requests still contain the public token.
-No theme is injected, so the saved theme preference
-is retained and a fresh session starts dark.
+`pk.` token. After staging the site, CI runs:
 
-Use the public `styles:tiles` scope for the raster endpoint used by `walkers`.
-Restrict the demo token to `https://yongkyuns.github.io` in the
-[Mapbox access-token console](https://console.mapbox.com/account/access-tokens/).
-Use the origin without `/imu_gnss_fusion/`: the browser's cross-origin referrer
-contains the origin, not the path. Keep a referrer policy that sends that origin;
-`no-referrer` and `same-origin` prevent restricted Mapbox requests from working.
-Do not use wildcards or IP addresses in the allowed URLs. Use a separate token
-for localhost or native development; native requests do not provide the demo's
-browser referrer. See Mapbox's [token scopes and URL restrictions](https://docs.mapbox.com/accounts/guides/tokens/)
-and [referrer-policy requirements](https://docs.mapbox.com/mapbox-gl-js/guides/security-and-testing/#referrer-policies).
+```bash
+node scripts/write_pages_config.mjs --site-dir target/pages-site
+```
 
-A browser token is visible in the delivered config and tile requests. Restrict
-its scope and allowed origin; never publish a secret `sk` token. If tiles fail,
-check the browser network panel: `401` indicates an invalid token; `403` may
-indicate a missing scope or disallowed referrer. See the
-[Static Tiles API errors](https://docs.mapbox.com/api/maps/static-tiles/#static-tiles-api-errors).
-The route and analysis remain available while tile requests fail. **Theme → Map
-provider…** exposes the existing masked token field for a local override.
+The script writes `config.js` into the staged artifact. The checked-in
+`web/config.js` contains no token, and `web/local-config.js` is excluded from the
+artifact. Invalid or secret tokens fail validation without printing their
+value. An unset token keeps the OpenStreetMap fallback. The generated config
+does not set a theme, so the saved theme preference remains effective.
+
+Use Mapbox's public `styles:tiles` scope for the raster endpoint. For the demo,
+allow `https://yongkyuns.github.io` as the token origin; browser cross-origin
+requests normally send the origin without the repository path. Keep a referrer
+policy that sends that origin. Use a separate token configuration for localhost
+or native development. See Mapbox's
+[token scopes and URL restrictions](https://docs.mapbox.com/accounts/guides/tokens/).
+
+The token is visible in the delivered JavaScript and tile requests even though
+Actions masks the secret in logs. Restrict the public token's use rather than
+treating it as a server secret. A secret `sk.` token must not be delivered to
+the browser.
+
+If tiles fail, inspect the browser network panel: `401` indicates an invalid
+token; `403` can indicate an account or URL-restriction problem. Check scope and
+referrer as well. Mapbox's
+[Static Tiles API errors](https://docs.mapbox.com/api/maps/static-tiles/#static-tiles-api-errors)
+describes the service responses. Route overlays and analysis remain available
+when tiles cannot be fetched.
 
 ## Experimental dataset manifest
 
-The browser loads `datasets/manifest.json` at startup. Entries are hardware-agnostic generic replay datasets:
+The app reads `datasets/manifest.json` at startup:
 
 ```json
 {
@@ -79,7 +127,7 @@ The browser loads `datasets/manifest.json` at startup. Entries are hardware-agno
     {
       "id": "example",
       "label": "Example replay",
-      "description": "Optional short browser UI note.",
+      "description": "Short description of the recording.",
       "base_url": "example/",
       "imu_gz": "imu.csv.gz",
       "gnss_gz": "gnss.csv.gz",
@@ -92,31 +140,51 @@ The browser loads `datasets/manifest.json` at startup. Entries are hardware-agno
 }
 ```
 
-If `imu_gz`/`gnss_gz` are omitted, the loader tries `imu.csv.gz` and `gnss.csv.gz` under `base_url`, then falls back to plain `imu.csv` and `gnss.csv`. Plain CSV paths can also be set explicitly with `imu` and `gnss`. Reference files are optional and only fetched when listed explicitly. `reference_position.csv` is rendered as the fused reference trajectory on the map, `reference_motion.csv` provides vehicle-frame reference angular velocity and gravity-compensated acceleration in the Motion tab, and `gnss.csv` remains the GNSS-only trajectory and filter input.
+When `imu_gz` and `gnss_gz` are omitted, the loader tries `imu.csv.gz` and
+`gnss.csv.gz` under `base_url`, then falls back to plain CSV. Explicit `imu` and
+`gnss` paths can select uncompressed files. Reference files are optional and
+fetched only when listed. The
+[data-format reference](../docs/data-and-simulation.md) defines their schemas,
+units, and reference-mount conversion.
 
-The web dataset picker groups manifest entries whose id starts with `ios-` or label starts with `iOS ` under "iOS recordings"; all other manifest entries appear under "UBX/reference datasets".
+The picker groups entries whose ID starts with `ios-` or label starts with
+`iOS ` under **iOS recordings**. Other entries appear under
+**UBX/reference datasets**. Reference files provide comparisons; `gnss.csv`
+remains the receiver input. Only explicit **Reference prior** mode uses supplied
+reference mounting to initialize the filter.
+
+`?dataset=<id>` loads and evaluates that entry after fetching the manifest.
+For example, open:
+
+```text
+http://localhost:8080/?dataset=ios-mixed-drive-reverse-parking-001&theme=dark
+```
 
 ## Adding an iOS recording
 
-iOS raw recordings are stored as `.motionfusion` JSON logs. Do not commit the raw log for normal web-visualizer use. Convert it to generic replay CSVs, package those CSVs as compressed static assets, and update the web and CI manifests:
+Raw iOS sessions are `.motionfusion` JSON recordings. From the repository root,
+convert and package a local recording with:
 
 ```bash
 python3 scripts/package_ios_motionfusion_dataset.py \
-  target/ios-raw-sessions/<recording>.motionfusion \
-  --dataset-id ios-mixed-drive-reverse-parking-001 \
-  --title "iOS mixed drive with reverse parking 001" \
-  --label "iOS mixed drive, reverse parking 001" \
-  --description "iOS MotionFusion mixed-road drive with a low-speed reverse-parking maneuver; exported with course-accuracy velocity covariance."
+  target/ios-raw-sessions/session.motionfusion \
+  --dataset-id ios-new-drive \
+  --title "iOS new drive" \
+  --label "iOS new drive" \
+  --description "Describe the recording and any known input limitations."
 ```
 
-The script writes an intermediate generic replay directory under `target/ios-web-replay/<dataset-id>/`, packages the official browser assets under `web/datasets/<dataset-id>/`, and appends or replaces entries in:
+The script writes intermediate CSVs to `target/ios-web-replay/<dataset-id>/`,
+packages compressed assets under `web/datasets/<dataset-id>/`, and updates
+`web/datasets/manifest.json` plus `.github/datasets/generic-datasets.json`.
+Commit the packaged replay inputs for normal hosted use, rather than the raw
+session log. Check the intended contents before publishing recorded data.
 
-- `web/datasets/manifest.json`, used by the browser dataset picker.
-- `.github/datasets/generic-datasets.json`, used by hosted dataset validation.
+`--force` replaces an existing package. `--no-update-web-manifest` and
+`--no-update-ci-manifest` control which inventories are changed. iOS recordings
+usually have no reference overlays unless those are produced separately.
 
-Pass `--force` to replace an existing dataset package and manifest entries. Pass `--no-update-ci-manifest` for a local-only browser dataset. The generated package contains `imu.csv.gz`, `gnss.csv.gz`, and a per-dataset `manifest.json`. iOS logs usually do not have `reference_position`, `reference_attitude`, `reference_mount`, or `reference_motion` files, so those overlays are absent unless generated separately.
-
-Validate the result before committing:
+Validate the package:
 
 ```bash
 python3 scripts/test_package_ios_motionfusion_dataset.py
@@ -126,38 +194,41 @@ node scripts/validate_generic_datasets.mjs \
   --work-dir target/generic-datasets
 ```
 
-Then serve `web/` and open the dataset by id:
-
-```bash
-python3 -m http.server --directory web 8080
-open "http://127.0.0.1:8080/?dataset=ios-mixed-drive-reverse-parking-001&theme=dark"
-```
+Serve `web/` and open the new dataset by its ID. See
+[Dataset maintenance](../docs/development/datasets.md) for the full publishing
+workflow.
 
 ## FPS benchmark
 
-After building `web/pkg/`, run the automated browser benchmark:
+After building `web/pkg/`, run:
 
 ```bash
 node scripts/benchmark_web_fps.mjs --scenario city_blocks --min-fps 55
 ```
 
-The script has no npm package dependencies. It serves `web/`, launches Chrome/Chromium headless through the DevTools protocol, starts the wasm visualizer with `?bench=1&scenario=...`, warms up, then samples both browser `requestAnimationFrame` timing and egui frame timing while moving the mouse over the canvas. Use `--activity none` for an idle measurement, `--json` for machine-readable output, or `--min-fps <n>` to fail a CI job below a threshold.
+The script needs Node.js 22 or newer and an installed Chrome, Chromium, or Edge
+binary. Pass `--browser /path/to/chrome` if it is not in a standard location.
+It has no npm package dependencies.
 
-Requirements:
-
-- Node.js 22 or newer, for the built-in WebSocket client.
-- Google Chrome, Chromium, or Microsoft Edge. If it is not in a standard location, pass `--browser /path/to/chrome`.
-- A built wasm bundle at `web/pkg/visualizer.js` and `web/pkg/visualizer_bg.wasm`.
+It serves `web/`, launches a browser with `?bench=1&scenario=...`, warms up, then
+samples browser animation-frame and egui timing while moving the pointer. Use
+`--activity none` for an idle measurement, `--json` for structured output, or
+`--min-fps <n>` for a threshold. This measures rendering in that browser setup;
+it is separate from filter-replay performance and target MCU timing.
 
 ## GitHub Pages artifact validation
 
-CI builds the wasm bundle, builds Sphinx documentation, assembles a staged Pages artifact, and validates the static site before upload. The visualizer stays at the artifact root and generated docs are copied to `/docs/`:
+CI assembles the visualizer at the artifact root and copies the generated
+Sphinx documentation to `docs/`. Validate the staged site before upload:
 
 ```bash
 node scripts/validate_pages_static.mjs \
-  --site-dir target/pages-site \
-  --require-wasm \
-  --require-docs
+  --site-dir target/pages-site --require-wasm --require-docs
 ```
 
-The validator checks that `index.html` uses relative wasm paths, required wasm files exist, `visualizer_bg.wasm` has a wasm header, the Sphinx docs entry point exists, dataset URLs are safe, required static files are fetchable, and the local static server returns Pages-compatible MIME types for HTML, JavaScript, wasm, CSS, and common Sphinx assets. `config.js` carries the generated public deployment defaults. `local-config.js` is intentionally excluded from the Pages artifact; the browser treats it as an optional local-development override.
+The check covers relative WebAssembly paths, bundle presence and file headers,
+the documentation entry point, dataset URLs, static-file availability, and
+Pages-compatible content types. It also distinguishes the public generated
+`config.js` from the optional local override. Static validation does not test
+GPU initialization or interactive browser behavior; inspect the running page
+for those checks.

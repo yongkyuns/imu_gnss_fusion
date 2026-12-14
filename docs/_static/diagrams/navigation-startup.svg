@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="728" viewBox="0 0 980 728" role="img" aria-labelledby="title desc">
+  <title id="title">Initialization paths and separate mounting-readiness criteria</title>
+  <desc id="desc">Automatic gravity and motion, known mounting with independent heading, or a supplied joint prior create one local navigation prior. The same filter runs during coarse alignment. Default tilt readiness requires 0.35 radians accepted turn and each tilt standard deviation at most 5 degrees. Yaw readiness independently requires yaw standard deviation at most 8 degrees. Both must pass together before the navigation phase is latched. The covariance is retained.</desc>
+  <!-- Shared dark diagram palette: scripts/render_elk_diagrams.mjs. -->
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" markerWidth="6" markerHeight="6" refX="9" refY="5" orient="auto" markerUnits="strokeWidth">
+      <path d="M 0 0 L 10 5 L 0 10 Z" fill="#7db4ff"/>
+    </marker>
+    <style>
+      text { font-family: Arial, Helvetica, sans-serif; fill: #e6edf7; }
+      .title { font-size: 25px; font-weight: 600; }
+      .label { font-size: 21px; font-weight: 600; }
+      .body { font-size: 17px; }
+      .note { font-size: 16px; fill: #b8c4d8; }
+      .box { fill: #101a2c; stroke: #6c7f9f; stroke-width: 2; }
+      .arrow { fill: none; stroke: #7db4ff; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; marker-end: url(#arrow); }
+      .line { fill: none; stroke: #7db4ff; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+    </style>
+  </defs>
+  <rect width="100%" height="100%" fill="#0b1220"/>
+  <rect x="1" y="1" width="978" height="726" rx="16" fill="#0b1220" stroke="#40516f"/>
+  <text x="30" y="40" class="title">Create a state, then qualify mounting</text>
+  <text x="30" y="66" class="note">Choose one initialization path. Keep the same filter after it starts.</text>
+
+  <rect class="box" x="28" y="92" width="292" height="100" rx="10"/>
+  <text class="label" x="48" y="122">Automatic</text>
+  <text class="body" x="48" y="150">Stationary gravity</text>
+  <text class="body" x="48" y="175">then informative motion</text>
+
+  <rect class="box" x="344" y="92" width="292" height="100" rx="10"/>
+  <text class="label" x="364" y="122">Known mounting</text>
+  <text class="body" x="364" y="150">Independent car heading</text>
+  <text class="body" x="364" y="175">and qualified stationary data</text>
+
+  <rect class="box" x="660" y="92" width="292" height="100" rx="10"/>
+  <text class="label" x="680" y="122">Supplied joint prior</text>
+  <text class="body" x="680" y="150">State and complete covariance</text>
+  <text class="body" x="680" y="175">at an exact epoch</text>
+
+  <path class="line" d="M174 192V220H806V192M490 192V220"/>
+  <path class="arrow" d="M490 220V246"/>
+  <rect x="286" y="246" width="408" height="66" rx="10" fill="#101a2c" stroke="#7db4ff" stroke-width="2"/>
+  <text class="label" x="490" y="275" text-anchor="middle">One local navigation prior</text>
+  <text class="note" x="490" y="300" text-anchor="middle">23 nominal scalars · 21 error coordinates</text>
+
+  <path class="arrow" d="M490 312V346"/>
+  <rect class="box" x="238" y="346" width="504" height="72" rx="10"/>
+  <text class="label" x="490" y="375" text-anchor="middle">Coarse alignment</text>
+  <text class="body" x="490" y="402" text-anchor="middle">Same state, covariance, observations and full joint gain</text>
+
+  <path class="arrow" d="M376 418V442H270V464"/>
+  <path class="arrow" d="M604 418V442H710V464"/>
+  <rect class="box" x="70" y="464" width="400" height="102" rx="10"/>
+  <text class="label" x="92" y="494">Tilt ready</text>
+  <text class="body" x="92" y="523">Accepted turn angle ≥ 0.35 rad</text>
+  <text class="body" x="92" y="549">Each mounting-tilt standard deviation ≤ 5°</text>
+
+  <rect class="box" x="510" y="464" width="400" height="102" rx="10"/>
+  <text class="label" x="532" y="494">Yaw ready</text>
+  <text class="body" x="532" y="523">Mounting-yaw standard deviation ≤ 8°</text>
+  <text class="body" x="532" y="549">Evaluated independently of turn excitation</text>
+
+  <path class="line" d="M270 566V590H710V566"/>
+  <text class="note" x="490" y="615" text-anchor="middle">Both criteria must hold at the same epoch</text>
+  <path class="arrow" d="M490 620V640"/>
+  <rect x="250" y="640" width="480" height="50" rx="10" fill="#101a2c" stroke="#7db4ff" stroke-width="2"/>
+  <text class="label" x="490" y="672" text-anchor="middle">Navigation phase · completion latched</text>
+  <text class="note" x="490" y="714" text-anchor="middle">Default completion limits shown. The computed covariance is retained throughout.</text>
+</svg>

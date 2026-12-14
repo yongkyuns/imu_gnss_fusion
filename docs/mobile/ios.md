@@ -16,8 +16,11 @@ by other hosts. Swift owns platform input, recording and presentation.
 
 Live collection and replay both use the Rust navigation filter. UI code must not
 perform another mounting correction, timestamp substitution or covariance
-adjustment. The public mounting convention is sensor to car, $q_{cs}$; conversion
-from older recordings belongs at the adapter boundary.
+adjustment. The public mounting convention is sensor to car, $q_{cs}$, with car axes
+forward/right/down; conversion from older recordings belongs at the adapter
+boundary. Additive gyro and specific-force corrections are applied in sensor
+axes before the rotation to car axes. See
+[Frames and error conventions](../algorithms/frames.md).
 
 The runtime uses configured buffering latency. Navigation output therefore
 carries a physical epoch that can precede the latest input arrival. Plot and map
@@ -42,14 +45,23 @@ receiver course at rest is not a heading observation. A trip that begins moving
 without a gravity qualification interval needs a supplied prior. Mounting must
 remain rigid during acquisition and subsequent navigation.
 
+The alignment snapshot exposes the current `tiltReady` and `yawReady` criteria
+separately. Both must pass together to complete coarse alignment. `coarseReady`
+records that completion and remains true, while the current criteria can later
+change as uncertainty changes. `navigationUsable` is a separate health result.
+Gravity supplies the initial sensor tilt, while qualified gyro-turn
+observations refine mounting tilt after startup. Follow the same
+[initialization rules](../algorithms/initialization.md) in Swift presentation as
+in the Rust runtime.
+
 Use the runtime's error and usability fields to decide whether to display
 navigation. A stream-end call flushes queued intervals. It does not justify
 propagating across an unmeasured sleep interval. A source change, remount or
 unsupported gap requires a fresh validated initialization.
 
-The replacement runtime does not issue a calibration-persistence stability
-verdict. Saved mounting values are prior information requiring their own
-uncertainty, not exact rotations to force into a running state. See
+The runtime does not issue a separate verdict that a saved calibration is
+stable. Saved mounting values are prior information requiring their own
+uncertainty, rather than exact rotations to force into a running state. See
 [](../runtime-state-and-persistence.md).
 
 ### Saved mounting convention
@@ -73,17 +85,22 @@ correction states.
 
 ## Recording and replay
 
-Raw sessions use `.motionfusion` recordings with timestamped sensor envelopes
-and session metadata. Export to the generic replay layout with:
+Raw sessions use `.motionfusion` recordings with timestamped sensor records
+and session metadata. From the repository root, export a session to the generic
+replay layout:
 
 ```bash
-cd mobile/ios
-python3 scripts/export_motionfusion.py ~/Downloads/session.motionfusion --output-dir /tmp/session-web
+python3 mobile/ios/scripts/export_motionfusion.py \
+  ~/Downloads/session.motionfusion --output-dir target/session-web
 ```
 
+The output includes `imu.csv`, `gnss.csv`, and `summary.txt`. Inspect the summary
+for sample rates, position-only fixes, and rejected position-accuracy records,
+then load the CSV files using the [demo user guide](../tools/visualizer.md).
+
 The generic format preserves IMU readings, GNSS position, NED velocity and their
-reported uncertainty. Where velocity is reconstructed from speed/course, retain
-that provenance when interpreting reference comparisons. Dataset packaging is
+reported uncertainty. Where velocity is reconstructed from speed/course, record
+that conversion when reporting reference comparisons. Dataset packaging is
 described in [](../development/datasets.md).
 
 ## Code locations and checks
