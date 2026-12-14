@@ -516,6 +516,46 @@ mod tests {
         assert_eq!(pred.end.q_cs, state.q_cs);
     }
     #[test]
+    fn compact_gnss_transport_matches_full_matrix_products() {
+        let mut values = [0.; 23];
+        values[0] = 6_378_137.;
+        values[3..6].copy_from_slice(&[8., -2., 1.]);
+        values[6..10].copy_from_slice(&[0.8, 0.2, -0.3, 0.4]);
+        values[16..20].copy_from_slice(&[0.1, 0.3, 0.7, -0.4]);
+        values[21] = 1.7;
+        values[22] = 2.3;
+        let state = NominalState::from_array(values).unwrap();
+        let prediction = Prediction::new(
+            &state,
+            ImuInput {
+                specific_force: Vector3::new(0.4, -1.2, -9.2),
+                angular_rate: Vector3::new(0.2, -0.1, 0.3),
+            },
+            0.01,
+        )
+        .unwrap();
+        for offset in [0., 0.0037, prediction.dt] {
+            let dense = prediction.dense(offset).unwrap();
+            let instantaneous =
+                measurement::gnss(&dense.state, prediction.input, &Geometry::default());
+            let actual = Prediction::transport_gnss(&dense, &instantaneous);
+            let mut expected_h = instantaneous.h * dense.transition();
+            let expected_d = instantaneous.h * dense.input_jacobian() + instantaneous.d;
+            let time = instantaneous.h * dense.time_derivative;
+            for row in 0..6 {
+                expected_h[(row, 18)] -= time[row];
+            }
+            assert_eq!(actual.value, instantaneous.value);
+            for (a, b) in actual.h.iter().zip(expected_h.iter()) {
+                assert!((a - b).abs() <= 2e-6 + 4e-6 * b.abs());
+            }
+            for (a, b) in actual.d.iter().zip(expected_d.iter()) {
+                assert!((a - b).abs() <= 2e-8 + 4e-6 * b.abs());
+            }
+        }
+    }
+
+    #[test]
     fn prediction_preserves_calibration_and_uses_the_accepted_endpoint() {
         let mut values = [0.; 23];
         values[0] = 6_378_137.;
