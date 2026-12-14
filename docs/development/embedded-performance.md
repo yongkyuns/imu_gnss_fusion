@@ -53,7 +53,7 @@ Generic conditioning, factor projection, triangular products and normalization
 derivatives live in `stack-algebra`; navigation owns physical observation gates,
 state mappings and reset blocks. The measurements below used shared-library
 revision `e667e0bf9aabc60d5960dea2e7173f55ced5fb58`. The later
-[API ergonomics comparison](../algebra-migration-performance.md#api-ergonomics-follow-up)
+[API ergonomics comparison](../algebra-migration-performance.md)
 records the subsequent library revision and its matched linked footprint.
 
 UDU, observation and state-gain projections retain direct division. Replacing
