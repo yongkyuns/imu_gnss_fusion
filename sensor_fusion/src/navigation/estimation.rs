@@ -293,7 +293,9 @@ pub(crate) struct ObservationBlock<const C: usize, const M: usize> {
 
 impl<const C: usize, const M: usize> ObservationBlock<C, M> {
     pub fn zero(rows: usize) -> Self {
-        const { assert!(M <= MAX_BLOCK_ROWS); }
+        const {
+            assert!(M <= MAX_BLOCK_ROWS);
+        }
         debug_assert!(rows <= M);
         Self {
             factor: Factor::zero(),
@@ -401,17 +403,18 @@ impl<const C: usize> ScalarConditioner<C> {
         }
 
         for i in (0..block.rows).rev() {
-            let (prior_rows, current) = block.factor.rows_mut().split_at_mut(i + 1);
-            let row = &mut prior_rows[i][..columns];
+            let mut source = block.factor[i];
+            let row = &mut source[..columns];
             let residual = &mut block.residual[i];
             history.project(row, residual)?;
-            for (j, source) in current.iter().enumerate().rev() {
-                if let Some(previous) = block.prepared[i + 1 + j] {
-                    previous.orthogonalize(&source[..columns], row, residual)?;
+            for j in (i + 1..block.rows).rev() {
+                if let Some(previous) = block.prepared[j] {
+                    previous.orthogonalize(&block.factor[j][..columns], row, residual)?;
                 }
             }
             let innovation = ScalarInnovation::prepare(row, *residual)?;
             innovation.condition(row, &mut self.error, &self.considered, &mut self.delta)?;
+            block.factor[i] = source;
             block.prepared[i] = Some(innovation);
         }
         Ok(())
@@ -692,7 +695,7 @@ mod tests {
         let posterior = result.estimate.covariance.to_covariance();
         for state in 0..ERROR_DIM {
             if ![0, 12, 15].contains(&state) {
-                for column in 0..result.estimate.gain.columns() {
+                for column in 0..result.estimate.gain.as_slice().len() / ERROR_DIM {
                     assert_eq!(result.estimate.gain[(state, column)], 0.0);
                 }
                 assert_eq!(result.estimate.delta[state], 0.0);
@@ -805,7 +808,7 @@ mod tests {
             let mut considered = [false; ERROR_DIM];
             considered[state] = true;
             let result = condition(&mut example(), [None; 4], &considered).unwrap();
-            for column in 0..result.estimate.gain.columns() {
+            for column in 0..result.estimate.gain.as_slice().len() / ERROR_DIM {
                 assert_eq!(result.estimate.gain[(state, column)], 0.0);
             }
             assert_eq!(result.estimate.delta[state], 0.0);
