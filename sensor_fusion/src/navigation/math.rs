@@ -71,7 +71,7 @@ impl<To, From> Rotation<To, From> {
             return None;
         }
         let mut q = quaternion.map(|x| x / scale);
-        let norm = libm::sqrtf(q.iter().map(|x| x * x).sum());
+        let norm = crate::float::sqrtf(q.iter().map(|x| x * x).sum());
         for x in &mut q {
             *x /= norm;
         }
@@ -114,7 +114,7 @@ impl<To, From> Rotation<To, From> {
         let trace = c[0][0] + c[1][1] + c[2][2];
         let mut q = [0.; 4];
         if trace > 0. {
-            let s = 2. * libm::sqrtf(1. + trace);
+            let s = 2. * crate::float::sqrtf(1. + trace);
             q = [
                 0.25 * s,
                 (c[2][1] - c[1][2]) / s,
@@ -131,7 +131,7 @@ impl<To, From> Rotation<To, From> {
             }
             let j = (i + 1) % 3;
             let k = (i + 2) % 3;
-            let s = 2. * libm::sqrtf(1. + c[i][i] - c[j][j] - c[k][k]);
+            let s = 2. * crate::float::sqrtf(1. + c[i][i] - c[j][j] - c[k][k]);
             q[0] = (c[k][j] - c[j][k]) / s;
             q[i + 1] = 0.25 * s;
             q[j + 1] = (c[j][i] + c[i][j]) / s;
@@ -152,7 +152,7 @@ impl<To, From> Rotation<To, From> {
     pub fn compose<Source>(&self, rhs: &Rotation<From, Source>) -> Rotation<To, Source> {
         let q = quaternion_product(self.quaternion, rhs.quaternion);
         // Products of valid unit quaternions have finite nonzero norm.
-        let norm = libm::sqrtf(q.iter().map(|x| x * x).sum());
+        let norm = crate::float::sqrtf(q.iter().map(|x| x * x).sum());
         Rotation {
             quaternion: q.map(|x| x / norm),
             frames: PhantomData,
@@ -167,7 +167,7 @@ impl<To, From> Rotation<To, From> {
             };
         }
         let q = quaternion_product(rotation_vector_quaternion(angle), self.quaternion);
-        let norm = libm::sqrtf(q.iter().map(|x| x * x).sum());
+        let norm = crate::float::sqrtf(q.iter().map(|x| x * x).sum());
         Self {
             quaternion: q.map(|x| x / norm),
             frames: PhantomData,
@@ -198,7 +198,7 @@ pub fn geodetic_to_ecef(
     }
     let (slat, clat) = (libm::sin(latitude_rad), libm::cos(latitude_rad));
     let (slon, clon) = (libm::sin(longitude_rad), libm::cos(longitude_rad));
-    let n = WGS84_A / libm::sqrt(1. - WGS84_E2 * slat * slat);
+    let n = WGS84_A / crate::float::sqrt(1. - WGS84_E2 * slat * slat);
     let p = Position::new([
         (n + height_m) * clat * clon,
         (n + height_m) * clat * slon,
@@ -214,7 +214,7 @@ pub fn ecef_to_geodetic(position: Position<Ecef>) -> Option<[f64; 3]> {
         return None;
     }
     let [x, y, z] = position.components;
-    let p = libm::hypot(x, y);
+    let p = crate::float::hypot(x, y);
     if p == 0. {
         if z == 0. {
             return None;
@@ -230,11 +230,11 @@ pub fn ecef_to_geodetic(position: Position<Ecef>) -> Option<[f64; 3]> {
     // Latitude iteration has contraction approximately e^2 near the surface.
     for _ in 0..8 {
         let sin_latitude = libm::sin(latitude);
-        let n = WGS84_A / libm::sqrt(1. - WGS84_E2 * sin_latitude * sin_latitude);
+        let n = WGS84_A / crate::float::sqrt(1. - WGS84_E2 * sin_latitude * sin_latitude);
         latitude = libm::atan2(z + WGS84_E2 * n * sin_latitude, p);
     }
     let (s, c) = (libm::sin(latitude), libm::cos(latitude));
-    let n = WGS84_A / libm::sqrt(1. - WGS84_E2 * s * s);
+    let n = WGS84_A / crate::float::sqrt(1. - WGS84_E2 * s * s);
     // Projection along the ellipsoid normal remains well behaved at the poles.
     let height = p * c + z * s - n * (1. - WGS84_E2 * s * s);
     let result = [latitude, libm::atan2(y, x), height];
@@ -280,10 +280,10 @@ pub fn gravity_alignment(
         return None;
     }
     let fs = f.map(|x| x / scale);
-    let norm = libm::sqrtf(dot(fs, fs));
+    let norm = crate::float::sqrtf(dot(fs, fs));
     let down = fs.map(|x| -x / norm);
     let roll = libm::atan2f(down[1], down[2]);
-    let pitch = libm::atan2f(-down[0], libm::hypotf(down[1], down[2]));
+    let pitch = libm::atan2f(-down[0], crate::float::hypotf(down[1], down[2]));
     let qz = rotation_vector_quaternion([0., 0., sensor_yaw_rad]);
     let qy = rotation_vector_quaternion([0., pitch, 0.]);
     let qx = rotation_vector_quaternion([roll, 0., 0.]);
@@ -345,7 +345,7 @@ pub(crate) fn rotation_vector_quaternion(a: [f32; 3]) -> [f32; 4] {
             0.5 - t2 / 48. + t2 * t2 / 3840.,
         )
     } else {
-        let t = libm::sqrtf(t2);
+        let t = crate::float::sqrtf(t2);
         (libm::cosf(t / 2.), libm::sinf(t / 2.) / t)
     };
     [c, s * a[0], s * a[1], s * a[2]]
@@ -396,17 +396,34 @@ pub(crate) fn left_project(q: [f32; 4], d: [f32; 4]) -> [f32; 3] {
     let c = cross(v, dv);
     core::array::from_fn(|i| 2. * (-v[i] * d[0] + q[0] * dv[i] + c[i]))
 }
-pub(crate) fn normalization_derivative(raw: [f32; 4], d: [f32; 4]) -> [f32; 4] {
-    // Match Rotation::new's stable normalization. Scaling the direction as well
-    // avoids overflowing the raw norm or silently turning its reciprocal into
-    // zero for a finite, large quaternion generated by an input aperture.
-    let scale = raw.iter().fold(0.0_f32, |a, x| a.max(x.abs()));
-    let scaled = raw.map(|x| x / scale);
-    let n = libm::sqrtf(scaled.iter().map(|x| x * x).sum());
-    let q = scaled.map(|x| x / n);
-    let direction = d.map(|x| x / scale);
-    let qd = (0..4).map(|i| q[i] * direction[i]).sum::<f32>();
-    core::array::from_fn(|i| (direction[i] - q[i] * qd) / n)
+/// Derivative of a fixed quaternion normalization, shared by all input columns.
+/// The raw quaternion must have passed `Rotation::new` validation.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct QuaternionNormalization {
+    scale: f32,
+    norm: f32,
+    unit: [f32; 4],
+}
+
+impl QuaternionNormalization {
+    pub(crate) fn new(raw: [f32; 4]) -> Self {
+        let scale = raw.iter().fold(0.0_f32, |a, x| a.max(x.abs()));
+        let scaled = raw.map(|x| x / scale);
+        let norm = crate::float::sqrtf(scaled.iter().map(|x| x * x).sum());
+        Self {
+            scale,
+            norm,
+            unit: scaled.map(|x| x / norm),
+        }
+    }
+
+    pub(crate) fn apply(&self, d: [f32; 4]) -> [f32; 4] {
+        // Match Rotation::new's stable normalization. Scaling the direction as
+        // well preserves finite, large raw quaternions without forming 1/|q|.
+        let direction = d.map(|x| x / self.scale);
+        let projection = (0..4).map(|i| self.unit[i] * direction[i]).sum::<f32>();
+        core::array::from_fn(|i| (direction[i] - self.unit[i] * projection) / self.norm)
+    }
 }
 
 pub(crate) fn left_jacobian(a: [f32; 3]) -> Mat3 {
@@ -420,7 +437,7 @@ pub(crate) fn left_jacobian(a: [f32; 3]) -> Mat3 {
                 + t2 * (-1. / 120. + t2 * (1. / 5_040. + t2 * (-1. / 362_880. + t2 / 39_916_800.))),
         )
     } else {
-        let t = libm::sqrtf(t2);
+        let t = crate::float::sqrtf(t2);
         let half_sin = libm::sinf(0.5 * t);
         (
             2. * half_sin * half_sin / t2,
@@ -463,8 +480,8 @@ mod tests {
         // Jointly scaling a quaternion and its direction leaves the derivative
         // of normalization unchanged, including the ordinary unit-scale case.
         for scale in [1e-30_f32, 1.0, 1e30] {
-            let actual =
-                normalization_derivative(raw.map(|x| scale * x), direction.map(|x| scale * x));
+            let actual = QuaternionNormalization::new(raw.map(|x| scale * x))
+                .apply(direction.map(|x| scale * x));
             for i in 0..4 {
                 assert!(actual[i].is_finite());
                 assert!((f64::from(actual[i]) - expected[i]).abs() < 3e-7);

@@ -262,8 +262,8 @@ impl SensorFusion {
         self.finish(error, ready, started)
     }
 
-    /// A display-only transformation. The filter itself never reanchors ECEF.
-    pub fn solution(&self) -> Option<NavigationSolution> {
+    /// Nominal output without covariance work. The filter never reanchors ECEF.
+    pub fn motion(&self) -> Option<NavigationMotion> {
         let filter = self.filter.as_ref()?;
         let state = filter.state();
         let anchor = self.anchor?;
@@ -273,23 +273,7 @@ impl SensorFusion {
             (state.x_e.components[k] - anchor.position.components[k]) as f32
         });
         let position = math::mat_vec(c_ne, delta);
-        let mut j =
-            core::array::from_fn(|r| core::array::from_fn(|c| if r == c { 1. } else { 0. }));
-        for block in [0, 3, 6] {
-            for r in 0..3 {
-                for c in 0..3 {
-                    j[block + r][block + c] = c_ne[r][c];
-                }
-            }
-        }
-        let c_nc = q_ne.compose(&state.car_attitude()).matrix();
-        for r in 0..3 {
-            for c in 0..3 {
-                j[6 + r][15 + c] = -c_nc[r][c];
-            }
-        }
-        let covariance = filter.covariance().transform(&j).ok()?.to_covariance();
-        Some(NavigationSolution {
+        Some(NavigationMotion {
             epoch_s: filter.epoch_s(),
             position_ned_m: position,
             velocity_n: q_ne.rotate(state.v_e).components,
@@ -297,6 +281,53 @@ impl SensorFusion {
             mount_q_cs: state.q_cs.quaternion(),
             accelerometer_correction: state.b_f.components,
             gyro_correction: state.b_omega.components,
+        })
+    }
+
+    /// Nominal output with the complete display covariance, on demand.
+    ///
+    /// Only position, velocity and attitude rows change coordinates. Project
+    /// those square-root rows directly, then form their symmetric Gram matrix.
+    /// The display matrix is never refactorized into an unused UDU factor.
+    pub fn solution(&self) -> Option<NavigationSolution> {
+        let motion = self.motion()?;
+        let filter = self.filter.as_ref()?;
+        let c_ne = self.anchor?.q_en.inverse().matrix();
+        let c_nc = math::rotation_matrix(motion.q_nc);
+        let mut factor = filter.covariance().square_root();
+        for column in 0..21 {
+            for block in [0, 3] {
+                let original = core::array::from_fn(|r| factor[block + r][column]);
+                let projected = math::mat_vec(c_ne, original);
+                for r in 0..3 {
+                    factor[block + r][column] = projected[r];
+                }
+            }
+            let sensor = math::mat_vec(c_ne, core::array::from_fn(|r| factor[6 + r][column]));
+            let mount = math::mat_vec(c_nc, core::array::from_fn(|r| factor[15 + r][column]));
+            for r in 0..3 {
+                factor[6 + r][column] = sensor[r] - mount[r];
+            }
+        }
+        let mut covariance = [[0.0; 21]; 21];
+        for r in 0..21 {
+            for c in r..21 {
+                let value = navigation::covariance::dot(&factor[r], &factor[c]);
+                if !value.is_finite() {
+                    return None;
+                }
+                covariance[r][c] = value;
+                covariance[c][r] = value;
+            }
+        }
+        Some(NavigationSolution {
+            epoch_s: motion.epoch_s,
+            position_ned_m: motion.position_ned_m,
+            velocity_n: motion.velocity_n,
+            q_nc: motion.q_nc,
+            mount_q_cs: motion.mount_q_cs,
+            accelerometer_correction: motion.accelerometer_correction,
+            gyro_correction: motion.gyro_correction,
             covariance,
         })
     }
@@ -431,6 +462,12 @@ impl SensorFusion {
 
     fn profile_constraints(&mut self, sample: ImuSample) -> ConstraintValidity {
         let policy = self.config.constraints;
+        if !policy.gyro_turn {
+            return ConstraintValidity {
+                rear_axle: policy.rear_axle,
+                gyro_turn: false,
+            };
+        }
         // A completed window establishes rotation for following apertures. A
         // noisy instantaneous gyro value is not evidence of mounting-tilt
         // observability. This changes applicability only, never the raw inputs.
@@ -490,7 +527,8 @@ impl SensorFusion {
                     // combined uncertainty without assuming independence.
                     let lower_rate = (model.value[0] as f32).abs()
                         - policy.turn_confidence_sigma
-                            * (libm::sqrtf(state_variance) + libm::sqrtf(mean_variance));
+                            * (crate::float::sqrtf(state_variance)
+                                + crate::float::sqrtf(mean_variance));
                     self.turn_qualification = TurnQualification {
                         qualified: lower_rate >= policy.min_turn_rate_radps,
                         ..TurnQualification::default()
@@ -883,15 +921,27 @@ impl SensorFusion {
     }
 
     fn try_initialize(&mut self, gnss: GnssSample) -> Result<(), RuntimeError> {
-        let Some(imu) = self.latest_imu else {
+        if self.latest_imu.is_none() {
             return Ok(());
-        };
+        }
         let i = self.config.initialization;
         if matches!(i.mount_mode, MountMode::Auto)
             || gnss.heading_rad.or(i.heading_prior_rad).is_none()
         {
-            return self.try_motion_alignment(gnss);
+            self.try_motion_alignment(gnss)
+        } else {
+            self.try_manual_alignment(gnss)
         }
+    }
+
+    // The manual and motion initializers are mutually exclusive. Keep this
+    // matrix workspace out of the automatic initializer's active stack.
+    #[inline(never)]
+    fn try_manual_alignment(&mut self, gnss: GnssSample) -> Result<(), RuntimeError> {
+        let Some(imu) = self.latest_imu else {
+            return Ok(());
+        };
+        let i = self.config.initialization;
         if !stationary_gnss(gnss, i.max_stationary_speed_mps) {
             return Ok(());
         }
@@ -1042,7 +1092,7 @@ impl SensorFusion {
         let base = prior.square_root();
         let receiver = observation.covariance.factor();
         let imu_noise = self.config.filter.noise.imu.factor();
-        let mean_scale = 1. / libm::sqrtf(startup_imu.measured_aperture_s);
+        let mean_scale = 1. / crate::float::sqrtf(startup_imu.measured_aperture_s);
         let mut factor = [[0.; 33]; 21];
         for r in 0..21 {
             for c in 0..21 {
@@ -1151,11 +1201,14 @@ impl SensorFusion {
             }
             self.distance_m += norm(filter.state().v_e.components)
                 * (entry.interval.end_s - entry.interval.start_s) as f32;
-            let variance = filter.covariance().variances();
-            if self.turn_angle_rad >= self.config.initialization.minimum_turn_angle_rad
-                && max_sigma(&variance[15..17]) <= self.config.initialization.coarse_tilt_sigma_rad
+            if filter.phase() == Phase::CoarseAlignment
+                && self.turn_angle_rad >= self.config.initialization.minimum_turn_angle_rad
             {
-                filter.set_phase(Phase::Navigation);
+                let variance = filter.covariance().variances();
+                if max_sigma(&variance[15..17]) <= self.config.initialization.coarse_tilt_sigma_rad
+                {
+                    filter.set_phase(Phase::Navigation);
+                }
             }
             self.report = Some(report);
             if observation.is_some() {
@@ -1193,14 +1246,14 @@ fn stationary_gyro_compatible(
     next: GravityWindow,
     config: &Config,
 ) -> bool {
-    let mean_scale = libm::sqrtf(1. / previous.duration_s + 1. / next.duration_s);
+    let mean_scale = crate::float::sqrtf(1. / previous.duration_s + 1. / next.duration_s);
     let center_spacing =
         (next.end_s - previous.end_s) as f32 + 0.5 * (previous.duration_s - next.duration_s);
     let bias_span = center_spacing - (previous.duration_s + next.duration_s) / 6.;
     if !bias_span.is_finite() || bias_span < 0. {
         return false;
     }
-    let bias_scale = libm::sqrtf(bias_span);
+    let bias_scale = crate::float::sqrtf(bias_span);
     let imu = config.filter.noise.imu.factor();
     let bias_clock = config.filter.noise.bias_clock.factor();
     let mut rows = [[0.; 13]; 3];
@@ -1239,7 +1292,7 @@ fn stationary_gnss(sample: GnssSample, limit: f32) -> bool {
     let speed = if sample.velocity_mode == VelocityMode::ThreeDimensional {
         norm(sample.vel_ned_mps)
     } else {
-        libm::sqrtf(
+        crate::float::sqrtf(
             sample.vel_ned_mps[0] * sample.vel_ned_mps[0]
                 + sample.vel_ned_mps[1] * sample.vel_ned_mps[1],
         )
@@ -1247,10 +1300,10 @@ fn stationary_gnss(sample: GnssSample, limit: f32) -> bool {
     speed.is_finite() && speed <= limit
 }
 fn norm(v: [f32; 3]) -> f32 {
-    libm::sqrtf(v.iter().map(|x| x * x).sum())
+    crate::float::sqrtf(v.iter().map(|x| x * x).sum())
 }
 fn max_sigma(v: &[f32]) -> f32 {
-    libm::sqrtf(v.iter().copied().fold(0., f32::max))
+    crate::float::sqrtf(v.iter().copied().fold(0., f32::max))
 }
 fn identity21() -> [[f32; 21]; 21] {
     core::array::from_fn(|r| core::array::from_fn(|c| if r == c { 1. } else { 0. }))

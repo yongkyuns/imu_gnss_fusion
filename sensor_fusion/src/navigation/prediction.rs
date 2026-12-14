@@ -6,7 +6,11 @@
 
 use super::math::*;
 use super::measurement::{self, Geometry, Model};
-use super::state::{ErrorMatrix, ErrorState, InputJacobian, ModelError, NOMINAL_DIM, NominalState};
+use super::state::{ErrorMatrix, ErrorState, InputJacobian, ModelError, NominalState};
+
+// Only position, velocity and the sensor quaternion have continuous dynamics.
+// Calibration, mounting and geometry coordinates remain constant in this map.
+type StoredDerivative = [f32; 10];
 
 /// Fixed-calibrated interval means in sensor axes, SI units.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -43,9 +47,10 @@ pub struct Prediction {
     pub input_jacobian: InputJacobian,
     pub input: ImuInput,
     pub dt: f32,
-    k0: [f32; NOMINAL_DIM],
-    k1: [f32; NOMINAL_DIM],
-    raw_euler: [[f32; 4]; 2],
+    k0: StoredDerivative,
+    k1: StoredDerivative,
+    euler_normalization: QuaternionNormalization,
+    end_normalization: QuaternionNormalization,
     derivative_start: DynamicsDerivative,
     derivative_euler: DynamicsDerivative,
 }
@@ -63,7 +68,7 @@ impl Prediction {
         let (euler, raw_euler) = advance(state, k0.map(|x| dt * x))?;
         let (derivative_euler, k1) = DynamicsDerivative::new(&euler, input);
         let delta = core::array::from_fn(|i| 0.5 * dt * (k0[i] + k1[i]));
-        let (end, _) = advance(state, delta)?;
+        let (end, raw_end) = advance(state, delta)?;
         let mut p = Self {
             start: *state,
             euler,
@@ -76,9 +81,10 @@ impl Prediction {
             dt,
             k0,
             k1,
-            raw_euler,
+            euler_normalization: QuaternionNormalization::new(raw_euler),
+            end_normalization: QuaternionNormalization::new(raw_end),
         };
-        let d = p.dense(dt)?;
+        let d = p.linearize_at(dt, end, &p.end_normalization);
         p.transition = d.transition;
         p.input_jacobian = d.input_jacobian;
         if !p
@@ -94,36 +100,75 @@ impl Prediction {
     }
 
     pub fn dense(&self, offset: f32) -> Result<DensePrediction, ModelError> {
+        if offset == self.dt {
+            let mut time_derivative = [0.; 21];
+            time_derivative[..9].copy_from_slice(&project_dynamics(
+                &self.end,
+                &self.end_normalization,
+                self.k1,
+            ));
+            return Ok(DensePrediction {
+                state: self.end,
+                transition: self.transition,
+                input_jacobian: self.input_jacobian,
+                time_derivative,
+            });
+        }
         let (state, raw) = self.state_and_normalization_at(offset)?;
-        let beta = offset * offset / (2. * self.dt);
-        let mut transition = [[0.; 21]; 21];
+        Ok(self.linearize_at(offset, state, &QuaternionNormalization::new(raw)))
+    }
+
+    fn linearize_at(
+        &self,
+        offset: f32,
+        state: NominalState,
+        normalization: &QuaternionNormalization,
+    ) -> DensePrediction {
+        let beta = if offset == self.dt {
+            0.5 * self.dt
+        } else {
+            offset * offset / (2. * self.dt)
+        };
+        let mut transition =
+            core::array::from_fn(|r| core::array::from_fn(|c| if r == c { 1. } else { 0. }));
         let mut input_jacobian = [[0.; 6]; 21];
-        for col in 0..27 {
-            let (d0, dk0, _de, dk1) = self.direction(col);
+        // The first fifteen state coordinates cover every dynamic direction.
+        // Mounting/clock/geometry have exact identity propagation. Measured
+        // force/rate enter only through their sum with the six corrections, so
+        // their dynamic derivatives equal those six state columns.
+        for col in 0..15 {
+            let (d0, dk0, de) = self.euler_direction(col);
+            let dk1 = self.derivative_euler.apply(&de);
             let dr = core::array::from_fn(|i| d0[i] + (offset - beta) * dk0[i] + beta * dk1[i]);
-            let tangent = state.project(&normalize_direction(raw, dr));
-            for r in 0..21 {
-                if col < 21 {
-                    transition[r][col] = tangent[r];
-                } else {
-                    input_jacobian[r][col - 21] = tangent[r];
+            let tangent = project_dynamics(&state, normalization, dr);
+            for r in 0..9 {
+                transition[r][col] = tangent[r];
+                if col >= 9 {
+                    input_jacobian[r][col - 9] = tangent[r];
                 }
             }
         }
         let fraction = offset / self.dt;
         let derivative =
             core::array::from_fn(|i| (1. - fraction) * self.k0[i] + fraction * self.k1[i]);
-        let time_derivative = state.project(&normalize_direction(raw, derivative));
-        Ok(DensePrediction {
+        let mut time_derivative = [0.; 21];
+        time_derivative[..9].copy_from_slice(&project_dynamics(&state, normalization, derivative));
+        DensePrediction {
             state,
             transition,
             input_jacobian,
             time_derivative,
-        })
+        }
     }
 
     /// Dense nominal trajectory without derivative work, for quadrature nodes.
     pub fn state_at(&self, offset: f32) -> Result<NominalState, ModelError> {
+        if offset == 0. {
+            return Ok(self.start);
+        }
+        if offset == self.dt {
+            return Ok(self.end);
+        }
         self.state_and_normalization_at(offset)
             .map(|(state, _)| state)
     }
@@ -131,7 +176,7 @@ impl Prediction {
     fn state_and_normalization_at(
         &self,
         offset: f32,
-    ) -> Result<(NominalState, [[f32; 4]; 2]), ModelError> {
+    ) -> Result<(NominalState, [f32; 4]), ModelError> {
         if !offset.is_finite() || offset < 0. || offset > self.dt {
             return Err(ModelError::InvalidEpoch);
         }
@@ -149,18 +194,20 @@ impl Prediction {
             result.value[row] =
                 (0.5 * self.dt * (m0.value[row] as f32 + m1.value[row] as f32)) as f64;
         }
-        for col in 0..27 {
-            let (_, _, de, _) = self.direction(col);
+        for col in 0..15 {
+            let (_, _, de) = self.euler_direction(col);
             let stage_error = self.euler.project(&de);
             for r in 0..4 {
-                let h1 = (0..21).map(|i| m1.h[r][i] * stage_error[i]).sum::<f32>();
-                if col < 21 {
-                    result.h[r][col] = 0.5 * self.dt * (m0.h[r][col] + h1);
-                } else {
-                    let u = col - 21;
-                    result.d[r][u] = 0.5 * self.dt * (m0.d[r][u] + h1 + m1.d[r][u]);
-                }
+                let h1 = (0..9).map(|i| m1.h[r][i] * stage_error[i]).sum::<f32>()
+                    + if col >= 9 { m1.h[r][col] } else { 0. };
+                result.h[r][col] = 0.5 * self.dt * (m0.h[r][col] + h1);
             }
+        }
+        for r in 0..4 {
+            for col in 15..21 {
+                result.h[r][col] = 0.5 * self.dt * (m0.h[r][col] + m1.h[r][col]);
+            }
+            result.d[r].copy_from_slice(&result.h[r][9..15]);
         }
         result
     }
@@ -197,20 +244,18 @@ impl Prediction {
         result
     }
 
-    fn direction(&self, column: usize) -> ([f32; 23], [f32; 23], [f32; 23], [f32; 23]) {
+    fn euler_direction(&self, column: usize) -> ([f32; 23], StoredDerivative, [f32; 23]) {
         let mut e = [0.; 21];
-        let mut noise = [0.; 6];
-        if column < 21 {
-            e[column] = 1.;
-        } else {
-            noise[column - 21] = 1.;
-        }
+        e[column] = 1.;
         let d0 = self.start.lift(&e);
-        let dk0 = self.derivative_start.apply(&d0, noise);
-        let dr = core::array::from_fn(|i| d0[i] + self.dt * dk0[i]);
-        let de = normalize_direction(self.raw_euler, dr);
-        let dk1 = self.derivative_euler.apply(&de, noise);
-        (d0, dk0, de, dk1)
+        let dk0 = self.derivative_start.apply(&d0);
+        let mut de = d0;
+        for i in 0..10 {
+            de[i] += self.dt * dk0[i];
+        }
+        let dq = self.euler_normalization.apply([de[6], de[7], de[8], de[9]]);
+        de[6..10].copy_from_slice(&dq);
+        (d0, dk0, de)
     }
 }
 
@@ -225,7 +270,7 @@ pub fn gravity(position: [f64; 3]) -> ([f32; 3], Mat3) {
     // sub-metre position quantization, so its local field is evaluated in f32.
     // Unit-vector expressions avoid both r^7/r^9 overflow and large products.
     let x = position.map(|value| value as f32);
-    let inverse_radius = 1. / libm::sqrtf(dot(x, x));
+    let inverse_radius = 1. / crate::float::sqrtf(dot(x, x));
     let u = x.map(|value| value * inverse_radius);
     let radial_gravity = MU * inverse_radius * inverse_radius;
     let gradient_scale = radial_gravity * inverse_radius;
@@ -292,7 +337,7 @@ struct DynamicsDerivative {
     w: [f32; 3],
 }
 impl DynamicsDerivative {
-    fn new(state: &NominalState, input: ImuInput) -> (Self, [f32; 23]) {
+    fn new(state: &NominalState, input: ImuInput) -> (Self, StoredDerivative) {
         let (g, gamma) = gravity(state.x_e.components);
         let f = add(input.specific_force, state.b_f.components);
         let q = state.q_es.quaternion();
@@ -305,7 +350,7 @@ impl DynamicsDerivative {
             q,
             w,
         };
-        let mut dynamics = [0.; 23];
+        let mut dynamics = [0.; 10];
         let v = state.v_e.components;
         let force = mat_vec(c, f);
         let coriolis = cross(EARTH_RATE, v);
@@ -320,21 +365,18 @@ impl DynamicsDerivative {
         }
         (derivative, dynamics)
     }
-    fn apply(&self, d: &[f32; 23], noise: [f32; 6]) -> [f32; 23] {
-        let mut out = [0.; 23];
+    fn apply(&self, d: &[f32; 23]) -> StoredDerivative {
+        let mut out = [0.; 10];
         let gp = mat_vec(self.gamma, [d[0], d[1], d[2]]);
         let cv = cross(EARTH_RATE, [d[3], d[4], d[5]]);
-        let df = mat_vec(
-            self.c,
-            [d[10] + noise[0], d[11] + noise[1], d[12] + noise[2]],
-        );
+        let df = mat_vec(self.c, [d[10], d[11], d[12]]);
         for i in 0..3 {
             out[i] = d[3 + i];
             out[3 + i] =
                 gp[i] - 2. * cv[i] + df[i] + (0..4).map(|j| self.jc[i][j] * d[6 + j]).sum::<f32>();
         }
         let dq = [d[6], d[7], d[8], d[9]];
-        let dw = [0., d[13] + noise[3], d[14] + noise[4], d[15] + noise[5]];
+        let dw = [0., d[13], d[14], d[15]];
         let qdw = quaternion_product(self.q, dw);
         let dqw = quaternion_product(dq, [0., self.w[0], self.w[1], self.w[2]]);
         let eq = quaternion_product([0., EARTH_RATE[0], EARTH_RATE[1], EARTH_RATE[2]], dq);
@@ -347,34 +389,37 @@ impl DynamicsDerivative {
 
 fn advance(
     state: &NominalState,
-    delta: [f32; 23],
-) -> Result<(NominalState, [[f32; 4]; 2]), ModelError> {
+    delta: StoredDerivative,
+) -> Result<(NominalState, [f32; 4]), ModelError> {
     let mut next = *state;
     for i in 0..3 {
         next.x_e.components[i] += delta[i] as f64;
         next.v_e.components[i] += delta[3 + i];
-        next.b_f.components[i] += delta[10 + i];
-        next.b_omega.components[i] += delta[13 + i];
     }
     let q = state.q_es.quaternion();
-    let m = state.q_cs.quaternion();
     let qr = core::array::from_fn(|i| q[i] + delta[6 + i]);
-    let mr = core::array::from_fn(|i| m[i] + delta[16 + i]);
     next.q_es = Rotation::new(qr).ok_or(ModelError::InvalidState)?;
-    next.q_cs = Rotation::new(mr).ok_or(ModelError::InvalidState)?;
-    next.delay_s += delta[20];
-    next.height_m += delta[21];
-    next.rear_distance_m += delta[22];
     next.validate()?;
-    Ok((next, [qr, mr]))
+    Ok((next, qr))
 }
-fn normalize_direction(raw: [[f32; 4]; 2], mut d: [f32; 23]) -> [f32; 23] {
-    for (block, base) in [6, 16].into_iter().enumerate() {
-        let dq =
-            normalization_derivative(raw[block], [d[base], d[base + 1], d[base + 2], d[base + 3]]);
-        d[base..base + 4].copy_from_slice(&dq);
-    }
-    d
+fn project_dynamics(
+    state: &NominalState,
+    normalization: &QuaternionNormalization,
+    d: StoredDerivative,
+) -> [f32; 9] {
+    let dq = normalization.apply([d[6], d[7], d[8], d[9]]);
+    let attitude = left_project(state.q_es.quaternion(), dq);
+    [
+        d[0],
+        d[1],
+        d[2],
+        d[3],
+        d[4],
+        d[5],
+        attitude[0],
+        attitude[1],
+        attitude[2],
+    ]
 }
 
 #[cfg(test)]
@@ -406,5 +451,42 @@ mod tests {
         assert!(pred.end.v_e.components.iter().all(|x| x.abs() < 1e-7));
         assert_eq!(pred.end.q_es, state.q_es);
         assert_eq!(pred.end.q_cs, state.q_cs);
+    }
+
+    #[test]
+    fn prediction_preserves_calibration_and_uses_the_accepted_endpoint() {
+        let mut values = [0.; 23];
+        values[0] = 6_378_137.;
+        values[6..10].copy_from_slice(&[0.8, 0.2, -0.3, 0.4]);
+        values[10..16].copy_from_slice(&[0.1, -0.2, 0.3, 0.001, -0.002, 0.003]);
+        values[16..20].copy_from_slice(&[0.1, 0.3, 0.7, -0.4]);
+        values[20..23].copy_from_slice(&[0.03, 1.7, 2.3]);
+        let state = NominalState::from_array(values).unwrap();
+        let prediction = Prediction::new(
+            &state,
+            ImuInput {
+                specific_force: [0.4, -1.2, -9.2],
+                angular_rate: [0.2, -0.1, 0.3],
+            },
+            0.007,
+        )
+        .unwrap();
+        for at in [
+            prediction.euler,
+            prediction.end,
+            prediction.state_at(0.003).unwrap(),
+        ] {
+            assert_eq!(&at.to_array()[10..], &state.to_array()[10..]);
+        }
+        let endpoint = prediction.dense(prediction.dt).unwrap();
+        assert_eq!(endpoint.state.to_array(), prediction.end.to_array());
+        assert_eq!(endpoint.transition, prediction.transition);
+        assert_eq!(endpoint.input_jacobian, prediction.input_jacobian);
+        for r in 9..21 {
+            for c in 0..21 {
+                assert_eq!(prediction.transition[r][c], if r == c { 1. } else { 0. });
+            }
+            assert_eq!(prediction.input_jacobian[r], [0.; 6]);
+        }
     }
 }

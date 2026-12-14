@@ -10,6 +10,12 @@ path = "src/lib.rs"
 
 [features]
 default = []
+# Host/browser callers already link std and can use its target math intrinsics.
+std = []
+
+[[example]]
+name = "navigation_wasm_profile"
+crate-type = ["cdylib"]
 
 [dependencies]
 libm = "0.2"

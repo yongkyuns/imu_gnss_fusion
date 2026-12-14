@@ -13,5 +13,5 @@ path = "src/lib.rs"
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]
-sensor_fusion = { path = "../../../sensor_fusion" }
+sensor_fusion = { path = "../../../sensor_fusion", default-features = false, features = ["std"] }
 road_events = { path = "../../../road_events" }

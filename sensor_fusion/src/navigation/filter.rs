@@ -3,10 +3,10 @@
 use super::config::{ConfigError, FilterConfig, MeasurementCovariance};
 use super::covariance::{NumericalError, Udu};
 use super::estimation::{self, JointFactor, MeasurementKind, UpdateDiagnostics};
-use super::math::{Ecef, IDENTITY3, Ned, Rotation};
+use super::math::{EARTH_RATE, Ecef, IDENTITY3, Ned, Rotation, add, cross, mat_vec};
 use super::measurement::{self, Model};
-use super::prediction::{ImuInput, Prediction, continuous_transition, latent_injection};
-use super::state::{ModelError, NominalState, reset_jacobian};
+use super::prediction::{ImuInput, Prediction};
+use super::state::{ModelError, NominalState};
 
 /// Maximum common factor: prior21 + IMU6 + four Gauss nodes*latent7 + receiver6
 /// + constraint4. None of these temporary noise coordinates are filter states.
@@ -278,20 +278,9 @@ impl NavigationFilter {
             }
         }
         let candidate = prediction.end.inject(&correction.delta)?;
-        let posterior = if correction.delta[6..9]
-            .iter()
-            .chain(&correction.delta[15..18])
-            .all(|x| *x == 0.)
-        {
-            correction.covariance
-        } else {
-            correction
-                .covariance
-                .transform(&reset_jacobian(&correction.delta))?
-        };
         // Commit only after all state and factor calculations succeed.
         self.state = candidate;
-        self.covariance = posterior;
+        self.covariance = correction.covariance;
         self.epoch_s = interval.end_s;
         if let Some(g) = observations.gnss {
             self.last_gnss_stamp_s = Some(g.stamp_s);
@@ -310,17 +299,24 @@ impl NavigationFilter {
         observations: Observations,
         gnss_offset: Option<f32>,
         measured_aperture_s: f32,
-    ) -> Result<estimation::Correction, FilterError> {
+    ) -> Result<estimation::Posterior, FilterError> {
         let mut joint = JointFactor::<FACTOR_COLUMNS>::zero();
         let prior = self.covariance.square_root();
         let white = self.config.noise.imu.factor();
-        let mean_scale = 1.0 / libm::sqrtf(measured_aperture_s);
-        for r in 0..21 {
-            for c in 0..21 {
-                joint.error[r][c] = dot(&prediction.transition[r], &prior, c);
+        let mean_scale = 1.0 / crate::float::sqrtf(measured_aperture_s);
+        for c in 0..21 {
+            if prior[c][c] != 0.0 {
+                for r in 0..21 {
+                    joint.error[r][c] = upper_product(&prediction.transition[r], &prior, c);
+                }
             }
-            for c in 0..6 {
-                joint.error[r][21 + c] = dot(&prediction.input_jacobian[r], &white, c) * mean_scale;
+        }
+        for c in 0..6 {
+            if white[c][c] != 0.0 {
+                for r in 0..21 {
+                    joint.error[r][21 + c] =
+                        upper_product(&prediction.input_jacobian[r], &white, c) * mean_scale;
+                }
             }
         }
         joint.columns = 27;
@@ -405,7 +401,7 @@ impl NavigationFilter {
             gnss_offset,
             gnss_local_h,
         )?;
-        let integral_scale = libm::sqrtf(prediction.dt);
+        let integral_scale = crate::float::sqrtf(prediction.dt);
         for (first, factor) in [
             (0, self.config.noise.rear_axle.factor()),
             (2, self.config.noise.gyro_turn.factor()),
@@ -440,7 +436,7 @@ impl NavigationFilter {
         {
             gates[1] = self.config.gates.gnss_horizontal_velocity;
         }
-        Ok(estimation::condition(
+        Ok(estimation::condition_navigation(
             &mut joint,
             gates.map(Some),
             &self.config.calibration.considered(),
@@ -448,8 +444,9 @@ impl NavigationFilter {
     }
 }
 
-fn dot<const N: usize, const C: usize>(a: &[f32; N], b: &[[f32; C]; N], column: usize) -> f32 {
-    (0..N).map(|k| a[k] * b[k][column]).sum()
+/// Product with a column of U sqrt(D); entries below its diagonal are zero.
+fn upper_product<const N: usize>(a: &[f32; N], b: &[[f32; N]; N], column: usize) -> f32 {
+    (0..=column).map(|k| a[k] * b[k][column]).sum()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -467,10 +464,10 @@ fn append_row<const M: usize>(
     joint.kinds[row] = kind;
     joint.residual[row] = residual;
     for c in 0..21 {
-        joint.observation[row][c] = dot(&model.h[axis], prior, c);
+        joint.observation[row][c] = upper_product(&model.h[axis], prior, c);
     }
     for c in 0..6 {
-        joint.observation[row][21 + c] = dot(&model.d[axis], white, c) * scale;
+        joint.observation[row][21 + c] = upper_product(&model.d[axis], white, c) * scale;
     }
     joint.rows += 1;
     row
@@ -487,27 +484,54 @@ fn append_latent(
     gnss_offset: Option<f32>,
     gnss_h: [[f32; 21]; 6],
 ) -> Result<(), FilterError> {
-    let midpoint = prediction.state_at(prediction.dt * 0.5)?;
-    let a = continuous_transition(&midpoint, prediction.input);
-    let h = measurement::constraints(&midpoint, prediction.input, &config.geometry).h;
     let intensity = config.noise.bias_clock.factor();
-    let injection = latent_injection();
-    let mut b = [[0.0; 7]; 21];
-    for r in 0..21 {
-        for c in 0..7 {
-            b[r][c] = dot(&injection[r], &intensity, c);
+    let mut sources = [0; 7];
+    let mut source_count = 0;
+    for column in 0..7 {
+        if intensity[column][column] != 0.0 {
+            sources[source_count] = column;
+            source_count += 1;
         }
     }
+    if source_count == 0 {
+        return Ok(());
+    }
+    let midpoint = prediction.state_at(prediction.dt * 0.5)?;
+    let h = if constraint_rows.iter().any(Option::is_some) {
+        measurement::constraints(&midpoint, prediction.input, &config.geometry).h
+    } else {
+        [[0.0; 21]; 4]
+    };
+    let mut b = [[0.0; 7]; 21];
+    b[9..15].copy_from_slice(&intensity[..6]);
+    b[18] = intensity[6];
+    // B has only correction/clock rows. A*B and A^2*B therefore use these
+    // sparse blocks directly; the gravity-gradient block multiplies zero.
+    let rotation = midpoint.q_es.matrix();
+    let force = mat_vec(
+        rotation,
+        add(prediction.input.specific_force, midpoint.b_f.components),
+    );
     let mut ab = [[0.0; 7]; 21];
     let mut aab = [[0.0; 7]; 21];
-    for r in 0..21 {
-        for c in 0..7 {
-            ab[r][c] = dot(&a[r], &b, c);
-        }
-    }
-    for r in 0..21 {
-        for c in 0..7 {
-            aab[r][c] = dot(&a[r], &ab, c);
+    for &c in &sources[..source_count] {
+        let acceleration = mat_vec(
+            rotation,
+            [intensity[0][c], intensity[1][c], intensity[2][c]],
+        );
+        let angular_rate = mat_vec(
+            rotation,
+            [intensity[3][c], intensity[4][c], intensity[5][c]],
+        );
+        let coriolis = cross(EARTH_RATE, acceleration);
+        let attitude_acceleration = cross(force, angular_rate);
+        let earth_rotation = cross(EARTH_RATE, angular_rate);
+        for r in 0..3 {
+            ab[3 + r][c] = acceleration[r];
+            ab[6 + r][c] = angular_rate[r];
+            aab[r][c] = acceleration[r];
+            aab[3 + r][c] = -2.0 * coriolis[r] - attitude_acceleration[r];
+            aab[6 + r][c] = -earth_rotation[r];
         }
     }
     let split = gnss_offset.unwrap_or(prediction.dt);
@@ -515,12 +539,12 @@ fn append_latent(
         if hi <= lo {
             continue;
         }
-        let scale = libm::sqrtf((hi - lo) * 0.5);
+        let scale = crate::float::sqrtf((hi - lo) * 0.5);
         for node in [0.211_324_87_f32, 0.788_675_1_f32] {
             let impulse = lo + node * (hi - lo);
             let remaining = prediction.dt - impulse;
-            for c in 0..7 {
-                let column = joint.columns + c;
+            for (source, &c) in sources[..source_count].iter().enumerate() {
+                let column = joint.columns + source;
                 for r in 0..21 {
                     joint.error[r][column] = scale
                         * (b[r][c]
@@ -558,7 +582,7 @@ fn append_latent(
                     }
                 }
             }
-            joint.columns += 7;
+            joint.columns += source_count;
         }
     }
     Ok(())

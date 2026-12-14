@@ -20,16 +20,19 @@ directly. Both paths use the same navigation equations and covariance update.
 | `navigation/initialization/motion.rs` | Global gravity and matched-velocity alignment, bounded preintegration and shared initial uncertainty. |
 | `navigation/initialization/motion/geometry.rs` | Coupled sensor orientation, car course and lever geometry with analytic derivatives. |
 | `navigation/filter.rs` | One joint physical-interval factor, process/measurement noise correlation, acquisition epochs and atomic state commits. |
-| `navigation/estimation.rs` | Statistical editing, the full accepted joint gain, explicit considered parameters and covariance of the applied correction. |
+| `navigation/estimation.rs` | Physical-block editing, correlated scalar conditioning, explicit considered parameters and covariance of the applied correction. |
 | `navigation/covariance.rs` | Fixed-size unit-upper/diagonal covariance factors and triangular solves. |
 | `diagnostics.rs` | Lifecycle and uncertainty reporting; no separate estimation equations. |
 
 The estimator has no heap dependency. Position and absolute epochs use `f64`;
 velocity, rotations, calibration states, local errors, Jacobians and covariance
 factors use `f32`. WGS84 coordinate conversion retains double precision; effective
-gravity uses single-precision normalized-radius and unit-vector expressions. A presentation snapshot transforms
-the state to a fixed local NED reporting frame on demand; it is not a second
-persistent navigation state.
+gravity uses single-precision normalized-radius and unit-vector expressions.
+`motion()` provides nominal quantities in a fixed local NED reporting frame;
+`solution()` additionally transforms the complete covariance on demand. Neither
+creates a second persistent navigation state. Host, browser and mobile callers
+enable `std` to use target square-root instructions; the embedded default remains
+`no_std` with portable math.
 
 Configuration is supplied at creation. Continuous intensities, receiver
 covariance, installed geometry, initial uncertainty, considered parameters and
@@ -84,10 +87,15 @@ coordinates. Coarse alignment is lifecycle metadata and does not change the
 gain. An explicit considered-parameter policy may hold selected means fixed;
 the covariance uses the gain actually applied and retains their uncertainty.
 
-The covariance is stored as $P=UDU^T$. The runtime factors the positive residual
-factor directly using reverse modified Gram–Schmidt with reorthogonalization.
-It does not form a dense posterior by subtracting nearly equal covariance
-matrices, clip eigenvalues, or add arbitrary diagonal loading.
+The covariance is stored as $P=UDU^T$. After physical-block editing, accepted
+observations are orthogonalized and conditioned one scalar innovation at a time.
+Every row retains the common noise columns, including process/observation and
+receiver position/velocity correlation. The rotation reset acts on the resulting
+error factor before one final reverse modified Gram–Schmidt factorization with
+reorthogonalization. The streaming path does not construct an unused full gain
+or refactor the covariance a second time. It does not form a dense posterior by
+subtracting nearly equal covariance matrices, clip eigenvalues, or add arbitrary
+diagonal loading.
 
 ## Timing and bounded resources
 

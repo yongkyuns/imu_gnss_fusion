@@ -4,56 +4,70 @@
 //! variance. Receiver covariance is a per-fix quantity. Keeping these types
 //! distinct prevents accidental multiplication by the GNSS update rate.
 
-use super::covariance::{NumericalError, Udu};
+use super::covariance::{NumericalError, Udu, dot};
 use super::measurement::Geometry;
 
 /// Continuous white-noise intensity: E[w(t) w(t')^T] = Q delta(t-t').
 #[derive(Clone, Copy, Debug)]
-pub struct SpectralDensity<const N: usize>(Udu<N>);
+pub struct SpectralDensity<const N: usize>([[f32; N]; N]);
 
 impl<const N: usize> SpectralDensity<N> {
     pub fn diagonal(intensities: [f32; N]) -> Result<Self, NumericalError> {
-        Udu::from_diagonal(intensities).map(Self)
+        Udu::from_diagonal(intensities).map(|factor| Self(factor.square_root()))
     }
 
     pub fn correlated(intensity: [[f32; N]; N]) -> Result<Self, NumericalError> {
-        Udu::from_covariance(&intensity).map(Self)
+        Udu::from_covariance(&intensity).map(|factor| Self(factor.square_root()))
     }
 
     pub(crate) fn factor(&self) -> [[f32; N]; N] {
-        self.0.square_root()
+        self.0
     }
 
     pub fn intensity(&self) -> [[f32; N]; N] {
-        self.0.to_covariance()
+        factor_covariance(&self.0)
     }
 }
 
 /// Covariance of one independent receiver solution; never scaled by fix rate.
 #[derive(Clone, Copy, Debug)]
-pub struct MeasurementCovariance<const N: usize>(Udu<N>);
+pub struct MeasurementCovariance<const N: usize>([[f32; N]; N]);
 
 impl<const N: usize> MeasurementCovariance<N> {
     /// Construct from independent receiver-error columns without forming a
     /// potentially rank-deficient rotated covariance by subtraction.
     pub fn from_factor<const C: usize>(mut factor: [[f32; C]; N]) -> Result<Self, NumericalError> {
-        Udu::from_factor_in_place(&mut factor, C).map(Self)
+        Udu::from_factor_in_place(&mut factor, C).map(|factor| Self(factor.square_root()))
     }
     pub fn diagonal(variances: [f32; N]) -> Result<Self, NumericalError> {
-        Udu::from_diagonal(variances).map(Self)
+        Udu::from_diagonal(variances).map(|factor| Self(factor.square_root()))
     }
 
     pub fn correlated(covariance: [[f32; N]; N]) -> Result<Self, NumericalError> {
-        Udu::from_covariance(&covariance).map(Self)
+        Udu::from_covariance(&covariance).map(|factor| Self(factor.square_root()))
     }
 
     pub(crate) fn factor(&self) -> [[f32; N]; N] {
-        self.0.square_root()
+        self.0
     }
 
     pub fn covariance(&self) -> [[f32; N]; N] {
-        self.0.to_covariance()
+        factor_covariance(&self.0)
     }
+}
+
+/// Immutable noise models retain their validated square-root factor. Rebuild a
+/// covariance only for callers that request it, never to assemble filter noise.
+fn factor_covariance<const N: usize>(factor: &[[f32; N]; N]) -> [[f32; N]; N] {
+    let mut covariance = [[0.0; N]; N];
+    for i in 0..N {
+        for j in i..N {
+            let value = dot(&factor[i][j..], &factor[j][j..]);
+            covariance[i][j] = value;
+            covariance[j][i] = value;
+        }
+    }
+    covariance
 }
 
 /// Independently characterized physical driving processes.

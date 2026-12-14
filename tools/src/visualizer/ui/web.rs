@@ -322,37 +322,6 @@ pub(super) fn web_now_s() -> f64 {
     Date::now() * 0.001
 }
 
-pub(super) fn estimate_web_replay_duration_s(imu_csv: &str, gnss_csv: &str) -> f64 {
-    let span_s = csv_time_span_s(imu_csv).max(csv_time_span_s(gnss_csv));
-    if span_s.is_finite() && span_s > 0.0 {
-        (span_s / 140.0).clamp(3.0, 18.0)
-    } else {
-        6.0
-    }
-}
-
-fn csv_time_span_s(csv: &str) -> f64 {
-    let mut first = None::<f64>;
-    let mut last = None::<f64>;
-    for line in csv.lines() {
-        let Some(value) = line
-            .split(',')
-            .next()
-            .and_then(|cell| cell.trim().parse().ok())
-        else {
-            continue;
-        };
-        if first.is_none() {
-            first = Some(value);
-        }
-        last = Some(value);
-    }
-    match (first, last) {
-        (Some(first), Some(last)) => (last - first).abs(),
-        _ => 0.0,
-    }
-}
-
 pub(super) fn web_replay_worker_request(
     job_id: u64,
     job: &WebReplayWorkerJob,
@@ -1250,8 +1219,6 @@ impl App {
         self.web_real_data_source = WebRealDataSource::ManifestDataset;
         self.web_datasets.loading_dataset = true;
         self.web_run_progress = 0.0;
-        self.web_run_started_time_s = web_now_s();
-        self.web_run_estimated_duration_s = 2.0;
         self.web_status = format!("Loading dataset: {label}");
         let manifest_url = self.web_datasets.manifest_url.clone();
         let pending = Rc::clone(&self.web_datasets.pending);
@@ -1333,14 +1300,6 @@ impl App {
                     }
                 }
             }
-        }
-    }
-
-    pub(super) fn advance_web_run_progress(&mut self) {
-        if self.web_datasets.loading_dataset || self.web_datasets.loading_replay {
-            let elapsed_s = (web_now_s() - self.web_run_started_time_s).max(0.0);
-            let estimated = (elapsed_s / self.web_run_estimated_duration_s.max(0.5)) as f32;
-            self.web_run_progress = self.web_run_progress.max(estimated.min(0.95));
         }
     }
 
@@ -1470,7 +1429,6 @@ impl App {
             .web_reference_motion_csv
             .as_ref()
             .map(|reference| reference.text.clone());
-        let estimated_duration_s = estimate_web_replay_duration_s(&imu_text, &gnss_text);
         self.start_web_replay_worker(
             WebReplayWorkerJob::Csv {
                 label,
@@ -1483,17 +1441,11 @@ impl App {
                 reference_position_csv: reference_position_text,
                 reference_motion_csv: reference_motion_text,
             },
-            estimated_duration_s,
             ctx,
         );
     }
 
-    pub(super) fn start_web_replay_worker(
-        &mut self,
-        job: WebReplayWorkerJob,
-        estimated_duration_s: f64,
-        ctx: &egui::Context,
-    ) {
+    pub(super) fn start_web_replay_worker(&mut self, job: WebReplayWorkerJob, ctx: &egui::Context) {
         let label = job.label().to_string();
         let run_key = job.run_key();
         let run_cfg = self.tuning_cfg;
@@ -1501,8 +1453,6 @@ impl App {
             label: label.clone(),
             settings: self.current_settings_snapshot(),
         });
-        self.web_run_started_time_s = web_now_s();
-        self.web_run_estimated_duration_s = estimated_duration_s;
         self.finish_web_replay_worker();
         if self.current_run_key.as_ref() != Some(&run_key) {
             self.ghost_data = None;
@@ -1676,7 +1626,6 @@ impl App {
                 early_vel_bias_ned_mps,
                 early_fault_window_s,
             },
-            4.0,
             ctx,
         );
     }

@@ -13,9 +13,7 @@ mod geometry;
 use super::InitializationError;
 use crate::navigation::covariance::{NumericalError, Udu};
 use crate::navigation::math::*;
-use crate::navigation::prediction::{
-    ImuInput, Prediction, continuous_transition, gravity, latent_injection,
-};
+use crate::navigation::prediction::{ImuInput, Prediction, gravity};
 use crate::navigation::{GnssObservation, ImuInterval, NominalState, VelocityProjection};
 use crate::{Config, InitialTravelDirection, MountMode};
 
@@ -26,6 +24,30 @@ use crate::{Config, InitialTravelDirection, MountMode};
 const N: usize = 24;
 const C: usize = N + 6;
 const OUT: usize = C + 6 + 6 + 3 + 2 + 2 + 6 + 7;
+
+/// Identity dynamics with four nonzero coupling blocks. Frozen quiet/baseline
+/// coordinates retain their original values and correlations.
+struct MotionTransition {
+    gyro_to_rotation: Mat3,
+    rotation_to_integral: Mat3,
+    force_to_integral: Mat3,
+    gyro_to_integral: Mat3,
+}
+
+impl MotionTransition {
+    fn apply(&self, direction: [f32; N]) -> [f32; N] {
+        let mut result = direction;
+        for r in 0..3 {
+            for k in 0..3 {
+                result[r] += self.gyro_to_rotation[r][k] * direction[9 + k];
+                result[3 + r] += self.rotation_to_integral[r][k] * direction[k]
+                    + self.force_to_integral[r][k] * direction[6 + k]
+                    + self.gyro_to_integral[r][k] * direction[9 + k];
+            }
+        }
+        result
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct MotionAlignment {
@@ -70,7 +92,7 @@ impl MotionAlignment {
         }
         let mut factor = [[0.; C]; N];
         let quiet = config.filter.noise.imu.factor();
-        let mean_scale = 1. / libm::sqrtf(quiet_duration_s);
+        let mean_scale = 1. / crate::float::sqrtf(quiet_duration_s);
         for r in 0..3 {
             factor[6 + r][6 + r] = config.initialization.prior_std[9 + r];
             factor[12 + r][6 + r] = config.initialization.prior_std[9 + r];
@@ -168,57 +190,58 @@ impl MotionAlignment {
         let va = scale(skew(add(force0, force1)), -0.5 * dt);
         let vf = scale(mat_add(r0, r1), 0.5 * dt);
         let vg = scale(mat_mul(skew(force1), gamma), -0.5 * dt);
-        let mut transition: [[f32; N]; N] =
-            core::array::from_fn(|r| core::array::from_fn(|k| if r == k { 1. } else { 0. }));
-        let mut input = [[0.; 6]; N];
-        for r in 0..3 {
-            for k in 0..3 {
-                transition[r][9 + k] = gamma[r][k];
-                transition[3 + r][k] = va[r][k];
-                transition[3 + r][6 + k] = vf[r][k];
-                transition[3 + r][9 + k] = vg[r][k];
-                input[r][3 + k] = gamma[r][k];
-                input[3 + r][k] = vf[r][k];
-                input[3 + r][3 + k] = vg[r][k];
-            }
-        }
-        let prior = if reuse_last_input {
-            core::array::from_fn(|r| core::array::from_fn(|k| self.factor[r][k]))
-        } else {
-            let mut previous = self.factor;
-            compress_factor(&mut previous)?
+        let transition = MotionTransition {
+            gyro_to_rotation: gamma,
+            rotation_to_integral: va,
+            force_to_integral: vf,
+            gyro_to_integral: vg,
         };
-        // Independent bias/clock increments use positive midpoint quadrature.
-        let latent = self.config.filter.noise.bias_clock.factor();
-        let mut sources = [[0.; N + 7]; N];
-        let latent_rows = [6, 7, 8, 9, 10, 11, 15];
-        for r in 0..N {
-            for k in 0..N {
-                sources[r][k] = (0..N).map(|j| transition[r][j] * prior[j][k]).sum();
-            }
-            for k in 0..7 {
-                sources[r][N + k] = libm::sqrtf(dt)
-                    * (0..7)
-                        .map(|j| {
-                            let index = latent_rows[j];
-                            0.5 * (transition[r][index] + if r == index { 1. } else { 0. })
-                                * latent[j][k]
-                        })
-                        .sum::<f32>();
+        // Once an aperture is finished, its six noise columns become ordinary
+        // independent sources. Transport them together with the existing factor
+        // and new latent noise, then compress once. A reused aperture keeps its
+        // six shared columns separate until that aperture is finished.
+        let prior_columns = if reuse_last_input { N } else { C };
+        let mut sources = [[0.; C + 7]; N];
+        for k in 0..prior_columns {
+            let column = transition.apply(core::array::from_fn(|r| self.factor[r][k]));
+            for r in 0..N {
+                sources[r][k] = column[r];
             }
         }
-        let independent = compress_factor(&mut sources)?;
+        let latent = self.config.filter.noise.bias_clock.factor();
+        let latent_rows = [6, 7, 8, 9, 10, 11, 15];
+        let latent_scale = 0.5 * crate::float::sqrtf(dt);
+        for k in 0..7 {
+            let mut injection = [0.; N];
+            for (j, r) in latent_rows.into_iter().enumerate() {
+                injection[r] = latent[j][k];
+            }
+            let transported = transition.apply(injection);
+            for r in 0..N {
+                // Positive midpoint quadrature: (I + transition) B / 2.
+                sources[r][prior_columns + k] = latent_scale * (injection[r] + transported[r]);
+            }
+        }
+        compress_factor(&mut sources)?;
         let white = self.config.filter.noise.imu.factor();
-        let scale = 1. / libm::sqrtf(measured_aperture_s);
+        let scale = 1. / crate::float::sqrtf(measured_aperture_s);
         let mut factor = [[0.; C]; N];
         for r in 0..N {
-            factor[r][..N].copy_from_slice(&independent[r]);
-            for k in 0..6 {
-                factor[r][N + k] = (0..6).map(|j| input[r][j] * white[j][k]).sum::<f32>() * scale;
-                if reuse_last_input {
-                    factor[r][N + k] += (0..N)
-                        .map(|j| transition[r][j] * self.factor[j][N + k])
-                        .sum::<f32>();
+            factor[r][..N].copy_from_slice(&sources[r][..N]);
+        }
+        for k in 0..6 {
+            for r in 0..3 {
+                for j in 0..3 {
+                    factor[r][N + k] += gamma[r][j] * white[3 + j][k];
+                    factor[3 + r][N + k] += vf[r][j] * white[j][k] + vg[r][j] * white[3 + j][k];
+                }
+                factor[r][N + k] *= scale;
+                factor[3 + r][N + k] *= scale;
+            }
+            if reuse_last_input {
+                let previous = transition.apply(core::array::from_fn(|r| self.factor[r][N + k]));
+                for r in 0..N {
+                    factor[r][N + k] += previous[r];
                 }
             }
         }
@@ -255,7 +278,7 @@ impl MotionAlignment {
             return Err(InitializationError::InvalidObservation);
         }
         let white = self.config.filter.noise.imu.factor();
-        let scale = 1. / libm::sqrtf(self.last_aperture_s);
+        let scale = 1. / crate::float::sqrtf(self.last_aperture_s);
         for column in 0..C {
             for r in 0..3 {
                 self.factor[17 + r][column] = self.factor[r][column];
@@ -318,17 +341,20 @@ impl MotionAlignment {
             return Err(InitializationError::InvalidObservation);
         }
         let problem = geometry::Problem::new(self, last)?;
-        let Some(candidate) = problem.solve()? else {
+        // Borrow large successful results in their return storage instead of
+        // copying them out of Result/Option into another stack-sized value.
+        let candidate = problem.solve();
+        let Some(candidate) = candidate.as_ref().map_err(|error| *error)? else {
             return Ok(None);
         };
-        let Some(inverse) = problem.inverse_jacobian(&candidate)? else {
+        let Some(inverse) = problem.inverse_jacobian(candidate)? else {
             return Ok(None);
         };
         let first_factor = receiver_factor(self.first);
         let last_factor = receiver_factor(last);
         let origin_factor = receiver_factor(self.origin);
         let white = self.config.filter.noise.imu.factor();
-        let mean_scale = 1. / libm::sqrtf(self.last_aperture_s);
+        let mean_scale = 1. / crate::float::sqrtf(self.last_aperture_s);
         let mut factor = [[0.; OUT]; 21];
         let mut yaw_variance = 0.0_f32;
         let mut course_variance = 0.0_f32;
@@ -409,10 +435,10 @@ impl MotionAlignment {
             if column == C + 16 {
                 source.rear = self.config.initialization.prior_std[20];
             }
-            let free = problem.direction(&candidate, [0.; 4], &source)?.fixed_point;
+            let free = problem.direction(candidate, [0.; 4], &source)?.fixed_point;
             let parameters: [f32; 4] =
                 core::array::from_fn(|r| (0..4).map(|k| inverse[r][k] * free[k]).sum());
-            let output = problem.direction(&candidate, parameters, &source)?;
+            let output = problem.direction(candidate, parameters, &source)?;
             for r in 0..3 {
                 factor[r][column] = output.position[r];
                 factor[3 + r][column] = output.velocity[r];
@@ -430,21 +456,25 @@ impl MotionAlignment {
         }
         if !yaw_variance.is_finite()
             || !course_variance.is_finite()
-            || libm::sqrtf(yaw_variance) > max_yaw_sigma_rad
+            || crate::float::sqrtf(yaw_variance) > max_yaw_sigma_rad
             || (matches!(self.config.initialization.mount_mode, MountMode::Auto)
-                && libm::sqrtf(course_variance) > max_yaw_sigma_rad)
+                && crate::float::sqrtf(course_variance) > max_yaw_sigma_rad)
         {
             return Ok(None);
         }
         let mut state = candidate.state;
         let remainder = (remainder_end_s - epoch) as f32;
         if remainder > 0. {
-            let prediction = Prediction::new(&state, self.last_input, remainder)?;
-            let original = factor;
-            for r in 0..21 {
-                for column in 0..OUT - 7 {
+            let prediction = Prediction::new(&state, self.last_input, remainder);
+            let prediction = prediction.as_ref().map_err(|error| *error)?;
+            // Transport one source at a time. Only the first nine coordinates
+            // have dynamics; corrections, mounting, clock and geometry retain
+            // their original amplitudes. This avoids a second full factor.
+            for column in 0..OUT - 7 {
+                let original: [f32; 21] = core::array::from_fn(|r| factor[r][column]);
+                for r in 0..9 {
                     factor[r][column] = (0..21)
-                        .map(|k| prediction.transition[r][k] * original[k][column])
+                        .map(|k| prediction.transition[r][k] * original[k])
                         .sum();
                     if (N..C).contains(&column) {
                         factor[r][column] += (0..6)
@@ -454,27 +484,33 @@ impl MotionAlignment {
                     }
                 }
             }
-            let a = continuous_transition(&prediction.state_at(0.5 * remainder)?, self.last_input);
-            let injection = latent_injection();
+            // sqrt(dt) (B + dt/2 A B): B injects only correction and clock
+            // noise. A B therefore has just the force/gyro rotation blocks.
+            let rotation = prediction.state_at(0.5 * remainder)?.q_es.matrix();
             let driving = self.config.filter.noise.bias_clock.factor();
-            for r in 0..21 {
-                for column in 0..7 {
-                    factor[r][OUT - 7 + column] = libm::sqrtf(remainder)
-                        * (0..7)
-                            .map(|j| {
-                                let transported = injection[r][j]
-                                    + 0.5
-                                        * remainder
-                                        * (0..21).map(|k| a[r][k] * injection[k][j]).sum::<f32>();
-                                transported * driving[j][column]
-                            })
+            let amplitude = crate::float::sqrtf(remainder);
+            for source in 0..7 {
+                let column = OUT - 7 + source;
+                for r in 0..3 {
+                    factor[3 + r][column] = amplitude
+                        * (0..3)
+                            .map(|j| 0.5 * remainder * rotation[r][j] * driving[j][source])
+                            .sum::<f32>();
+                    factor[6 + r][column] = amplitude
+                        * (0..3)
+                            .map(|j| 0.5 * remainder * rotation[r][j] * driving[3 + j][source])
                             .sum::<f32>();
                 }
+                for r in 0..6 {
+                    factor[9 + r][column] = amplitude * driving[r][source];
+                }
+                factor[18][column] = amplitude * driving[6][source];
             }
             state = prediction.end;
         }
-        let prior = Udu::from_factor_in_place(&mut factor, OUT)?;
-        Ok(Some((state, prior)))
+        let mut prior = (state, Udu::zero());
+        Udu::factor_into(&mut factor, OUT, &mut prior.1)?;
+        Ok(Some(prior))
     }
 }
 
@@ -485,10 +521,9 @@ impl MotionAlignment {
 /// can be representable in f32 even when its squared UDU pivot is not. Givens
 /// rotations preserve the joint covariance without a rank threshold or added
 /// uncertainty. Columns still shared with a boundary remainder are kept
-/// outside this compression.
-fn compress_factor<const K: usize>(
-    rows: &mut [[f32; K]; N],
-) -> Result<[[f32; N]; N], NumericalError> {
+/// outside this compression. The reduced factor remains in the first N columns
+/// of the supplied storage; returning another matrix would duplicate it.
+fn compress_factor<const K: usize>(rows: &mut [[f32; K]; N]) -> Result<(), NumericalError> {
     if K < N {
         return Err(NumericalError::InvalidDimension);
     }
@@ -502,7 +537,7 @@ fn compress_factor<const K: usize>(
             if b == 0. {
                 continue;
             }
-            let norm = libm::hypotf(a, b);
+            let norm = crate::float::hypotf(a, b);
             if !norm.is_finite() {
                 return Err(NumericalError::NonFinite);
             }
@@ -518,20 +553,23 @@ fn compress_factor<const K: usize>(
             rows[i][k] = 0.;
         }
     }
-    let reduced: [[f32; N]; N] = core::array::from_fn(|r| core::array::from_fn(|c| rows[r][c]));
-    if reduced.iter().flatten().any(|v| !v.is_finite()) {
+    if rows
+        .iter()
+        .flat_map(|row| &row[..N])
+        .any(|v| !v.is_finite())
+    {
         return Err(NumericalError::NonFinite);
     }
-    Ok(reduced)
+    Ok(())
 }
 
 fn unit(v: [f32; 3]) -> Option<[f32; 3]> {
-    let n = libm::sqrtf(dot(v, v));
+    let n = crate::float::sqrtf(dot(v, v));
     (n.is_finite() && n > 0.).then(|| v.map(|x| x / n))
 }
 fn unit_direction(v: [f32; 3], dv: [f32; 3]) -> Result<[f32; 3], InitializationError> {
     let u = unit(v).ok_or(InitializationError::InvalidObservation)?;
-    let n = libm::sqrtf(dot(v, v));
+    let n = crate::float::sqrtf(dot(v, v));
     Ok(sub(dv, u.map(|x| x * dot(u, dv))).map(|x| x / n))
 }
 fn basis(up: [f32; 3], acceleration: [f32; 3]) -> Option<Mat3> {
@@ -613,13 +651,13 @@ fn local_down(g: GnssObservation) -> Result<[f32; 3], InitializationError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::navigation::MeasurementCovariance;
+    use crate::navigation::{MeasurementCovariance, SpectralDensity};
 
     #[test]
     fn orthogonal_compression_preserves_dependent_and_tiny_sources() {
         // Many correlated coordinates driven by only seven physical sources,
         // including exact copies as occur when freezing a rebase baseline.
-        let mut rows = [[0.; N + 7]; N];
+        let mut rows = [[0.; C + 7]; N];
         for (r, row) in rows.iter_mut().enumerate() {
             for k in 0..7 {
                 row[N + k] = ((r * 3 + k * 5) % 11) as f32 * 0.003;
@@ -630,16 +668,36 @@ mod tests {
         rows[18] = rows[1];
         rows[19] = rows[2];
         let original = rows;
-        let reduced = compress_factor(&mut rows).unwrap();
+        compress_factor(&mut rows).unwrap();
         for r in 0..N {
             for c in 0..N {
-                let expected = (0..N + 7)
+                let expected = (0..C + 7)
                     .map(|k| f64::from(original[r][k]) * f64::from(original[c][k]))
                     .sum::<f64>();
                 let actual = (0..N)
-                    .map(|k| f64::from(reduced[r][k]) * f64::from(reduced[c][k]))
+                    .map(|k| f64::from(rows[r][k]) * f64::from(rows[c][k]))
                     .sum::<f64>();
                 assert!((actual - expected).abs() <= 2e-6 * expected.abs());
+            }
+        }
+
+        // The same dependent source geometry remains valid when every f32
+        // squared amplitude would underflow or overflow. Givens norms and
+        // rotations operate on the amplitudes themselves.
+        for scale in [1e-28_f32, 1e-18, 1e18, 1e28] {
+            let mut scaled = original.map(|row| row.map(|x| scale * x));
+            let source = scaled;
+            compress_factor(&mut scaled).unwrap();
+            for r in 0..N {
+                for c in 0..N {
+                    let expected = (0..C + 7)
+                        .map(|k| f64::from(source[r][k]) * f64::from(source[c][k]))
+                        .sum::<f64>();
+                    let actual = (0..N)
+                        .map(|k| f64::from(scaled[r][k]) * f64::from(scaled[c][k]))
+                        .sum::<f64>();
+                    assert!((actual - expected).abs() <= 2e-6 * expected.abs());
+                }
             }
         }
 
@@ -650,9 +708,9 @@ mod tests {
             row[r] = 0.01;
         }
         tiny[N - 1][N + 6] = 2e-25;
-        let reduced = compress_factor(&mut tiny).unwrap();
-        assert_eq!(reduced[N - 1][N - 1], 2e-25);
-        assert_eq!(reduced[N - 1][N - 1] * reduced[N - 1][N - 1], 0.);
+        compress_factor(&mut tiny).unwrap();
+        assert_eq!(tiny[N - 1][N - 1], 2e-25);
+        assert_eq!(tiny[N - 1][N - 1] * tiny[N - 1][N - 1], 0.);
 
         // A finite input can overflow in an already completed factor column;
         // later pivot norms alone cannot detect this unsupported magnitude.
@@ -772,6 +830,189 @@ mod tests {
                     (end_s - start_s) as f32,
                 )
                 .unwrap();
+        }
+    }
+
+    #[test]
+    fn propagated_sources_match_dense_covariance_with_shared_apertures() {
+        let motion = StraightMotion::new();
+        let mut config = Config::default();
+        config.filter.noise.imu = SpectralDensity::correlated(core::array::from_fn(|r| {
+            core::array::from_fn(|c| {
+                1e-7 * (r + 1) as f32 * (c + 1) as f32 + if r == c { 1e-5 } else { 0. }
+            })
+        }))
+        .unwrap();
+        for reuse in [false, true] {
+            let mut a = motion.alignment(config);
+            a.relative = Rotation::new(rotation_vector_quaternion([0.2, -0.3, 0.4])).unwrap();
+            for r in 0..N {
+                for c in 0..C {
+                    a.factor[r][c] = (((r * 7 + c * 11) % 17) as f32 - 8.) * 0.001;
+                }
+                a.factor[r][r] += 0.03;
+            }
+            let old = a.factor;
+            let input = ImuInput {
+                specific_force: [0.5, -0.3, -9.7],
+                angular_rate: [0.13, -0.09, 0.2],
+            };
+            let interval = ImuInterval {
+                start_s: a.epoch_s(),
+                end_s: a.epoch_s() + 0.006,
+                input,
+            };
+            let dt = (interval.end_s - interval.start_s) as f32;
+            let angle = add(input.angular_rate, a.gyro_correction).map(|x| x * dt);
+            let r0 = a.relative.matrix();
+            let r1 = a
+                .relative
+                .compose(
+                    &Rotation::<Sensor, Sensor>::new(rotation_vector_quaternion(angle)).unwrap(),
+                )
+                .matrix();
+            let gamma = scale(mat_mul(r0, left_jacobian(angle)), dt);
+            let force1 = mat_vec(r1, input.specific_force);
+            let va = scale(
+                skew(add(mat_vec(r0, input.specific_force), force1)),
+                -0.5 * dt,
+            );
+            let vf = scale(mat_add(r0, r1), 0.5 * dt);
+            let vg = scale(mat_mul(skew(force1), gamma), -0.5 * dt);
+            // Dense f64 source propagation is independent of the sparse update
+            // and orthogonal compression. Include every frozen/current cross term.
+            let mut f = [[0.0_f64; N]; N];
+            let mut g = [[0.0_f64; 6]; N];
+            for (r, row) in f.iter_mut().enumerate() {
+                row[r] = 1.;
+            }
+            for r in 0..3 {
+                for c in 0..3 {
+                    f[r][9 + c] = f64::from(gamma[r][c]);
+                    f[3 + r][c] = f64::from(va[r][c]);
+                    f[3 + r][6 + c] = f64::from(vf[r][c]);
+                    f[3 + r][9 + c] = f64::from(vg[r][c]);
+                    g[r][3 + c] = f64::from(gamma[r][c]);
+                    g[3 + r][c] = f64::from(vf[r][c]);
+                    g[3 + r][3 + c] = f64::from(vg[r][c]);
+                }
+            }
+            let latent = config.filter.noise.bias_clock.factor();
+            let white = config.filter.noise.imu.factor();
+            let mut expected = [[0.0_f64; C + 7 + 6]; N];
+            for r in 0..N {
+                for c in 0..C {
+                    expected[r][c] = (0..N).map(|j| f[r][j] * f64::from(old[j][c])).sum();
+                }
+                for c in 0..7 {
+                    expected[r][C + c] = f64::from(dt).sqrt()
+                        * [6, 7, 8, 9, 10, 11, 15]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(j, k)| {
+                                0.5 * (f[r][k] + if r == k { 1. } else { 0. })
+                                    * f64::from(latent[j][c])
+                            })
+                            .sum::<f64>();
+                }
+                for c in 0..6 {
+                    let column = if reuse { N + c } else { C + 7 + c };
+                    expected[r][column] += (0..6)
+                        .map(|j| g[r][j] * f64::from(white[j][c]))
+                        .sum::<f64>()
+                        / 0.01_f64.sqrt();
+                }
+            }
+            a.advance(interval, 0.01, reuse).unwrap();
+            for r in 0..N {
+                for c in 0..N {
+                    let wanted = (0..C + 7 + 6)
+                        .map(|k| expected[r][k] * expected[c][k])
+                        .sum::<f64>();
+                    let actual = (0..C)
+                        .map(|k| f64::from(a.factor[r][k]) * f64::from(a.factor[c][k]))
+                        .sum::<f64>();
+                    let bound = (expected[r].iter().map(|x| x * x).sum::<f64>()
+                        * expected[c].iter().map(|x| x * x).sum::<f64>())
+                    .sqrt();
+                    assert!(
+                        (actual - wanted).abs() < 3e-6 * bound,
+                        "reuse={reuse}, ({r},{c})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn remainder_with_correlated_driving_noise_matches_dense_covariance() {
+        use crate::navigation::prediction::{continuous_transition, latent_injection};
+        let motion = StraightMotion::new();
+        let mut config = Config::default();
+        config.filter.noise.imu = SpectralDensity::diagonal([0.; 6]).unwrap();
+        config.filter.noise.bias_clock = SpectralDensity::correlated(core::array::from_fn(|r| {
+            core::array::from_fn(|c| {
+                1e-9 * (r + 1) as f32 * (c + 1) as f32 + if r == c { 1e-8 } else { 0. }
+            })
+        }))
+        .unwrap();
+        let mut a = motion.alignment(config);
+        integrate(&motion, &mut a, 12.);
+        let last = motion.receiver(2.);
+        let (state, initial) = a.finish(last, 0.35, 12.).unwrap().unwrap();
+        let (actual_state, actual) = a.finish(last, 0.35, 12.005).unwrap().unwrap();
+        let duration = (12.005_f64 - 12.) as f32;
+        let prediction = Prediction::new(&state, a.last_input, duration).unwrap();
+        assert_eq!(actual_state.to_array(), prediction.end.to_array());
+        let dynamics =
+            continuous_transition(&prediction.state_at(0.5 * duration).unwrap(), a.last_input);
+        let injection = latent_injection();
+        let driving = config.filter.noise.bias_clock.factor();
+        let mut sources = [[0.0_f64; 7]; 21];
+        for r in 0..21 {
+            for c in 0..7 {
+                sources[r][c] = f64::from(duration).sqrt()
+                    * (0..7)
+                        .map(|j| {
+                            let transported = f64::from(injection[r][j])
+                                + 0.5
+                                    * f64::from(duration)
+                                    * (0..21)
+                                        .map(|k| {
+                                            f64::from(dynamics[r][k]) * f64::from(injection[k][j])
+                                        })
+                                        .sum::<f64>();
+                            transported * f64::from(driving[j][c])
+                        })
+                        .sum::<f64>();
+            }
+        }
+        let p = initial.to_covariance();
+        let got = actual.to_covariance();
+        let mut left = [[0.0_f64; 21]; 21];
+        for r in 0..21 {
+            for c in 0..21 {
+                left[r][c] = (0..21)
+                    .map(|k| f64::from(prediction.transition[r][k]) * f64::from(p[k][c]))
+                    .sum();
+            }
+        }
+        let expected: [[f64; 21]; 21] = core::array::from_fn(|r| {
+            core::array::from_fn(|c| {
+                (0..21)
+                    .map(|k| left[r][k] * f64::from(prediction.transition[c][k]))
+                    .sum::<f64>()
+                    + (0..7).map(|k| sources[r][k] * sources[c][k]).sum::<f64>()
+            })
+        });
+        for r in 0..21 {
+            for c in 0..21 {
+                let scale = (expected[r][r] * expected[c][c]).sqrt();
+                assert!(
+                    (f64::from(got[r][c]) - expected[r][c]).abs() <= 5e-6 * scale,
+                    "remainder covariance ({r}, {c})"
+                );
+            }
         }
     }
 

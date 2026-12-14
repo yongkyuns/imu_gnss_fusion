@@ -1,6 +1,6 @@
 # Embedded resource qualification
 
-The production navigation crate is `no_std` and uses fixed-size storage.
+The production navigation crate defaults to `no_std` and uses fixed-size storage.
 SymPy, Python, high-accuracy integration and scenario generation remain in host
 tools. They add no runtime dependency.
 
@@ -39,72 +39,136 @@ cargo test -p sensor_fusion --release --test navigation_theory \
 Record hardware and compiler context with the output, and compare matched
 profiles. No target-MCU timing claim follows from this host result.
 
-## Measured host baseline
+## Runtime changes
 
-The release profile measured on 2026-12-13 on an AMD EPYC 9V74 x86-64 host
-with Rust 1.100.1 (`20ddd0171`, LLVM 23.1.5) produced the following object
-sizes. The build used Cargo's default release profile, one build job and
-disabled incremental compilation. These sizes reflect that host ABI; containing
-objects overlap with their members and must not be added together as a RAM
-estimate.
+The update retains its shared-noise positive factor but conditions accepted
+scalar innovations sequentially. Physical-block gates run before conditioning;
+the public inspection gain is omitted from streaming updates. Sensor and mount
+reset transformations act on the error factor before its single final UDU
+compression. Compensated accumulation and the second orthogonalization pass
+remain enabled. Exact-zero columns and known triangular/sparse support avoid
+work without discarding small nonzero uncertainty directions.
 
-| Object | Bytes | Role |
-| --- | ---: | --- |
-| `SensorFusion` | 15,576 | Persistent facade, core, bounded input queues, startup windows and optional motion alignment. |
-| `MotionAlignment` | 4,304 | Bounded coarse-alignment preintegrals, primitive uncertainty factors and original/baseline GNSS observations; included in `SensorFusion`. |
-| `NavigationFilter` | 2,480 | Persistent state, covariance and construction configuration. |
-| `Udu<21>` | 1,848 | One covariance factor. |
-| `NominalState` | 104 | One mixed-precision physical state. |
-| `FilterConfig` | 496 | One immutable physical model profile. |
-| `Prediction` | 3,120 | Temporary RK2 states and derivatives. |
-| `JointFactor<65>` | 8,128 | Temporary common error/observation factor. |
+RK2 caches quaternion normalization derivatives, propagates only the ten
+continuously changing stored coordinates, and reuses correction sensitivities
+for the matching IMU-input sensitivities. Startup uses sparse propagation and
+one source compression per aperture. Shared aperture noise remains separate
+until its physical interval is complete. Large temporary results are borrowed
+or filled in place instead of copied into another matrix-sized return buffer.
 
-Across 2,000 physical apertures, mean host time was 95.599 microseconds per
-prediction-only aperture and 152.634 microseconds with 100 Hz constraints and
-10 Hz GNSS. This opt-in benchmark calls the navigation core directly; it does
-not measure coarse initialization or the streaming facade's applicability
-checks. These are one run's observed mean timings on a shared host, not
-worst-case execution times or a matched performance comparison with earlier
-measurements. Temporary object sizes do not measure peak stack: compiler allocation,
-inlining, simultaneous live values and other call frames affect that quantity.
-The benchmark command above remains the way to reproduce sizes and timing for
-a particular build; target MCU memory and latency still require measurement.
+Immutable noise models store their validated square-root factors once.
+`motion()` provides inexpensive nominal output; `solution()` constructs full
+display covariance on demand by direct factor projection and a symmetric Gram
+product. Replay and mobile consumers avoid full covariance for nominal-only
+quantities. See [](replay-performance.md) for the complete recorded workload.
+
+## Matched native component measurements
+
+Measurements on 2026-12-13 used an AMD EPYC 9V74 x86-64 host, Rust 1.100.1
+(`20ddd0171`, LLVM 23.1.5), Cargo's default release profile, one build job and
+disabled incremental compilation. The published baseline is
+`97a82901187b2be75c3025cdab1dcc155522e341`. The same standalone harness was linked
+against each frozen core with `--edition=2024 -C opt-level=3 -C debuginfo=0`;
+both cores used the default math backend, with `std` disabled. No target-CPU or
+fast-math flags were supplied. Values are medians of five runs of 5,000 calls
+after warmup, in microseconds per call.
+
+| Operation | Baseline | Updated | Speedup |
+| --- | ---: | ---: | ---: |
+| UDU factor, 21 by 41 | 60.910 | 26.135 | 2.33× |
+| Public reset transform | 39.036 | 23.172 | 1.68× |
+| Conditioning, zero observations | 64.091 | 25.726 | 2.49× |
+| Conditioning, two observations | 80.581 | 33.214 | 2.43× |
+| Conditioning, four observations | 88.383 | 38.055 | 2.32× |
+| Conditioning, ten observations | 184.506 | 63.628 | 2.90× |
+
+The conditioning profile includes the public gain-reporting API. Production
+navigation omits that bookkeeping and the separate reset refactor. These are
+shared-host timings, not worst-case or MCU execution times. The component
+example also measures prediction construction, dense output, integrated
+constraints and startup propagation. The reproducible commands are in
+[](../testing.md).
+
+Raw samples: {download}`baseline <../../tools/navigation_validation/performance/native-baseline.csv>`
+and {download}`updated <../../tools/navigation_validation/performance/native-optimized.csv>`.
+
+## WebAssembly measurements and math backend
+
+The matched WebAssembly harness runs the same public API fixture inside one
+WASM call per timed batch, excluding JavaScript call overhead per filter step.
+Node 24.24.0, the same Rust release settings and five batches of 2,000 iterations
+after warmup produced these median microseconds per call:
+
+| Operation | Published default backend | Updated `std` backend | Speedup |
+| --- | ---: | ---: | ---: |
+| Prediction-only physical interval | 84.954 | 34.105 | 2.49× |
+| Constraints with 10 Hz GNSS | 183.501 | 72.883 | 2.52× |
+| Full display solution | 39.029 | 6.415 | 6.08× |
+| Health snapshot | 2.570 | 1.402 | 1.83× |
+
+Raw samples: {download}`baseline <../../tools/navigation_validation/performance/wasm-baseline.csv>`
+and {download}`updated <../../tools/navigation_validation/performance/wasm-optimized.csv>`.
+These timings cover WASM arithmetic, not browser loading, worker transport or
+rendering. The final startup return-buffer reduction changes no arithmetic and
+is outside this fixture.
+
+Host, browser and mobile callers already link `std`; enabling the core's optional
+`std` feature selects standard square-root intrinsics. Emitted optimized WASM
+contains 112 direct `f32.sqrt` instructions and no `libm::sqrtf` calls. These are
+static instruction counts, not execution counts. Default embedded builds keep
+portable `libm::sqrtf`; stable portable `no_std` Rust does not expose the same
+standard square-root intrinsic. No unqualified FPU assembly path is installed.
+
+The startup Givens norm uses an exponent-scaled `f32` calculation. It replaces
+`libm::hypotf`'s internal double arithmetic while handling zero, subnormal,
+infinite and NaN inputs. Wide-reference and extreme-scale tests check it.
+Emitted Cortex-M startup propagation contains no double multiply, add or divide;
+remaining double operations concern absolute epochs and their conversion.
+
+## Object sizes
+
+Sizes below use the same x86-64 host ABI. Containing objects overlap with their
+members and must not be added together as a RAM estimate. A smaller temporary
+object does not establish peak stack use.
+
+| Object | Baseline bytes | Updated bytes | Role |
+| --- | ---: | ---: | --- |
+| `SensorFusion` | 15,576 | 15,136 | Persistent facade, core, bounded queues and startup storage. |
+| `MotionAlignment` | 4,304 | 4,192 | Coarse-alignment storage, included in the facade. |
+| `NavigationFilter` | 2,480 | 2,408 | State, covariance and configuration. |
+| `Udu<21>` | 1,848 | 1,848 | One covariance factor. |
+| `NominalState` | 104 | 104 | Mixed-precision physical state. |
+| `FilterConfig` | 496 | 428 | Immutable physical model profile. |
+| `Prediction` | 3,120 | 3,032 | Temporary RK2 states and derivatives. |
+| `JointFactor<65>` | 8,128 | 8,128 | Temporary common error/observation factor. |
 
 ## ARM compiler frame evidence
 
-A release assembly build measured on 2026-12-13 for `thumbv7em-none-eabihf`, using Rust 1.100.1
-(`20ddd0171`, LLVM 23.1.5) and the default Cargo release profile, reserves the
-following stack space explicitly in individual functions:
+Release assembly for `thumbv7em-none-eabihf`, with the same Rust compiler and
+default Cargo release profile, reserves the following space in individual
+functions. The updated column includes the final startup return-buffer cleanup.
 
-| Function | Explicit frame reservation, bytes |
-| --- | ---: |
-| `estimation::condition_selected<65>` | 4,908 |
-| `estimation::marginal<65>` | 3,180 |
-| `Udu::from_factor_in_place<21, 33>` | 1,900 |
-| Motion `compress_factor<30>` / `compress_factor<31>` | 2,372 each |
-| `refine_gravity_prior_with_policy` | 16,236 |
-| `refine_gravity_prior` convenience wrapper | 16 |
-| `NavigationFilter::condition` | 21,484 |
-| `NavigationFilter::step_with_aperture` | 15,964 |
-| `SensorFusion::try_initialize` | 27,228 |
-| `MotionAlignment::new` | 2,516 |
-| `MotionAlignment::advance` | 18,692 |
-| `MotionAlignment::finish` | 25,588 |
-| `MotionAlignment::rebase` | 244 |
-| Motion geometry `Problem::evaluate` | 972 |
-| `SensorFusion::solution` | 7,356 |
-| `SensorFusion::health` | 372 |
+| Function | Baseline bytes | Updated bytes |
+| --- | ---: | ---: |
+| `Prediction::new` | 6,620 | 6,172 |
+| `Prediction::dense` | 3,228 | 2,532 |
+| `NavigationFilter::step_with_aperture` | 15,964 | 10,380 |
+| `SensorFusion::try_initialize` | 27,228 | 10,804 |
+| `MotionAlignment::advance` | 18,692 | 7,148 |
+| `MotionAlignment::finish` | 25,588 | 10,916 |
+| `SensorFusion::solution` | 7,356 | 3,644 |
 
 These numbers sum the compiler's `.pad` directives. They exclude saved
 registers and callee frames, and therefore do not provide a peak stack bound.
-The emitted direct call from `SensorFusion::try_initialize` to
-`MotionAlignment::finish` has 52,816 bytes of combined explicit reservations
-before either function's saved registers, deeper callees, outer callers or
-interrupt use are counted. Initialization and update call chains therefore
-require substantially more than an 8 KB task stack in this build. Fixed
-storage and a small persistent filter object do not
-establish that the current implementation fits a particular embedded task.
-No target stack budget has been assumed.
+The direct automatic-initialization caller plus `finish` reservations decrease
+from 52,816 to 21,720 bytes. The manual initializer is separate, with a
+22,748-byte reservation. Startup still requires substantially more than an
+8 KB task stack in this build; no target stack budget has been assumed.
+
+The public gain-reporting condition function has a 21,364-byte reservation.
+The runtime uses the compact private path inlined into `step_with_aperture`,
+so the streaming measurement in the table is the relevant one for ordinary
+updates. Keeping a public inspection API does not add its stack to every update.
 
 The assembly can be regenerated with:
 

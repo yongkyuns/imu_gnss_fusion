@@ -6,8 +6,8 @@ use road_events::{
     RoadRoughnessLevel, RoadRoughnessSample, SpeedBumpConfig, SpeedBumpDetector, SpeedBumpSample,
     TripEventKind, TripSample, TripStats, TripSummary,
 };
-use sensor_fusion::SensorFusion;
 use sensor_fusion::navigation::estimation::MeasurementKind;
+use sensor_fusion::{NavigationMotion, SensorFusion};
 
 use crate::datasets::generic_replay::{
     GenericGnssSample, GenericImuSample, GenericReferenceMotionSample,
@@ -642,7 +642,7 @@ fn build_generic_replay_plot_data_impl(
     for_each_event(&replay.imu, &replay.gnss, |event| {
         match event {
             ReplayEvent::Imu(index, sample) => {
-                progress.report_stage(0.0, 0.55, sample.t_s);
+                progress.report_stage(0.0, 0.95, sample.t_s);
                 let update = fusion.process_imu(fusion_imu_sample(*sample));
                 if let Some(error) = update.error {
                     bail!(
@@ -650,164 +650,145 @@ fn build_generic_replay_plot_data_impl(
                         sample.t_s
                     );
                 }
-                if let Some(epoch) = fusion.navigation().map(|filter| filter.epoch_s())
-                    && last_motion_epoch != Some(epoch)
+                let motion = ReplayMotion::snapshot(&fusion, &replay.imu);
+                if let Some(motion) = motion.as_ref()
+                    && last_motion_epoch != Some(motion.navigation.epoch_s)
                 {
-                    last_motion_epoch = Some(epoch);
-                    let source_index = replay
-                        .imu
-                        .partition_point(|raw| raw.t_s < epoch)
-                        .min(replay.imu.len().saturating_sub(1));
-                    let sample = &replay.imu[source_index];
-                    if let Some(trip_sample) =
-                        trip_stats_sample(sample.t_s, sample, &fusion, latest_gnss_height_m)
-                    {
-                        trip_stats.update_motion(trip_sample);
+                    last_motion_epoch = Some(motion.navigation.epoch_s);
+                    trip_stats.update_motion(trip_stats_sample(motion, latest_gnss_height_m));
+                    let detector_sample = speed_bump_detector_sample(motion, &fusion, ref_gnss);
+                    let (diag, event) = bump_detector.update(detector_sample);
+                    bump_pitch_hpf.push([diag.t_s as f64, diag.pitch_hpf_deg as f64]);
+                    bump_pitch_noise.push([diag.t_s as f64, diag.pitch_noise_deg as f64]);
+                    bump_vertical_accel_hpf
+                        .push([diag.t_s as f64, diag.vertical_accel_hpf_mps2 as f64]);
+                    bump_vertical_accel_noise
+                        .push([diag.t_s as f64, diag.vertical_accel_noise_mps2 as f64]);
+                    road_event_motion
+                        .pitch_deg
+                        .push([detector_sample.t_s as f64, detector_sample.pitch_deg as f64]);
+                    road_event_motion
+                        .bump_pitch_hpf_deg
+                        .push([detector_sample.t_s as f64, diag.pitch_hpf_deg as f64]);
+                    road_event_motion.bump_vertical_accel_mps2.push([
+                        detector_sample.t_s as f64,
+                        detector_sample.vertical_accel_mps2 as f64,
+                    ]);
+                    road_event_motion.bump_vertical_accel_hpf_mps2.push([
+                        detector_sample.t_s as f64,
+                        diag.vertical_accel_hpf_mps2 as f64,
+                    ]);
+                    road_event_motion.bump_vertical_accel_noise_mps2.push([
+                        detector_sample.t_s as f64,
+                        diag.vertical_accel_noise_mps2 as f64,
+                    ]);
+                    if let Some(event) = event {
+                        trip_stats.record_event(TripEventKind::SpeedBump);
+                        if let Some([lat, lon, _]) = fusion.position_lla_f64() {
+                            road_events.push(RoadEventSample {
+                                kind: RoadEventKind::SpeedBump.as_str().to_string(),
+                                t_s: event.t_s as f64,
+                                lon_deg: lon,
+                                lat_deg: lat,
+                                confidence: event.confidence as f64,
+                                speed_mps: detector_sample.speed_mps as f64,
+                                trigger_window_start_t_s: 0.0,
+                                trigger_window_end_t_s: 0.0,
+                                trigger_traces: Vec::new(),
+                            });
+                        }
                     }
-                    if let Some(detector_sample) =
-                        speed_bump_detector_sample(sample.t_s, sample, &fusion, ref_gnss)
-                    {
-                        let (diag, event) = bump_detector.update(detector_sample);
-                        bump_pitch_hpf.push([diag.t_s as f64, diag.pitch_hpf_deg as f64]);
-                        bump_pitch_noise.push([diag.t_s as f64, diag.pitch_noise_deg as f64]);
-                        bump_vertical_accel_hpf
-                            .push([diag.t_s as f64, diag.vertical_accel_hpf_mps2 as f64]);
-                        bump_vertical_accel_noise
-                            .push([diag.t_s as f64, diag.vertical_accel_noise_mps2 as f64]);
-                        road_event_motion
-                            .pitch_deg
-                            .push([detector_sample.t_s as f64, detector_sample.pitch_deg as f64]);
-                        road_event_motion
-                            .bump_pitch_hpf_deg
-                            .push([detector_sample.t_s as f64, diag.pitch_hpf_deg as f64]);
-                        road_event_motion.bump_vertical_accel_mps2.push([
-                            detector_sample.t_s as f64,
-                            detector_sample.vertical_accel_mps2 as f64,
-                        ]);
-                        road_event_motion.bump_vertical_accel_hpf_mps2.push([
-                            detector_sample.t_s as f64,
-                            diag.vertical_accel_hpf_mps2 as f64,
-                        ]);
-                        road_event_motion.bump_vertical_accel_noise_mps2.push([
-                            detector_sample.t_s as f64,
-                            diag.vertical_accel_noise_mps2 as f64,
-                        ]);
-                        if let Some(event) = event {
-                            trip_stats.record_event(TripEventKind::SpeedBump);
-                            if let Some([lat, lon, _]) = fusion.position_lla_f64() {
-                                road_events.push(RoadEventSample {
-                                    kind: RoadEventKind::SpeedBump.as_str().to_string(),
-                                    t_s: event.t_s as f64,
-                                    lon_deg: lon,
-                                    lat_deg: lat,
-                                    confidence: event.confidence as f64,
-                                    speed_mps: detector_sample.speed_mps as f64,
-                                    trigger_window_start_t_s: 0.0,
-                                    trigger_window_end_t_s: 0.0,
-                                    trigger_traces: Vec::new(),
-                                });
-                            }
-                        }
-                        if let Some(update) =
-                            roughness_analyzer.update_with_events(RoadRoughnessSample {
-                                t_s: detector_sample.t_s,
-                                speed_mps: detector_sample.speed_mps,
-                                vertical_accel_mps2: detector_sample.vertical_accel_mps2,
-                            })
-                        {
-                            let estimate = update.estimate;
-                            roughness_rms
-                                .push([estimate.t_s as f64, estimate.roughness_rms_mps2 as f64]);
-                            road_event_motion
-                                .roughness_rms_mps2
-                                .push([estimate.t_s as f64, estimate.roughness_rms_mps2 as f64]);
-                            roughness_bandpass.push([
-                                estimate.t_s as f64,
-                                estimate.vertical_accel_bandpass_mps2 as f64,
-                            ]);
-                            road_event_motion.roughness_vertical_bandpass_mps2.push([
-                                estimate.t_s as f64,
-                                estimate.vertical_accel_bandpass_mps2 as f64,
-                            ]);
-                            roughness_level
-                                .push([estimate.t_s as f64, roughness_level_value(estimate.level)]);
-                            if let Some(event) = update.completed_roughness_event {
-                                trip_stats.record_event(TripEventKind::RoughRoad);
-                                road_segments.push(rough_road_segment_sample(event));
-                            }
-                            if let Some(event) = update.shock_event {
-                                trip_stats.record_event(TripEventKind::RoadShock);
-                                road_segments.push(road_shock_segment_sample(event));
-                            }
-                        }
-                        if let Some(event) = hill_detector.update(HillSample {
+                    if let Some(update) =
+                        roughness_analyzer.update_with_events(RoadRoughnessSample {
                             t_s: detector_sample.t_s,
                             speed_mps: detector_sample.speed_mps,
-                            pitch_deg: detector_sample.pitch_deg,
-                        }) {
-                            trip_stats.record_event(match event.kind {
-                                HillKind::Uphill => TripEventKind::Uphill,
-                                HillKind::Downhill => TripEventKind::Downhill,
-                            });
-                            road_segments.push(road_segment_sample(event));
+                            vertical_accel_mps2: detector_sample.vertical_accel_mps2,
+                        })
+                    {
+                        let estimate = update.estimate;
+                        roughness_rms
+                            .push([estimate.t_s as f64, estimate.roughness_rms_mps2 as f64]);
+                        road_event_motion
+                            .roughness_rms_mps2
+                            .push([estimate.t_s as f64, estimate.roughness_rms_mps2 as f64]);
+                        roughness_bandpass.push([
+                            estimate.t_s as f64,
+                            estimate.vertical_accel_bandpass_mps2 as f64,
+                        ]);
+                        road_event_motion.roughness_vertical_bandpass_mps2.push([
+                            estimate.t_s as f64,
+                            estimate.vertical_accel_bandpass_mps2 as f64,
+                        ]);
+                        roughness_level
+                            .push([estimate.t_s as f64, roughness_level_value(estimate.level)]);
+                        if let Some(event) = update.completed_roughness_event {
+                            trip_stats.record_event(TripEventKind::RoughRoad);
+                            road_segments.push(rough_road_segment_sample(event));
                         }
-                        if let Some(reverse_sample) = reverse_detector_sample(sample.t_s, &fusion)
-                            && let Some(event) = reverse_detector.update(reverse_sample)
-                        {
-                            trip_stats.record_event(TripEventKind::Reverse);
-                            road_segments.push(reverse_segment_sample(event));
+                        if let Some(event) = update.shock_event {
+                            trip_stats.record_event(TripEventKind::RoadShock);
+                            road_segments.push(road_shock_segment_sample(event));
                         }
-                        if let Some(longitudinal_sample) =
-                            harsh_longitudinal_sample(sample.t_s, &fusion)
-                        {
-                            road_event_motion.forward_velocity_mps.push([
-                                longitudinal_sample.t_s as f64,
-                                longitudinal_sample.forward_velocity_mps as f64,
-                            ]);
-                            if let Some((raw_accel_mps2, accel_mps2)) =
-                                visual_long_accel.update(longitudinal_sample)
-                            {
-                                road_event_motion
-                                    .longitudinal_accel_raw_mps2
-                                    .push([longitudinal_sample.t_s as f64, raw_accel_mps2]);
-                                road_event_motion
-                                    .longitudinal_accel_mps2
-                                    .push([longitudinal_sample.t_s as f64, accel_mps2]);
-                            }
-                            if let Some(event) = harsh_accel_detector.update(longitudinal_sample) {
-                                trip_stats.record_event(TripEventKind::HarshAcceleration);
-                                road_segments.push(harsh_longitudinal_segment_sample(
-                                    RoadEventKind::HarshAcceleration,
-                                    event,
-                                ));
-                            }
-                            if let Some(event) = harsh_brake_detector.update(longitudinal_sample) {
-                                trip_stats.record_event(TripEventKind::HarshBraking);
-                                road_segments.push(harsh_longitudinal_segment_sample(
-                                    RoadEventKind::HarshBraking,
-                                    event,
-                                ));
-                            }
-                        }
-                        if let Some((corner_sample, yaw_rate_radps)) =
-                            harsh_corner_sample(sample.t_s, sample, &fusion)
-                        {
-                            road_event_motion
-                                .speed_mps
-                                .push([corner_sample.t_s as f64, corner_sample.speed_mps as f64]);
-                            road_event_motion.yaw_rate_dps.push([
-                                corner_sample.t_s as f64,
-                                (yaw_rate_radps as f64).to_degrees(),
-                            ]);
-                            road_event_motion.lateral_accel_mps2.push([
-                                corner_sample.t_s as f64,
-                                corner_sample.lateral_accel_mps2.abs() as f64,
-                            ]);
-                            if let Some(event) = harsh_corner_detector.update(corner_sample) {
-                                trip_stats.record_event(TripEventKind::HarshCornering);
-                                road_segments.push(harsh_corner_segment_sample(event));
-                            }
-                        }
+                    }
+                    if let Some(event) = hill_detector.update(HillSample {
+                        t_s: detector_sample.t_s,
+                        speed_mps: detector_sample.speed_mps,
+                        pitch_deg: detector_sample.pitch_deg,
+                    }) {
+                        trip_stats.record_event(match event.kind {
+                            HillKind::Uphill => TripEventKind::Uphill,
+                            HillKind::Downhill => TripEventKind::Downhill,
+                        });
+                        road_segments.push(road_segment_sample(event));
+                    }
+                    if let Some(event) = reverse_detector.update(reverse_detector_sample(motion)) {
+                        trip_stats.record_event(TripEventKind::Reverse);
+                        road_segments.push(reverse_segment_sample(event));
+                    }
+                    let longitudinal_sample = harsh_longitudinal_sample(motion);
+                    road_event_motion.forward_velocity_mps.push([
+                        longitudinal_sample.t_s as f64,
+                        longitudinal_sample.forward_velocity_mps as f64,
+                    ]);
+                    if let Some((raw_accel_mps2, accel_mps2)) =
+                        visual_long_accel.update(longitudinal_sample)
+                    {
+                        road_event_motion
+                            .longitudinal_accel_raw_mps2
+                            .push([longitudinal_sample.t_s as f64, raw_accel_mps2]);
+                        road_event_motion
+                            .longitudinal_accel_mps2
+                            .push([longitudinal_sample.t_s as f64, accel_mps2]);
+                    }
+                    if let Some(event) = harsh_accel_detector.update(longitudinal_sample) {
+                        trip_stats.record_event(TripEventKind::HarshAcceleration);
+                        road_segments.push(harsh_longitudinal_segment_sample(
+                            RoadEventKind::HarshAcceleration,
+                            event,
+                        ));
+                    }
+                    if let Some(event) = harsh_brake_detector.update(longitudinal_sample) {
+                        trip_stats.record_event(TripEventKind::HarshBraking);
+                        road_segments.push(harsh_longitudinal_segment_sample(
+                            RoadEventKind::HarshBraking,
+                            event,
+                        ));
+                    }
+                    let (corner_sample, yaw_rate_radps) = harsh_corner_sample(motion);
+                    road_event_motion
+                        .speed_mps
+                        .push([corner_sample.t_s as f64, corner_sample.speed_mps as f64]);
+                    road_event_motion.yaw_rate_dps.push([
+                        corner_sample.t_s as f64,
+                        (yaw_rate_radps as f64).to_degrees(),
+                    ]);
+                    road_event_motion.lateral_accel_mps2.push([
+                        corner_sample.t_s as f64,
+                        corner_sample.lateral_accel_mps2.abs() as f64,
+                    ]);
+                    if let Some(event) = harsh_corner_detector.update(corner_sample) {
+                        trip_stats.record_event(TripEventKind::HarshCornering);
+                        road_segments.push(harsh_corner_segment_sample(event));
                     }
                 }
                 if !output_sampling.keep_imu(index, imu_total) {
@@ -819,58 +800,52 @@ fn build_generic_replay_plot_data_impl(
                 raw_accel_x.push([sample.t_s, sample.accel_mps2[0]]);
                 raw_accel_y.push([sample.t_s, sample.accel_mps2[1]]);
                 raw_accel_z.push([sample.t_s, sample.accel_mps2[2]]);
-                if let Some(epoch) = fusion.navigation().map(|filter| filter.epoch_s()) {
-                    let source_index = replay
-                        .imu
-                        .partition_point(|raw| raw.t_s < epoch)
-                        .min(replay.imu.len().saturating_sub(1));
+                if let Some(motion) = motion.as_ref() {
                     append_navigation_motion_sample(
-                        epoch,
-                        &replay.imu[source_index],
-                        &fusion,
+                        motion,
                         &mut navigation_motion_gyro,
                         &mut navigation_motion_accel,
                     );
+                    append_navigation_sample(
+                        motion,
+                        &fusion,
+                        ref_gnss,
+                        ref_ecef,
+                        &mut navigation_pos_n,
+                        &mut navigation_pos_e,
+                        &mut navigation_pos_d,
+                        &mut navigation_vel_n,
+                        &mut navigation_vel_e,
+                        &mut navigation_vel_d,
+                        &mut navigation_roll,
+                        &mut navigation_pitch,
+                        &mut navigation_yaw,
+                        &mut navigation_mount_roll,
+                        &mut navigation_mount_pitch,
+                        &mut navigation_mount_yaw,
+                        &mut navigation_bgx,
+                        &mut navigation_bgy,
+                        &mut navigation_bgz,
+                        &mut navigation_bax,
+                        &mut navigation_bay,
+                        &mut navigation_baz,
+                        &mut navigation_cov,
+                        &mut navigation_mount_dx,
+                        &mut navigation_nhc_mount_dx,
+                        &mut navigation_nhc_innovation,
+                        &mut navigation_nhc_nis,
+                        &mut navigation_nhc_h_mount_norm,
+                        &mut update_inspector,
+                        &mut navigation_map,
+                        &mut navigation_outage_map,
+                        &mut navigation_heading,
+                        &mut map_cursor,
+                        in_outage(sample.t_s, &outage_windows),
+                    );
                 }
-                append_navigation_sample(
-                    sample.t_s,
-                    &fusion,
-                    ref_gnss,
-                    ref_ecef,
-                    &mut navigation_pos_n,
-                    &mut navigation_pos_e,
-                    &mut navigation_pos_d,
-                    &mut navigation_vel_n,
-                    &mut navigation_vel_e,
-                    &mut navigation_vel_d,
-                    &mut navigation_roll,
-                    &mut navigation_pitch,
-                    &mut navigation_yaw,
-                    &mut navigation_mount_roll,
-                    &mut navigation_mount_pitch,
-                    &mut navigation_mount_yaw,
-                    &mut navigation_bgx,
-                    &mut navigation_bgy,
-                    &mut navigation_bgz,
-                    &mut navigation_bax,
-                    &mut navigation_bay,
-                    &mut navigation_baz,
-                    &mut navigation_cov,
-                    &mut navigation_mount_dx,
-                    &mut navigation_nhc_mount_dx,
-                    &mut navigation_nhc_innovation,
-                    &mut navigation_nhc_nis,
-                    &mut navigation_nhc_h_mount_norm,
-                    &mut update_inspector,
-                    &mut navigation_map,
-                    &mut navigation_outage_map,
-                    &mut navigation_heading,
-                    &mut map_cursor,
-                    in_outage(sample.t_s, &outage_windows),
-                );
             }
             ReplayEvent::Gnss(_, sample) => {
-                progress.report_stage(0.0, 0.55, sample.t_s);
+                progress.report_stage(0.0, 0.95, sample.t_s);
                 if !in_outage(sample.t_s, &outage_windows) {
                     latest_gnss_height_m = gnss_height_from_fixed_ned(sample, ref_gnss, ref_ecef);
                     let update = fusion.process_gnss(fusion_gnss_sample(*sample));
@@ -902,24 +877,23 @@ fn build_generic_replay_plot_data_impl(
             bail!("navigation could not finish the buffered acquisition stream: {error:?}");
         }
     }
-    let navigation_initialized = fusion.solution().is_some();
+    let final_motion = ReplayMotion::snapshot(&fusion, &replay.imu);
+    let navigation_initialized = final_motion.is_some();
     let navigation_health = fusion.health();
-    if let Some(epoch) = fusion.navigation().map(|filter| filter.epoch_s()) {
+    if let Some(motion) = final_motion.as_ref() {
+        let epoch = motion.navigation.epoch_s;
         if navigation_pos_n
             .last()
             .is_none_or(|point| point[0] != epoch)
-            && let Some(raw) = replay.imu.last()
         {
             append_navigation_motion_sample(
-                epoch,
-                raw,
-                &fusion,
+                motion,
                 &mut navigation_motion_gyro,
                 &mut navigation_motion_accel,
             );
         }
         append_navigation_sample(
-            epoch,
+            motion,
             &fusion,
             ref_gnss,
             ref_ecef,
@@ -1318,7 +1292,7 @@ fn build_generic_replay_plot_data_impl(
         roughness_bandpass,
         roughness_level,
     );
-    populate_navigation_road_event_motion(&mut data, &road_event_motion);
+    populate_navigation_road_event_motion(&mut data, road_event_motion);
     add_auxiliary_generic_traces_impl(&mut data, &ctx, None, None, &mut progress);
     output_sampling.preserve_imu_gaps(&mut data);
     progress.complete();
@@ -1486,7 +1460,7 @@ fn populate_navigation_bump_pitch_speed(data: &mut PlotData) {
     data.navigation_bump_pitch_speed = vec![
         Trace {
             name: "Navigation pitch [deg]".to_string(),
-            points: pitch.clone(),
+            points: pitch,
         },
         Trace {
             name: "Navigation vehicle speed [m/s]".to_string(),
@@ -1544,43 +1518,43 @@ fn populate_navigation_road_roughness(
     ];
 }
 
-fn populate_navigation_road_event_motion(data: &mut PlotData, motion: &RoadEventMotionTraces) {
+fn populate_navigation_road_event_motion(data: &mut PlotData, motion: RoadEventMotionTraces) {
     data.navigation_road_event_motion = vec![
         Trace {
             name: "Event vehicle pitch [deg]".to_string(),
-            points: motion.pitch_deg.clone(),
+            points: motion.pitch_deg,
         },
         Trace {
             name: "Event forward velocity [m/s]".to_string(),
-            points: motion.forward_velocity_mps.clone(),
+            points: motion.forward_velocity_mps,
         },
         Trace {
             name: "Event speed [m/s]".to_string(),
-            points: motion.speed_mps.clone(),
+            points: motion.speed_mps,
         },
         Trace {
             name: "Event longitudinal accel raw [m/s^2]".to_string(),
-            points: motion.longitudinal_accel_raw_mps2.clone(),
+            points: motion.longitudinal_accel_raw_mps2,
         },
         Trace {
             name: "Event longitudinal accel EMA [m/s^2]".to_string(),
-            points: motion.longitudinal_accel_mps2.clone(),
+            points: motion.longitudinal_accel_mps2,
         },
         Trace {
             name: "Event yaw rate [deg/s]".to_string(),
-            points: motion.yaw_rate_dps.clone(),
+            points: motion.yaw_rate_dps,
         },
         Trace {
             name: "Event lateral accel [m/s^2]".to_string(),
-            points: motion.lateral_accel_mps2.clone(),
+            points: motion.lateral_accel_mps2,
         },
         Trace {
             name: "Event roughness RMS [m/s^2]".to_string(),
-            points: motion.roughness_rms_mps2.clone(),
+            points: motion.roughness_rms_mps2,
         },
         Trace {
             name: "Event vertical bandpass [m/s^2]".to_string(),
-            points: motion.roughness_vertical_bandpass_mps2.clone(),
+            points: motion.roughness_vertical_bandpass_mps2,
         },
     ];
 }
@@ -1621,19 +1595,48 @@ fn append_reference_motion_traces(data: &mut PlotData, samples: &[GenericReferen
     data.vehicle_motion_accel = accel_traces;
 }
 
+/// One nominal output for this committed epoch. Road detectors retain the full
+/// IMU cadence; covariance is requested separately only for retained plot samples.
+struct ReplayMotion {
+    navigation: NavigationMotion,
+    source_t_s: f64,
+    car: CarMotion,
+    velocity_car: [f64; 3],
+    horizontal_speed_car_mps: f32,
+}
+
+impl ReplayMotion {
+    fn snapshot(fusion: &SensorFusion, imu: &[GenericImuSample]) -> Option<Self> {
+        let navigation = fusion.motion()?;
+        let source_index = imu
+            .partition_point(|raw| raw.t_s < navigation.epoch_s)
+            .min(imu.len().saturating_sub(1));
+        let source = imu.get(source_index)?;
+        let car = navigation_car_motion(source, &navigation);
+        let velocity_car = navigation_vehicle_velocity(&navigation);
+        let horizontal_speed_car_mps = velocity_car[0].hypot(velocity_car[1]) as f32;
+        Some(Self {
+            navigation,
+            source_t_s: source.t_s,
+            car,
+            velocity_car,
+            horizontal_speed_car_mps,
+        })
+    }
+}
+
 fn append_navigation_motion_sample(
-    t_s: f64,
-    sample: &GenericImuSample,
-    fusion: &SensorFusion,
+    motion: &ReplayMotion,
     gyro: &mut [Vec<[f64; 2]>; 3],
     accel: &mut [Vec<[f64; 2]>; 3],
 ) {
-    let Some(navigation) = fusion.solution() else {
-        return;
-    };
-    let car = navigation_car_motion(sample, &navigation);
-    push_motion_triplet(t_s, car.angular_rate_radps.map(f64::to_degrees), gyro);
-    push_motion_triplet(t_s, car.linear_acceleration_mps2, accel);
+    let t_s = motion.navigation.epoch_s;
+    push_motion_triplet(
+        t_s,
+        motion.car.angular_rate_radps.map(f64::to_degrees),
+        gyro,
+    );
+    push_motion_triplet(t_s, motion.car.linear_acceleration_mps2, accel);
 }
 
 /// Corrected sensor observations expressed in car forward/right/down coordinates.
@@ -1644,10 +1647,7 @@ struct CarMotion {
     linear_acceleration_mps2: [f64; 3],
 }
 
-fn navigation_car_motion(
-    sample: &GenericImuSample,
-    navigation: &sensor_fusion::NavigationSolution,
-) -> CarMotion {
+fn navigation_car_motion(sample: &GenericImuSample, navigation: &NavigationMotion) -> CarMotion {
     let q_cs = as_q64(navigation.mount_q_cs);
     let gyro_sensor =
         core::array::from_fn(|i| sample.gyro_radps[i] + f64::from(navigation.gyro_correction[i]));
@@ -1666,47 +1666,36 @@ fn navigation_car_motion(
 }
 
 fn speed_bump_detector_sample(
-    t_s: f64,
-    sample: &GenericImuSample,
+    motion: &ReplayMotion,
     fusion: &SensorFusion,
     ref_gnss: Option<GenericGnssSample>,
-) -> Option<SpeedBumpSample> {
-    let navigation = fusion.solution()?;
-    let car = navigation_car_motion(sample, &navigation);
-    let display_vel = navigation_display_velocity_ned(fusion, &navigation, ref_gnss);
-    let q_vehicle = navigation_vehicle_attitude_q(&navigation);
+) -> SpeedBumpSample {
+    let display_vel = navigation_display_velocity_ned(fusion, &motion.navigation, ref_gnss);
+    let q_vehicle = navigation_vehicle_attitude_q(&motion.navigation);
     let (_, pitch_deg, _) = quat_rpy_deg(
         q_vehicle[0] as f32,
         q_vehicle[1] as f32,
         q_vehicle[2] as f32,
         q_vehicle[3] as f32,
     );
-    Some(SpeedBumpSample {
-        t_s: t_s as f32,
+    SpeedBumpSample {
+        t_s: motion.source_t_s as f32,
         speed_mps: display_vel[0].hypot(display_vel[1]) as f32,
         pitch_deg: pitch_deg as f32,
-        vertical_accel_mps2: car.linear_acceleration_mps2[2] as f32,
-    })
+        vertical_accel_mps2: motion.car.linear_acceleration_mps2[2] as f32,
+    }
 }
 
-fn trip_stats_sample(
-    t_s: f64,
-    sample: &GenericImuSample,
-    fusion: &SensorFusion,
-    gnss_height_m: Option<f32>,
-) -> Option<TripSample> {
-    let navigation = fusion.solution()?;
-    let velocity_vehicle = navigation_vehicle_velocity(&navigation);
-    let car = navigation_car_motion(sample, &navigation);
-    Some(TripSample {
-        t_s: t_s as f32,
-        speed_mps: velocity_vehicle[0].hypot(velocity_vehicle[1]) as f32,
-        forward_velocity_mps: velocity_vehicle[0] as f32,
+fn trip_stats_sample(motion: &ReplayMotion, gnss_height_m: Option<f32>) -> TripSample {
+    TripSample {
+        t_s: motion.source_t_s as f32,
+        speed_mps: motion.horizontal_speed_car_mps,
+        forward_velocity_mps: motion.velocity_car[0] as f32,
         height_m: gnss_height_m,
         height_frame_id: 0,
-        longitudinal_accel_mps2: car.linear_acceleration_mps2[0] as f32,
-        lateral_accel_mps2: car.specific_force_mps2[1] as f32,
-    })
+        longitudinal_accel_mps2: motion.car.linear_acceleration_mps2[0] as f32,
+        lateral_accel_mps2: motion.car.specific_force_mps2[1] as f32,
+    }
 }
 
 fn gnss_height_from_fixed_ned(
@@ -1722,13 +1711,11 @@ fn gnss_height_from_fixed_ned(
     Some((-ned[2]) as f32)
 }
 
-fn reverse_detector_sample(t_s: f64, fusion: &SensorFusion) -> Option<ReverseSample> {
-    let navigation = fusion.solution()?;
-    let velocity_vehicle = navigation_vehicle_velocity(&navigation);
-    Some(ReverseSample {
-        t_s: t_s as f32,
-        forward_velocity_mps: velocity_vehicle[0] as f32,
-    })
+fn reverse_detector_sample(motion: &ReplayMotion) -> ReverseSample {
+    ReverseSample {
+        t_s: motion.source_t_s as f32,
+        forward_velocity_mps: motion.velocity_car[0] as f32,
+    }
 }
 
 fn trip_summary_sample(
@@ -1793,31 +1780,22 @@ fn roughness_level_value(level: RoadRoughnessLevel) -> f64 {
     }
 }
 
-fn harsh_longitudinal_sample(t_s: f64, fusion: &SensorFusion) -> Option<HarshLongitudinalSample> {
-    let navigation = fusion.solution()?;
-    let velocity_vehicle = navigation_vehicle_velocity(&navigation);
-    Some(HarshLongitudinalSample {
-        t_s: t_s as f32,
-        forward_velocity_mps: velocity_vehicle[0] as f32,
-    })
+fn harsh_longitudinal_sample(motion: &ReplayMotion) -> HarshLongitudinalSample {
+    HarshLongitudinalSample {
+        t_s: motion.source_t_s as f32,
+        forward_velocity_mps: motion.velocity_car[0] as f32,
+    }
 }
 
-fn harsh_corner_sample(
-    t_s: f64,
-    sample: &GenericImuSample,
-    fusion: &SensorFusion,
-) -> Option<(HarshCornerSample, f32)> {
-    let navigation = fusion.solution()?;
-    let velocity_vehicle = navigation_vehicle_velocity(&navigation);
-    let car = navigation_car_motion(sample, &navigation);
-    Some((
+fn harsh_corner_sample(motion: &ReplayMotion) -> (HarshCornerSample, f32) {
+    (
         HarshCornerSample {
-            t_s: t_s as f32,
-            speed_mps: velocity_vehicle[0].hypot(velocity_vehicle[1]) as f32,
-            lateral_accel_mps2: car.specific_force_mps2[1] as f32,
+            t_s: motion.source_t_s as f32,
+            speed_mps: motion.horizontal_speed_car_mps,
+            lateral_accel_mps2: motion.car.specific_force_mps2[1] as f32,
         },
-        car.angular_rate_radps[2] as f32,
-    ))
+        motion.car.angular_rate_radps[2] as f32,
+    )
 }
 
 fn road_segment_sample(event: road_events::HillEvent) -> RoadSegmentSample {
@@ -2081,7 +2059,7 @@ fn windowed_mini_trace(name: &str, source: &[[f64; 2]], start_t_s: f64, end_t_s:
     }
 }
 
-fn navigation_vehicle_velocity(navigation: &sensor_fusion::NavigationSolution) -> [f64; 3] {
+fn navigation_vehicle_velocity(navigation: &NavigationMotion) -> [f64; 3] {
     quat_rotate(
         quat_conj(as_q64(navigation.q_nc)),
         navigation.velocity_n.map(f64::from),
@@ -2132,7 +2110,7 @@ fn axis_traces(prefix: &str, unit: &str, points: [Vec<[f64; 2]>; 3]) -> Vec<Trac
 
 #[allow(clippy::too_many_arguments)]
 fn append_navigation_sample(
-    _t_s: f64,
+    motion: &ReplayMotion,
     fusion: &SensorFusion,
     ref_gnss: Option<GenericGnssSample>,
     ref_ecef: Option<[f64; 3]>,
@@ -2167,15 +2145,24 @@ fn append_navigation_sample(
     map_cursor: &mut Vec<MapCursorSample>,
     outage_active: bool,
 ) {
-    let Some(navigation) = fusion.solution() else {
-        return;
-    };
+    let navigation = &motion.navigation;
     let t_s = navigation.epoch_s;
     if pos_n.last().is_some_and(|point| point[0] == t_s) {
         return;
     }
-    let display_pos = navigation_display_position_ned(fusion, &navigation, ref_gnss, ref_ecef);
-    let display_vel = navigation_display_velocity_ned(fusion, &navigation, ref_gnss);
+    let Some(solution) = fusion.solution() else {
+        return;
+    };
+    let position_lla = fusion.position_lla_f64();
+    let display_pos = navigation_display_position_ned(
+        fusion
+            .navigation()
+            .map(|filter| filter.state().x_e.components),
+        navigation,
+        ref_gnss,
+        ref_ecef,
+    );
+    let display_vel = navigation_display_velocity_ned(fusion, navigation, ref_gnss);
     pos_n.push([t_s, display_pos[0]]);
     pos_e.push([t_s, display_pos[1]]);
     pos_d.push([t_s, display_pos[2]]);
@@ -2183,7 +2170,7 @@ fn append_navigation_sample(
     vel_e.push([t_s, display_vel[1]]);
     vel_d.push([t_s, display_vel[2]]);
 
-    let q_vehicle = navigation_vehicle_attitude_q(&navigation);
+    let q_vehicle = navigation_vehicle_attitude_q(navigation);
     let (r, p, y) = quat_rpy_deg(
         q_vehicle[0] as f32,
         q_vehicle[1] as f32,
@@ -2216,7 +2203,7 @@ fn append_navigation_sample(
     };
     for offset in [0, 3] {
         let block = std::array::from_fn(|i| {
-            std::array::from_fn(|j| navigation.covariance[offset + i][offset + j])
+            std::array::from_fn(|j| solution.covariance[offset + i][offset + j])
         });
         let sigma = transformed_marginal_sigmas(display_rotation, block);
         for (axis, sigma) in sigma.into_iter().enumerate() {
@@ -2224,15 +2211,15 @@ fn append_navigation_sample(
         }
     }
     for (i, trace) in cov.state_sigma.iter_mut().enumerate().skip(6) {
-        trace.push([t_s, valid_sigma(f64::from(navigation.covariance[i][i]))]);
+        trace.push([t_s, valid_sigma(f64::from(solution.covariance[i][i]))]);
     }
     // NavigationSolution already transports the full sensor/mount covariance
     // to a left car-attitude error in its fixed NED anchor. Both this error and
     // the left mounting error are destination-frame tangents, not Euler angles.
     let car_covariance =
-        std::array::from_fn(|i| std::array::from_fn(|j| navigation.covariance[6 + i][6 + j]));
+        std::array::from_fn(|i| std::array::from_fn(|j| solution.covariance[6 + i][6 + j]));
     let mount_covariance =
-        std::array::from_fn(|i| std::array::from_fn(|j| navigation.covariance[15 + i][15 + j]));
+        std::array::from_fn(|i| std::array::from_fn(|j| solution.covariance[15 + i][15 + j]));
     let car_sigma = euler_sigma_rad([r, p, y], car_covariance, EulerErrorFrame::Destination);
     let mount_sigma = euler_sigma_rad([mr, mp, my], mount_covariance, EulerErrorFrame::Destination);
     for axis in 0..3 {
@@ -2271,11 +2258,11 @@ fn append_navigation_sample(
                     value: f64::from(report.correction[15 + axis]).to_degrees(),
                 })
                 .collect(),
-            correlations: navigation_mount_correlations(&navigation.covariance),
+            correlations: navigation_mount_correlations(&solution.covariance),
         });
     }
 
-    if let Some([lat, lon, _]) = fusion.position_lla_f64() {
+    if let Some([lat, lon, _]) = position_lla {
         map.push([lon, lat]);
         if outage_active {
             outage_map.push([lon, lat]);
@@ -2312,27 +2299,20 @@ fn append_navigation_sample(
 }
 
 fn navigation_display_position_ned(
-    fusion: &SensorFusion,
-    navigation: &sensor_fusion::NavigationSolution,
+    position_ecef: Option<[f64; 3]>,
+    navigation: &NavigationMotion,
     ref_gnss: Option<GenericGnssSample>,
     ref_ecef: Option<[f64; 3]>,
 ) -> [f64; 3] {
-    if let (Some([lat, lon, h]), Some(reference), Some(origin)) =
-        (fusion.position_lla_f64(), ref_gnss, ref_ecef)
-    {
-        return ecef_to_ned(
-            lla_to_ecef(lat, lon, h),
-            origin,
-            reference.lat_deg,
-            reference.lon_deg,
-        );
+    if let (Some(position), Some(reference), Some(origin)) = (position_ecef, ref_gnss, ref_ecef) {
+        return ecef_to_ned(position, origin, reference.lat_deg, reference.lon_deg);
     }
     navigation.position_ned_m.map(f64::from)
 }
 
 fn navigation_display_velocity_ned(
     fusion: &SensorFusion,
-    navigation: &sensor_fusion::NavigationSolution,
+    navigation: &NavigationMotion,
     ref_gnss: Option<GenericGnssSample>,
 ) -> [f64; 3] {
     let velocity = navigation.velocity_n.map(f64::from);
@@ -2343,7 +2323,7 @@ fn navigation_display_velocity_ned(
     velocity
 }
 
-fn navigation_vehicle_attitude_q(navigation: &sensor_fusion::NavigationSolution) -> [f64; 4] {
+fn navigation_vehicle_attitude_q(navigation: &NavigationMotion) -> [f64; 4] {
     as_q64(navigation.q_nc)
 }
 
@@ -2885,8 +2865,30 @@ mod tests {
     }
 
     #[test]
+    fn replay_progress_follows_processed_epochs_and_reserves_completion() {
+        let replay = GenericReplayInput::new(
+            [100.0, 110.0]
+                .map(|t_s| GenericImuSample {
+                    t_s,
+                    gyro_radps: [0.0; 3],
+                    accel_mps2: [0.0; 3],
+                })
+                .to_vec(),
+            Vec::new(),
+        );
+        let mut fractions = Vec::new();
+        let mut callback = |progress: GenericReplayProgress| fractions.push(progress.fraction);
+        let mut reporter = GenericProgressReporter::new(&replay, Some(&mut callback));
+        for epoch in [100.0, 105.0, 104.0, 110.0] {
+            reporter.report_stage(0.0, 0.95, epoch);
+        }
+        reporter.complete();
+        assert_eq!(fractions, [0.0, 0.475, 0.95, 1.0]);
+    }
+
+    #[test]
     fn car_motion_applies_corrections_with_the_navigation_sign() {
-        let navigation = sensor_fusion::NavigationSolution {
+        let navigation = NavigationMotion {
             epoch_s: 1.0,
             position_ned_m: [0.0; 3],
             velocity_n: [0.0; 3],
@@ -2894,7 +2896,6 @@ mod tests {
             mount_q_cs: [1.0, 0.0, 0.0, 0.0],
             accelerometer_correction: [0.2, -0.1, 0.4],
             gyro_correction: [0.01, -0.02, 0.03],
-            covariance: [[0.0; 21]; 21],
         };
         let sample = GenericImuSample {
             t_s: 1.0,
@@ -2918,7 +2919,7 @@ mod tests {
     fn car_motion_separates_banked_side_load_from_kinematic_acceleration() {
         let q_nc = mount_rpy_to_q_cs([25.0, -10.0, 40.0]).map(|x| x as f32);
         let q_cs = mount_rpy_to_q_cs([35.0, -20.0, 70.0]).map(|x| x as f32);
-        let navigation = sensor_fusion::NavigationSolution {
+        let navigation = NavigationMotion {
             epoch_s: 1.0,
             position_ned_m: [0.0; 3],
             velocity_n: [0.0; 3],
@@ -2926,7 +2927,6 @@ mod tests {
             mount_q_cs: q_cs,
             accelerometer_correction: [0.2, -0.1, 0.4],
             gyro_correction: [0.01, -0.02, 0.03],
-            covariance: [[0.0; 21]; 21],
         };
         let force_car = quat_rotate(quat_conj(as_q64(q_nc)), [0.0, 0.0, -STANDARD_GRAVITY_MPS2]);
         let force_sensor = quat_rotate(quat_conj(as_q64(q_cs)), force_car);

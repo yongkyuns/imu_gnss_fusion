@@ -118,10 +118,21 @@ impl<const N: usize> Udu<N> {
         columns: usize,
         result: &mut Self,
     ) -> Result<(), NumericalError> {
-        if columns > C {
+        Self::factor_leading_into(rows, columns, N, result)
+    }
+
+    /// Factors only the leading active rows of a padded rectangular workspace.
+    /// Inactive output coordinates remain exact zero-variance directions.
+    pub(crate) fn factor_leading_into<const C: usize>(
+        rows: &mut [[f32; C]; N],
+        columns: usize,
+        active_rows: usize,
+        result: &mut Self,
+    ) -> Result<(), NumericalError> {
+        if columns > C || active_rows > N {
             return Err(NumericalError::InvalidDimension);
         }
-        for row in rows.iter() {
+        for row in &rows[..active_rows] {
             for &value in &row[..columns] {
                 finite(value)?;
             }
@@ -132,16 +143,27 @@ impl<const N: usize> Udu<N> {
         // not an additional covariance direction. This exact rank bound needs
         // no pivot tolerance and is especially useful for deterministic priors
         // driven by only a few physical noise sources.
-        let source_count = (0..columns)
-            .filter(|&column| rows.iter().any(|row| row[column] != 0.0))
-            .count();
+        let mut source_count = 0;
+        for column in 0..columns {
+            if rows[..active_rows].iter().any(|row| row[column] != 0.0) {
+                if column != source_count {
+                    for row in &mut rows[..active_rows] {
+                        row[source_count] = row[column];
+                    }
+                }
+                source_count += 1;
+            }
+        }
+        // Removing exact zero columns preserves rows*rows^T while avoiding
+        // arithmetic for absent noise sources and padded observation columns.
+        let columns = source_count;
         result.diagonal.fill(0.0);
         for i in 0..N {
             result.upper[i].fill(0.0);
             result.upper[i][i] = 1.0;
         }
         let mut rank = 0;
-        for j in (0..N).rev() {
+        for j in (0..active_rows).rev() {
             if rank == source_count {
                 for row in &mut rows[..=j] {
                     row[..columns].fill(0.0);
@@ -158,12 +180,23 @@ impl<const N: usize> Udu<N> {
                 continue;
             }
             rank += 1;
+            let inverse = 1.0 / diagonal;
             for i in 0..j {
                 // Reorthogonalization is inexpensive at navigation dimensions
                 // and preserves small noise directions beside larger priors.
                 for _ in 0..2 {
-                    let projection = dot(&rows[i][..columns], &rows[j][..columns]) / diagonal;
+                    let cross = dot(&rows[i][..columns], &rows[j][..columns]);
+                    let projection = if inverse.is_finite() {
+                        cross * inverse
+                    } else {
+                        // A representable tiny pivot can have an overflowing
+                        // reciprocal even when the projection itself is finite.
+                        cross / diagonal
+                    };
                     finite(projection)?;
+                    if projection == 0.0 {
+                        continue;
+                    }
                     result.upper[i][j] += projection;
                     for k in 0..columns {
                         rows[i][k] -= projection * rows[j][k];
@@ -195,7 +228,7 @@ impl<const N: usize> Udu<N> {
             return Err(NumericalError::InvalidDimension);
         }
         for j in 0..N {
-            let scale = libm::sqrtf(self.diagonal[j]);
+            let scale = crate::float::sqrtf(self.diagonal[j]);
             for i in 0..N {
                 destination[i][first_column + j] = self.upper[i][j] * scale;
             }
@@ -207,7 +240,7 @@ impl<const N: usize> Udu<N> {
     pub fn square_root(&self) -> [[f32; N]; N] {
         let mut result = [[0.0; N]; N];
         for j in 0..N {
-            let scale = libm::sqrtf(self.diagonal[j]);
+            let scale = crate::float::sqrtf(self.diagonal[j]);
             for i in 0..=j {
                 result[i][j] = self.upper[i][j] * scale;
             }
@@ -243,10 +276,13 @@ impl<const N: usize> Udu<N> {
         }
         let mut result = [0.0; M];
         for j in 0..N {
-            let scale = libm::sqrtf(self.diagonal[j]);
+            let scale = crate::float::sqrtf(self.diagonal[j]);
+            if scale == 0.0 {
+                continue;
+            }
             let column: [f32; N] = core::array::from_fn(|i| self.upper[i][j] * scale);
             for i in 0..M {
-                let projected = dot(&map[i], &column);
+                let projected = dot(&map[i][..=j], &column[..=j]);
                 result[i] += projected * projected;
             }
         }
@@ -348,13 +384,21 @@ impl<const N: usize> Udu<N> {
     pub fn transform(&self, map: &[[f32; N]; N]) -> Result<Self, NumericalError> {
         let mut factor = [[0.0; N]; N];
         for i in 0..N {
+            for &value in &map[i] {
+                finite(value)?;
+            }
             for j in 0..N {
                 let mut value = 0.0;
                 for k in 0..=j {
-                    finite(map[i][k])?;
                     value += map[i][k] * self.upper[k][j];
                 }
-                factor[i][j] = value * libm::sqrtf(self.diagonal[j]);
+                factor[i][j] = value;
+            }
+        }
+        for j in 0..N {
+            let scale = crate::float::sqrtf(self.diagonal[j]);
+            for row in &mut factor {
+                row[j] *= scale;
             }
         }
         Self::from_factor_in_place(&mut factor, N)
@@ -373,6 +417,51 @@ pub(crate) fn finite(value: f32) -> Result<(), NumericalError> {
 /// Compensated dot product; all arithmetic remains single precision.
 #[inline]
 pub(crate) fn dot(left: &[f32], right: &[f32]) -> f32 {
+    let count = left.len().min(right.len());
+    if count < 16 {
+        return dot_serial(left, right);
+    }
+    // Independent compensated lanes remove one long dependency chain without
+    // reassociating a lane's arithmetic or requiring SIMD/fast-math features.
+    let mut sums = [0.0; 4];
+    let mut corrections = [0.0; 4];
+    let (left_chunks, left_remainder) = left[..count].as_chunks::<4>();
+    let (right_chunks, right_remainder) = right[..count].as_chunks::<4>();
+    for (a, b) in left_chunks.iter().zip(right_chunks) {
+        for lane in 0..4 {
+            let term = a[lane] * b[lane] - corrections[lane];
+            let next = sums[lane] + term;
+            corrections[lane] = (next - sums[lane]) - term;
+            sums[lane] = next;
+        }
+    }
+    let mut sum = 0.0;
+    let mut compensation = 0.0;
+    for lane in 0..4 {
+        for value in [sums[lane], -corrections[lane]] {
+            let term = value - compensation;
+            let next = sum + term;
+            compensation = (next - sum) - term;
+            sum = next;
+        }
+    }
+    for (&a, &b) in left_remainder.iter().zip(right_remainder) {
+        let term = a * b - compensation;
+        let next = sum + term;
+        compensation = (next - sum) - term;
+        sum = next;
+    }
+    if sum.is_finite() {
+        sum
+    } else {
+        // A lane can overflow even when interleaved positive and negative
+        // products have a finite serial sum. Preserve that supported case.
+        dot_serial(left, right)
+    }
+}
+
+#[inline]
+fn dot_serial(left: &[f32], right: &[f32]) -> f32 {
     let mut sum = 0.0;
     let mut compensation = 0.0;
     for (&a, &b) in left.iter().zip(right) {
@@ -387,6 +476,36 @@ pub(crate) fn dot(left: &[f32], right: &[f32]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compensated_lanes_retain_precision_and_finite_interleaved_extremes() {
+        for size in [0, 1, 3, 15, 16, 17, 41, 65] {
+            let scales = [
+                9.094947e-13_f32,
+                9.536743e-7,
+                1.0,
+                1048576.0,
+                1099511627776.0,
+            ];
+            let left: [f32; 65] = core::array::from_fn(|i| scales[i % 5]);
+            let right: [f32; 65] = core::array::from_fn(|i| {
+                let sign = if i % 3 == 0 { -1.0 } else { 1.0 };
+                sign * (1.0 + (i % 7) as f32 * 9.536743e-7) / scales[i % 5]
+            });
+            let expected: f64 = (0..size)
+                .map(|i| f64::from(left[i]) * f64::from(right[i]))
+                .sum();
+            let result = f64::from(dot(&left[..size], &right[..size]));
+            assert!((result - expected).abs() <= 2.0e-7 * size as f64);
+        }
+        let interleaved: [f32; 64] = core::array::from_fn(|i| match i % 4 {
+            0 => 1.0e38,
+            1 => -1.0e38,
+            2 => 1.0,
+            _ => -1.0,
+        });
+        assert_eq!(dot(&interleaved, &[1.0; 64]), 0.0);
+    }
 
     #[test]
     fn exhausted_latent_dimensions_leave_exactly_zero_remaining_pivots() {

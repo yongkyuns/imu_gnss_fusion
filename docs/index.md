@@ -103,5 +103,6 @@ development/recorded-noise-profile
 development/ci
 development/datasets
 development/embedded-performance
+development/replay-performance
 reference/workspace
 ```
