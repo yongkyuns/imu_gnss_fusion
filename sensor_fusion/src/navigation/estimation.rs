@@ -403,18 +403,17 @@ impl<const C: usize> ScalarConditioner<C> {
         }
 
         for i in (0..block.rows).rev() {
-            let mut source = block.factor[i];
-            let row = &mut source[..columns];
+            let mut rows = block.factor.rows_mut();
+            let row = &mut rows.nth(i).expect("active scalar row")[..columns];
             let residual = &mut block.residual[i];
             history.project(row, residual)?;
-            for j in (i + 1..block.rows).rev() {
-                if let Some(previous) = block.prepared[j] {
-                    previous.orthogonalize(&block.factor[j][..columns], row, residual)?;
+            for (j, previous_row) in rows.take(block.rows - i - 1).enumerate().rev() {
+                if let Some(previous) = block.prepared[i + 1 + j] {
+                    previous.orthogonalize(&previous_row[..columns], row, residual)?;
                 }
             }
             let innovation = ScalarInnovation::prepare(row, *residual)?;
             innovation.condition(row, &mut self.error, &self.considered, &mut self.delta)?;
-            block.factor[i] = source;
             block.prepared[i] = Some(innovation);
         }
         Ok(())
@@ -888,7 +887,7 @@ mod tests {
             let mut considered = [false; ERROR_DIM];
             considered[15] = true;
             let gates = [100., 100., 100., 100.];
-            let mut streamed = ScalarConditioner::new(considered);
+            let mut streamed = ScalarConditioner::<C>::new(considered);
             streamed.error = joint.error;
             streamed.columns = C;
             let mut velocity = block::<3>(&joint, 7);
@@ -897,7 +896,12 @@ mod tests {
                 .unwrap();
             let mut position = block::<3>(&joint, 4);
             streamed
-                .update(&mut position, MeasurementKind::GnssPosition, gates[0], &velocity)
+                .update(
+                    &mut position,
+                    MeasurementKind::GnssPosition,
+                    gates[0],
+                    &velocity,
+                )
                 .unwrap();
             let history = (&velocity, &position);
             let mut turn = block::<2>(&joint, 2);
