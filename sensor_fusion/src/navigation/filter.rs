@@ -7,7 +7,7 @@ use super::math::{EARTH_RATE, Ecef, IDENTITY3, Mat3, Ned, Position, Rotation, Ve
 use super::measurement::{self, Model};
 use super::prediction::{ImuInput, Prediction};
 use super::state::{ErrorState, ModelError, NominalState};
-use stack_algebra::{MapMut, Matrix, MatrixWrite, Vector, matvec_view};
+use stack_algebra::{MapMut, Matrix, MatrixWrite, Vector};
 
 /// Maximum common factor: prior21 + IMU6 + four Gauss nodes*latent7 + receiver6
 /// + constraint4. None of these temporary noise coordinates are filter states.
@@ -552,89 +552,89 @@ fn append_latent(
     } else {
         Matrix::zeros()
     };
-    let mut b = Matrix::<21, 7>::zeros();
-    b.block_mut_at::<6, 7, 9, 0>()
-        .copy_from(&intensity.block_at::<6, 7, 0, 0>());
-    b.block_mut_at::<1, 7, 18, 0>()
-        .copy_from(&intensity.block_at::<1, 7, 6, 0>());
-    // The injected correction and clock rows make A*B and A^2*B sparse.
-    // The gravity-gradient block multiplies exact zero in these products.
-    let force = midpoint
-        .q_es
-        .rotate(prediction.input.specific_force + midpoint.b_f);
-    let mut ab = Matrix::<21, 7>::zeros();
-    let mut aab = Matrix::<21, 7>::zeros();
-    for &column in &sources[..source_count] {
-        let acceleration = midpoint.q_es.rotate(Vector3::from_array([
-            intensity[(0, column)],
-            intensity[(1, column)],
-            intensity[(2, column)],
-        ]));
-        let angular_rate = midpoint.q_es.rotate(Vector3::from_array([
-            intensity[(3, column)],
-            intensity[(4, column)],
-            intensity[(5, column)],
-        ]));
-        let coriolis = EARTH_RATE.cross(&acceleration);
-        let attitude_acceleration = force.cross(&angular_rate);
-        let earth_rotation = EARTH_RATE.cross(&angular_rate);
-        for row in 0..3 {
-            ab[(3 + row, column)] = acceleration[row];
-            ab[(6 + row, column)] = angular_rate[row];
-            aab[(row, column)] = acceleration[row];
-            aab[(3 + row, column)] = -2.0 * coriolis[row] - attitude_acceleration[row];
-            aab[(6 + row, column)] = -earth_rotation[row];
-        }
-    }
+    // Preserve node-major factor columns but compute each source's sparse
+    // response once. No three full 21-by-7 matrices are needed.
     let split = gnss_offset.unwrap_or(prediction.dt);
+    let mut nodes = [(0.0, 0.0); 4];
+    let mut node_count = 0;
     for (lo, hi) in [(0.0, split), (split, prediction.dt)] {
         if hi <= lo {
             continue;
         }
         let scale = crate::float::sqrtf((hi - lo) * 0.5);
         for node in [0.211_324_87_f32, 0.788_675_1_f32] {
-            let impulse = lo + node * (hi - lo);
+            nodes[node_count] = (lo + node * (hi - lo), scale);
+            node_count += 1;
+        }
+    }
+    let force = midpoint
+        .q_es
+        .rotate(prediction.input.specific_force + midpoint.b_f);
+    let first_column = joint.columns;
+    for (source, &c) in sources[..source_count].iter().enumerate() {
+        let acceleration = midpoint.q_es.rotate(Vector3::from_array([
+            intensity[(0, c)],
+            intensity[(1, c)],
+            intensity[(2, c)],
+        ]));
+        let angular_rate = midpoint.q_es.rotate(Vector3::from_array([
+            intensity[(3, c)],
+            intensity[(4, c)],
+            intensity[(5, c)],
+        ]));
+        let coriolis = EARTH_RATE.cross(&acceleration);
+        let attitude_acceleration = force.cross(&angular_rate);
+        let earth_rotation = EARTH_RATE.cross(&angular_rate);
+
+        // B, A*B, A^2*B for this independent source column.
+        let mut b = ErrorState::zeros();
+        let mut ab = ErrorState::zeros();
+        let mut aab = ErrorState::zeros();
+        for row in 0..3 {
+            b[9 + row] = intensity[(row, c)];
+            b[12 + row] = intensity[(3 + row, c)];
+            ab[3 + row] = acceleration[row];
+            ab[6 + row] = angular_rate[row];
+            aab[row] = acceleration[row];
+            aab[3 + row] = -2.0 * coriolis[row] - attitude_acceleration[row];
+            aab[6 + row] = -earth_rotation[row];
+        }
+        b[18] = intensity[(6, c)];
+
+        for (node, &(impulse, scale)) in nodes[..node_count].iter().enumerate() {
             let remaining = prediction.dt - impulse;
-            for (source, &c) in sources[..source_count].iter().enumerate() {
-                let column = joint.columns + source;
-                for r in 0..21 {
-                    joint.error[(r, column)] = scale
-                        * (b[(r, c)]
-                            + remaining * ab[(r, c)]
-                            + 0.5 * remaining * remaining * aab[(r, c)]);
-                }
-                if has_constraints {
-                    let integral = Vector::<21>::from_fn(|k, _| {
-                        remaining * b[(k, c)] + 0.5 * remaining * remaining * ab[(k, c)]
-                    });
-                    for (axis, &selected) in constraint_rows.iter().enumerate() {
-                        if let Some(row) = selected {
-                            let observation =
-                                h.block::<1, 21>(axis, 0).expect("constraint row exists");
-                            joint.observation[(row, column)] =
-                                scale * matvec_view(&observation, &integral)[0];
-                        }
-                    }
-                }
-                if let Some(epoch) = gnss_offset
-                    && impulse <= epoch
-                {
-                    let span = epoch - impulse;
-                    let at_epoch = Vector::<21>::from_fn(|k, _| {
-                        b[(k, c)] + span * ab[(k, c)] + 0.5 * span * span * aab[(k, c)]
-                    });
-                    for (axis, &selected) in gnss_rows.iter().enumerate() {
-                        if let Some(row) = selected {
-                            let observation =
-                                gnss_h.block::<1, 21>(axis, 0).expect("receiver row exists");
-                            joint.observation[(row, column)] =
-                                scale * matvec_view(&observation, &at_epoch)[0];
-                        }
+            let column = first_column + node * source_count + source;
+            for r in 0..21 {
+                joint.error[(r, column)] =
+                    scale * (b[r] + remaining * ab[r] + 0.5 * remaining * remaining * aab[r]);
+            }
+            if has_constraints {
+                let integral = ErrorState::from_fn(|k, _| {
+                    remaining * b[k] + 0.5 * remaining * remaining * ab[k]
+                });
+                for (axis, &selected) in constraint_rows.iter().enumerate() {
+                    if let Some(row) = selected {
+                        let observation = h.block::<1, 21>(axis, 0).expect("constraint row exists");
+                        joint.observation[(row, column)] = scale * (observation * &integral)[0];
                     }
                 }
             }
-            joint.columns += source_count;
+            if let Some(epoch) = gnss_offset
+                && impulse <= epoch
+            {
+                let span = epoch - impulse;
+                let at_epoch =
+                    ErrorState::from_fn(|k, _| b[k] + span * ab[k] + 0.5 * span * span * aab[k]);
+                for (axis, &selected) in gnss_rows.iter().enumerate() {
+                    if let Some(row) = selected {
+                        let observation =
+                            gnss_h.block::<1, 21>(axis, 0).expect("receiver row exists");
+                        joint.observation[(row, column)] = scale * (observation * &at_epoch)[0];
+                    }
+                }
+            }
         }
     }
+    joint.columns += node_count * source_count;
     Ok(())
 }
