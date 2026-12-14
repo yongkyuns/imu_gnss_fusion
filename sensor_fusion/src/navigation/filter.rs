@@ -287,14 +287,13 @@ impl NavigationFilter {
         // constraint residual, Jacobian or additional covariance factor.
         let intervals = self.intervals_since_pseudo + 1;
         let pseudo_due = intervals == self.config.pseudo_measurement_stride.get();
-        let valid_duration = [
+        let valid = [
             observations.constraints.rear_axle,
             observations.constraints.gyro_turn,
-        ]
-        .map(|valid| if valid { dt } else { 0. });
+        ];
         let valid_duration = core::array::from_fn(|family| {
-            if valid_duration[family] > 0. {
-                self.pseudo_valid_duration_s[family] + valid_duration[family]
+            if valid[family] {
+                self.pseudo_valid_duration_s[family] + dt
             } else {
                 0.
             }
@@ -848,10 +847,16 @@ mod tests {
                 },
             };
             let small = filter
-                .condition(&prediction, observations, None, 0.01)
+                .condition(&prediction, observations, None, 0.01, [0.01; 2])
                 .unwrap();
             let full = filter
-                .condition_with_capacity::<FACTOR_COLUMNS>(&prediction, observations, None, 0.01)
+                .condition_with_capacity::<FACTOR_COLUMNS>(
+                    &prediction,
+                    observations,
+                    None,
+                    0.01,
+                    [0.01; 2],
+                )
                 .unwrap();
             assert_eq!(small.estimate.delta, full.estimate.delta);
             assert_eq!(
