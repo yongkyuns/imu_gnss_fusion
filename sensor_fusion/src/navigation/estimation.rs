@@ -423,7 +423,11 @@ impl<const C: usize> ScalarConditioner<C> {
         reset_factor(&mut self.error, self.columns, &self.delta);
         let mut estimate = Conditioned::zero();
         estimate.delta = self.delta;
-        super::covariance::Udu::factor_into(&mut self.error, self.columns, &mut estimate.covariance)?;
+        super::covariance::Udu::factor_into(
+            &mut self.error,
+            self.columns,
+            &mut estimate.covariance,
+        )?;
         Ok(Correction {
             estimate,
             diagnostics: self.diagnostics,
@@ -875,8 +879,8 @@ mod tests {
             ];
             for r in 0..10 {
                 for c in 0..C {
-                    joint.observation[r][c] = joint.error[r][c]
-                        + 0.1 * joint.error[(r + 3) % ERROR_DIM][c];
+                    joint.observation[r][c] =
+                        joint.error[r][c] + 0.1 * joint.error[(r + 3) % ERROR_DIM][c];
                 }
                 joint.observation[r][21 + r] += 0.1;
                 joint.residual[r] = 0.02 * (r + 1) as f32;
