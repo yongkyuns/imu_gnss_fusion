@@ -15,6 +15,7 @@ mod maps;
 mod orthogonal;
 mod pages;
 mod plots;
+mod preferences;
 mod runtime;
 mod state;
 mod trace_query;

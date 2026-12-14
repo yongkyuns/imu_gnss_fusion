@@ -30,6 +30,11 @@ const PLOT_Y_LABEL_SPACING: egui::emath::Rangef = egui::emath::Rangef {
 #[cfg(target_arch = "wasm32")]
 const TIME_SERIES_PLOT_FRAME_PADDING: f32 = 26.0;
 
+pub(super) fn time_series_plot_id(title: &str) -> egui::Id {
+    // Keep the same view bounds when a selected plot moves to another layout.
+    egui::Id::new(("time_series_plot", title))
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct PlotRenderOptions<'a> {
     pub(super) max_points_per_trace: usize,
@@ -842,7 +847,12 @@ where
             .max(120.0);
         let desired_size = egui::vec2(
             ui.available_width(),
-            plot_height + TIME_SERIES_PLOT_FRAME_PADDING,
+            plot_height
+                + if show_title_label {
+                    TIME_SERIES_PLOT_FRAME_PADDING
+                } else {
+                    0.0
+                },
         );
         let (rect, _) = ui.allocate_exact_size(desired_size, egui::Sense::hover());
         if !ui.is_rect_visible(rect) {
@@ -947,6 +957,7 @@ where
                 );
 
                 let mut plot = Plot::new(title)
+                    .id(time_series_plot_id(title))
                     .height(plot_height)
                     .show_background(show_title_label)
                     .grid_spacing(subtle_plot_grid_spacing())
@@ -968,7 +979,9 @@ where
                     ])
                     .allow_drag(true)
                     .allow_zoom(true)
-                    .allow_scroll(true)
+                    // The surrounding dock owns ordinary wheel/trackpad scrolling.
+                    // Modifier-wheel and pinch still zoom; dragging still pans.
+                    .allow_scroll(false)
                     .allow_boxed_zoom(true)
                     .allow_axis_zoom_drag(true);
                 if let PlotYAxis::Log10 { unit, .. } = y_axis {
@@ -996,7 +1009,7 @@ where
                 let shared_cursor_color = shared_cursor_color(&visuals);
                 plot.show(ui, |plot_ui| {
                     let bounds = plot_ui.plot_bounds();
-                    let selection_id = plot_ui.response().id.with("selected-time-range");
+                    let selection_id = time_series_plot_id(title).with("selected-time-range");
                     let old_revision = plot_ui
                         .ctx()
                         .data(|data| data.get_temp::<u64>(selection_id));

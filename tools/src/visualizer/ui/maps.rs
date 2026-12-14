@@ -19,7 +19,8 @@ use super::colors::{
 use super::state::{NAVIGATION_FILTER_LABEL, is_reference_trace_name};
 use super::trace_query::sample_trace_at;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(super) enum MapColorSource {
     None,
     Speed,

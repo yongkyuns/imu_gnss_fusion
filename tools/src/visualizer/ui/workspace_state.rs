@@ -4,7 +4,8 @@ use crate::visualizer::model::{PlotData, Trace};
 
 use super::trace_query::{concat_trace_refs_matching, trace_refs, trace_time_range};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(super) enum WorkspaceLayout {
     MapAndPlots,
     #[default]
@@ -25,7 +26,8 @@ impl WorkspaceLayout {
 }
 
 /// One catalog is shared by the plot picker and every workspace layout.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(super) enum AnalysisPlot {
     Speed,
     Roll,
@@ -223,6 +225,7 @@ pub(super) struct WorkspaceState {
     pub previous: Option<RunSnapshot>,
     pub pending: Option<RunSnapshot>,
     pub settings_changed: bool,
+    pub(super) saved_preferences: Option<super::preferences::WorkspacePreferences>,
 }
 
 impl Default for WorkspaceState {
@@ -249,11 +252,23 @@ impl Default for WorkspaceState {
             previous: None,
             pending: None,
             settings_changed: false,
+            saved_preferences: None,
         }
     }
 }
 
 impl WorkspaceState {
+    /// Restore panel arrangement without changing the recording or inspection time.
+    pub fn reset_layout(&mut self) {
+        let defaults = Self::default();
+        self.layout = defaults.layout;
+        self.plots = defaults.plots;
+        self.columns = defaults.columns;
+        self.plot_height = defaults.plot_height;
+        self.map_fraction = defaults.map_fraction;
+        self.focused_plot = None;
+    }
+
     pub fn reset_default_plots(&mut self) {
         self.plots = vec![AnalysisPlot::Heading, AnalysisPlot::MountPitch];
         self.focused_plot = None;
@@ -339,6 +354,44 @@ pub(super) fn recording_range(data: &PlotData) -> Option<[f64; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reset_layout_restores_panels_and_sizes_without_changing_inspection_state() {
+        let mut state = WorkspaceState {
+            layout: WorkspaceLayout::MapOnly,
+            plots: vec![AnalysisPlot::Speed, AnalysisPlot::RoadRoughness],
+            columns: 3,
+            plot_height: 400.0,
+            map_fraction: 0.75,
+            focused_plot: Some(AnalysisPlot::Speed),
+            pinned_t_s: Some(37.0),
+            time_range: Some([20.0, 60.0]),
+            recording_range: Some([0.0, 200.0]),
+            show_baseline: true,
+            applied: Some(RunSnapshot {
+                label: "Current recording".into(),
+                settings: "applied settings".into(),
+            }),
+            ..Default::default()
+        };
+
+        state.reset_layout();
+
+        let defaults = WorkspaceState::default();
+        assert_eq!(state.layout, defaults.layout);
+        assert_eq!(state.plots, defaults.plots);
+        assert_eq!(state.columns, defaults.columns);
+        assert_eq!(state.plot_height, defaults.plot_height);
+        assert_eq!(state.map_fraction, defaults.map_fraction);
+        assert_eq!(state.focused_plot, None);
+        assert_eq!(state.pinned_t_s, Some(37.0));
+        assert_eq!(state.time_range, Some([20.0, 60.0]));
+        assert_eq!(state.recording_range, Some([0.0, 200.0]));
+        assert!(state.show_baseline);
+        let applied = state.applied.unwrap();
+        assert_eq!(applied.label, "Current recording");
+        assert_eq!(applied.settings, "applied settings");
+    }
 
     #[test]
     fn desktop_default_and_plot_recovery_keep_the_tall_map_layout() {

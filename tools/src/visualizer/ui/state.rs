@@ -84,7 +84,7 @@ pub(super) enum TuningPanel {
     RoadEvents,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub(super) struct EventVisibility {
     pub show_speed_bump: bool,
     pub show_road_shock: bool,

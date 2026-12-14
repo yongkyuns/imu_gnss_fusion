@@ -138,7 +138,16 @@ selected and rerun through Recording.
 The desktop default places a full-height map on the left and the analysis dock
 on the right. The map starts at 63% of the available width; the dock retains a
 minimum usable width and scrolls independently as plots are added. Narrow
-windows use the stacked layout. **Default plots** restores the heading and
+windows use the stacked layout. Drag the divider to resize the map and plot
+dock. Drag a plot's bottom edge to change the shared panel height. Both sizes
+can also be set in **Layout**. Expanding a plot fills the dock; returning to all
+plots restores their arrangement and normal height.
+
+The app remembers plot selection and order, layout, panel sizes, layers, map
+coloring, and the uncertainty toggle on this device. **Layout → Reset layout**
+restores the default arrangement and sizes. Saved display preferences do not
+include recording data, filter settings, inspection times, or access tokens.
+**Default plots** restores the heading and
 mount-pitch panels beside the map, and adding a plot from **Map focus** returns
 to the same desktop layout.
 
@@ -187,11 +196,18 @@ initialization failed.
 
 ### Timeline And Inspection
 
-Hover a plot to synchronize its time cursor with other visible plots and map
-markers. Click a plot, drag the timeline slider, or edit the numeric time to pin
-inspection. Left/right arrow keys step through time; Shift increases the step.
-Escape or the **Pinned** control releases the pin. These shortcuts are inactive
-while typing in a field.
+Hover anywhere inside a plot to move the timeline slider and time readout,
+other visible plot cursors, and map markers together. The last inspected time
+stays visible when the pointer leaves the plot. Click a plot, drag the timeline
+slider, or edit the numeric time to pin inspection. A pin keeps the shared time
+fixed while trace tooltips remain available at the pointer. Left/right arrow
+keys step through time; Shift increases the step. Escape or the **Pinned**
+control releases the pin and resumes **Follow pointer**. These shortcuts are
+inactive while typing in a field.
+
+Ordinary scrolling moves through the plot dock without changing plot bounds.
+Use Ctrl/Cmd-scroll or pinch to zoom, drag to pan, right-drag to select a zoom
+box, and double-click to reset the plot view.
 
 **Interval** accepts exact start/end times and offers **Whole recording** to
 reset. A selected interval applies to linked plot time axes and emphasizes the
