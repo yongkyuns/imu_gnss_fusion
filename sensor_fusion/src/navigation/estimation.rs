@@ -12,8 +12,12 @@ use super::state::{ERROR_DIM, ErrorState};
 use stack_algebra::Vector;
 use stack_algebra::covariance::{self, Conditioned};
 
-/// Three antenna position, three antenna velocity and four constraint rows.
-pub const MAX_OBSERVATIONS: usize = 10;
+/// Largest individual physical observation (GNSS position or velocity).
+pub const MAX_BLOCK_ROWS: usize = 3;
+/// Joint scalar rows sharing one physical aperture: 3 + 3 + 2 + 2.
+pub const MAX_JOINT_ROWS: usize = 10;
+/// Compatibility name for the full joint observation capacity.
+pub const MAX_OBSERVATIONS: usize = MAX_JOINT_ROWS;
 
 /// Original physical observation block, independent of row ordering.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,29 +48,29 @@ impl MeasurementKind {
 /// variables. All noise scaling belongs in those columns. Receiver and model
 /// noise are additional columns with zero entries in `error`.
 #[derive(Debug)]
-pub struct JointFactor<const C: usize> {
+pub struct JointFactor<const C: usize, const M: usize = MAX_JOINT_ROWS> {
     pub error: Factor<ERROR_DIM, C>,
-    pub observation: Factor<MAX_OBSERVATIONS, C>,
-    pub residual: Vector<MAX_OBSERVATIONS>,
-    pub kinds: [MeasurementKind; MAX_OBSERVATIONS],
+    pub observation: Factor<M, C>,
+    pub residual: Vector<M>,
+    pub kinds: [MeasurementKind; M],
     pub rows: usize,
     pub columns: usize,
 }
 
-impl<const C: usize> JointFactor<C> {
+impl<const C: usize, const M: usize> JointFactor<C, M> {
     pub const fn zero() -> Self {
         Self {
             error: Factor::zero(),
             observation: Factor::zero(),
-            residual: Vector::from_columns([[0.0; MAX_OBSERVATIONS]]),
-            kinds: [MeasurementKind::GnssPosition; MAX_OBSERVATIONS],
+            residual: Vector::from_columns([[0.0; M]]),
+            kinds: [MeasurementKind::GnssPosition; M],
             rows: 0,
             columns: 0,
         }
     }
 }
 
-impl<const C: usize> Default for JointFactor<C> {
+impl<const C: usize, const M: usize> Default for JointFactor<C, M> {
     fn default() -> Self {
         Self::zero()
     }
@@ -179,8 +183,12 @@ fn condition_impl<const C: usize, const GAIN_COLUMNS: usize>(
         if !selection[..joint.rows].iter().any(|selected| *selected) {
             continue;
         }
-        let marginal =
-            covariance::marginal(&joint.observation, joint.rows, joint.columns, &selection)?;
+        let marginal = covariance::marginal_bounded::<MAX_JOINT_ROWS, C, MAX_BLOCK_ROWS>(
+            &joint.observation,
+            joint.rows,
+            joint.columns,
+            &selection,
+        )?;
         if marginal.is_empty() {
             continue;
         }
@@ -218,21 +226,21 @@ pub fn condition_unrestricted<const C: usize>(
 
 /// Conditions one initialization likelihood while honoring explicitly considered
 /// coordinates. Observation Jacobians and all prior cross-covariances remain.
-pub(crate) fn condition_initialization<const C: usize>(
-    joint: &mut JointFactor<C>,
+pub(crate) fn condition_initialization<const C: usize, const M: usize>(
+    joint: &mut JointFactor<C, M>,
     considered: &[bool; ERROR_DIM],
 ) -> Result<Correction<0>, NumericalError> {
     condition_initialization_with_gain(joint, considered)
 }
 
-fn condition_initialization_with_gain<const C: usize, const GAIN_COLUMNS: usize>(
-    joint: &mut JointFactor<C>,
+fn condition_initialization_with_gain<const C: usize, const M: usize, const GAIN_COLUMNS: usize>(
+    joint: &mut JointFactor<C, M>,
     considered: &[bool; ERROR_DIM],
 ) -> Result<Correction<GAIN_COLUMNS>, NumericalError> {
-    if joint.rows > MAX_OBSERVATIONS || joint.columns > C {
+    if joint.rows > M || joint.columns > C {
         return Err(NumericalError::InvalidDimension);
     }
-    let mut selected = [false; MAX_OBSERVATIONS];
+    let mut selected = [false; M];
     selected[..joint.rows].fill(true);
     condition_selected(
         joint,
@@ -247,9 +255,9 @@ fn condition_initialization_with_gain<const C: usize, const GAIN_COLUMNS: usize>
 }
 
 /// Numerical conditioning is shared; physical selection and diagnostics stay here.
-fn condition_selected<const C: usize, const GAIN_COLUMNS: usize>(
-    joint: &mut JointFactor<C>,
-    accepted: &[bool; MAX_OBSERVATIONS],
+fn condition_selected<const C: usize, const M: usize, const GAIN_COLUMNS: usize>(
+    joint: &mut JointFactor<C, M>,
+    accepted: &[bool; M],
     considered: &[bool; ERROR_DIM],
     diagnostics: UpdateDiagnostics,
     reset: bool,
