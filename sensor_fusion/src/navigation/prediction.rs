@@ -4,12 +4,15 @@
 //! of the sparse stored-coordinate derivatives avoids storing 23-by-23 ambient
 //! matrices. This is analytic linear algebra, not numerical differentiation.
 
-use super::math::*;
+use super::geodetic::{EARTH_RATE, Ecef, Mat3, Position, Sensor};
 use super::measurement::{self, Geometry, Model};
 use super::state::{
     ErrorMatrix, ErrorState, InputJacobian, ModelError, NominalState, StoredDirection,
 };
-use stack_algebra::Quaternion;
+use stack_algebra::robotics::{
+    QuaternionNormalization, Rotation, Vector3, left_project, rotation_derivative, skew,
+};
+use stack_algebra::{Matrix, Quaternion, Vector, vector};
 
 // Only position, velocity and the sensor quaternion have continuous dynamics.
 // Calibration, mounting and geometry coordinates remain constant in this map.
@@ -262,7 +265,6 @@ pub fn gravity(position: Position<Ecef>) -> (Vector3<Ecef>, Mat3) {
     const MU: f32 = 3.986_004_4e14;
     const A: f32 = 6_378_137.;
     const J2: f32 = 1.082_629_8e-3;
-    const OMEGA: f32 = 7.292_115e-5;
     // Position remains f64; this smooth local field uses normalized f32 values.
     let x: Vector<3> = position.into_vector().cast();
     let inverse_radius = 1. / crate::float::sqrtf(x.dot(&x));
@@ -272,8 +274,8 @@ pub fn gravity(position: Position<Ecef>) -> (Vector3<Ecef>, Mat3) {
     let radius_ratio = A * inverse_radius;
     let beta = 1.5 * J2 * radius_ratio * radius_ratio;
     let z = u.z;
-    let d = Vector::from_array([1., 1., 3.]);
-    let omega_squared = OMEGA * OMEGA;
+    let d = vector![1.; 1.; 3.];
+    let omega_squared = EARTH_RATE.z * EARTH_RATE.z;
     let g = Vector::from_fn(|i, _| {
         -radial_gravity * u[i] * (1. + beta * (d[i] - 5. * z * z))
             + if i < 2 { omega_squared * x[i] } else { 0. }
@@ -400,6 +402,26 @@ fn project_dynamics(
 mod tests {
     use super::*;
     #[test]
+    fn finite_extreme_gyro_does_not_collapse_equivariant_attitude_derivative() {
+        let mut stored = [0.0; 23];
+        stored[0] = 6_378_137.;
+        stored[6] = 1.0;
+        stored[16] = 1.0;
+        let state = NominalState::from_array(stored).unwrap();
+        for rate in [1.0, 1e22] {
+            let input = ImuInput {
+                specific_force: Vector3::new(0.0, 0.0, 0.0),
+                angular_rate: Vector3::new(0.0, 0.0, rate),
+            };
+            let prediction = Prediction::new(&state, input, 0.01).unwrap();
+            // Both angular rates are along ECEF Z, so left yaw commutes with
+            // every integration stage. Its derivative is one, irrespective
+            // of the input magnitude; floating overflow must not make it zero.
+            assert!((*prediction.transition.at::<8, 8>() - 1.0).abs() < 1e-6);
+        }
+    }
+
+    #[test]
     fn gravity_is_effective_and_symmetric() {
         let (g, j) = gravity(Position::new(6_378_137., 0., 0.));
         assert!((g.x + 9.780_28).abs() < 0.001);
@@ -438,8 +460,8 @@ mod tests {
         let prediction = Prediction::new(
             &state,
             ImuInput {
-                specific_force: Vector3::from_array([0.4, -1.2, -9.2]),
-                angular_rate: Vector3::from_array([0.2, -0.1, 0.3]),
+                specific_force: Vector3::new(0.4, -1.2, -9.2),
+                angular_rate: Vector3::new(0.2, -0.1, 0.3),
             },
             0.007,
         )

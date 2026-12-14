@@ -7,10 +7,10 @@
 //! state-residual covariance, including indirect sensitivity through the prior.
 
 use super::covariance::{Factor, NumericalError};
-use super::math::left_jacobian;
 use super::state::{ERROR_DIM, ErrorState};
 use stack_algebra::Vector;
 use stack_algebra::covariance::{self, Conditioned};
+use stack_algebra::robotics::left_jacobian;
 
 /// Three antenna position, three antenna velocity and four constraint rows.
 pub const MAX_OBSERVATIONS: usize = 10;

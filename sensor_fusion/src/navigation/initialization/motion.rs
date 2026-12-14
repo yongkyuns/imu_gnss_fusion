@@ -12,12 +12,16 @@ mod geometry;
 
 use super::InitializationError;
 use crate::navigation::covariance::Udu;
-use crate::navigation::math::*;
+use crate::navigation::geodetic::{
+    Car, EARTH_RATE, Ecef, Mat3, Ned, Sensor, ecef_to_geodetic, ned_to_ecef,
+};
 use crate::navigation::prediction::{ImuInput, Prediction, gravity};
 use crate::navigation::{GnssObservation, ImuInterval, NominalState, VelocityProjection};
 use crate::{Config, InitialTravelDirection, MountMode};
-use stack_algebra::robotics::{triad_rotation, triad_rotation_direction};
-use stack_algebra::{Factor, matmul_view_into};
+use stack_algebra::robotics::{
+    Rotation, Vector3, left_jacobian, skew, triad_rotation, triad_rotation_direction,
+};
+use stack_algebra::{Factor, Matrix, Vector, matmul_view_into};
 
 // [relative attitude, force integral, accelerometer correction, gyro correction,
 //  quiet corrected-force error, current clock, baseline clock,
@@ -538,6 +542,7 @@ fn local_down(g: GnssObservation) -> Result<Vector3<Ecef>, InitializationError> 
 mod tests {
     use super::*;
     use crate::navigation::covariance::NumericalError;
+    use crate::navigation::geodetic::{Position, geodetic_to_ecef};
     use crate::navigation::{MeasurementCovariance, SpectralDensity};
     use stack_algebra::robotics::{
         rotation_vector_quaternion, triad_rotation, triad_rotation_direction,
@@ -726,8 +731,8 @@ mod tests {
             }
             let old = a.factor;
             let input = ImuInput {
-                specific_force: Vector3::from_array([0.5, -0.3, -9.7]),
-                angular_rate: Vector3::from_array([0.13, -0.09, 0.2]),
+                specific_force: Vector3::new(0.5, -0.3, -9.7),
+                angular_rate: Vector3::new(0.13, -0.09, 0.2),
             };
             let interval = ImuInterval {
                 start_s: a.epoch_s(),

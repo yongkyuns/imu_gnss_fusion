@@ -15,20 +15,23 @@ estimator policy. Both use fixed storage and support builds without an allocator
 | Fixed matrices/vectors, operators, named components, constant-coordinate and block access | `stack-algebra` core |
 | Common-noise factor storage and compression, UDU factorization, triangular solves, semidefinite distances, marginalization, projected covariance, numerical conditioning | `stack-algebra::covariance` |
 | Quaternion algebra, unit rotations, frame-aware vectors/points, skew, Euler conversion/Jacobians, rotation derivatives, two-vector attitude alignment | `stack-algebra::robotics` and geometry exports |
-| Meaning of ECEF, NED, sensor and car frames; WGS84 conversion and gravity initialization seed | `navigation::math` |
+| Meaning of ECEF, NED, sensor and car frames; WGS84 conversion | `navigation::geodetic` |
+| Gravity orientation seed | `navigation::initialization` |
 | State/error ordering, mechanization, noise units, Jacobians of physical observations | Navigation state, prediction, config and measurement modules |
 | Observation gates, considered-parameter selection, diagnostics, aperture retries and state commits | Navigation estimation/filter and streaming facade |
 
 `navigation::covariance` is a compatibility re-export of the shared numerical
-types. `navigation::math` re-exports shared types alongside this application's
-frame names. There is no second quaternion, matrix multiply, or UDU algorithm
+types. `navigation::geodetic` owns the application frame names and WGS84 conversions.
+Shared algebra operations are imported directly in the implementation; the module
+also re-exports shared types for consumers. Use `eye!(3)` for a literal identity
+and `diag![variance; 3]` for a diagonal of repeated values. There is no second quaternion, matrix multiply, or UDU algorithm
 in the production navigation implementation. Independent test calculations
 remain separate so regressions cannot pass by comparing a function with itself.
 
 ## Mathematical values in the public API
 
 ```rust
-use sensor_fusion::navigation::math::{Car, Rotation, Sensor, Vector3};
+use sensor_fusion::navigation::geodetic::{Car, Rotation, Sensor, Vector3};
 
 let angular_rate_s = Vector3::<Sensor>::new(0.01, -0.02, 0.3);
 let q_cs = Rotation::<Car, Sensor>::from_euler_zyx(0.0, 0.0, 0.1).unwrap();

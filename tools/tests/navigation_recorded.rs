@@ -14,7 +14,7 @@ use std::time::Instant;
 
 use flate2::read::GzDecoder;
 use sensor_fusion::navigation::covariance::Udu;
-use sensor_fusion::navigation::math::{self, Car, Ned, Rotation, Sensor, Vector3};
+use sensor_fusion::navigation::geodetic::{self, Car, Ned, Rotation, Sensor, Vector3};
 use sensor_fusion::navigation::prediction::ImuInput;
 use sensor_fusion::navigation::{
     ConstraintValidity, GnssObservation, ImuInterval, MeasurementCovariance, NavigationFilter,
@@ -338,13 +338,13 @@ fn covered_parking_default_startup_tracks_recorded_navigation() {
         if (reference.time - epoch).abs() > 0.05 {
             return;
         }
-        let ref_ecef = math::geodetic_to_ecef(
+        let ref_ecef = geodetic::geodetic_to_ecef(
             reference.lla[0].to_radians(),
             reference.lla[1].to_radians(),
             reference.lla[2],
         )
         .unwrap();
-        let q_ne = math::ned_to_ecef(reference.lla[0].to_radians(), reference.lla[1].to_radians())
+        let q_ne = geodetic::ned_to_ecef(reference.lla[0].to_radians(), reference.lla[1].to_radians())
             .unwrap()
             .inverse();
         let position_error = q_ne
@@ -544,13 +544,13 @@ fn stop_go_default_alignment_survives_slow_creep_before_acceleration() {
         if (reference.time - epoch).abs() > 0.05 {
             return;
         }
-        let ref_ecef = math::geodetic_to_ecef(
+        let ref_ecef = geodetic::geodetic_to_ecef(
             reference.lla[0].to_radians(),
             reference.lla[1].to_radians(),
             reference.lla[2],
         )
         .unwrap();
-        let q_ne = math::ned_to_ecef(reference.lla[0].to_radians(), reference.lla[1].to_radians())
+        let q_ne = geodetic::ned_to_ecef(reference.lla[0].to_radians(), reference.lla[1].to_radians())
             .unwrap()
             .inverse();
         let position_error = q_ne
@@ -662,12 +662,12 @@ fn run_recording(dataset: &str) -> Result<Metrics> {
     let perturbation = Rotation::<Car, Car>::new([half_angle.cos(), half_angle.sin(), 0., 0.])
         .ok_or("invalid fixed perturbation")?;
     let initial_mount = perturbation.compose(&known_mount);
-    let q_en = math::ned_to_ecef(pose.lla[0].to_radians(), pose.lla[1].to_radians())
+    let q_en = geodetic::ned_to_ecef(pose.lla[0].to_radians(), pose.lla[1].to_radians())
         .ok_or("invalid reference location")?;
     let q_nc = Rotation::<Ned, Car>::new(quaternion(attitude.degrees))
         .ok_or("invalid reference car attitude")?;
     let initial = NominalState {
-        x_e: math::geodetic_to_ecef(
+        x_e: geodetic::geodetic_to_ecef(
             pose.lla[0].to_radians(),
             pose.lla[1].to_radians(),
             pose.lla[2],
@@ -961,7 +961,7 @@ impl Recording {
 }
 
 fn receiver(fix: Fix) -> Result<GnssObservation> {
-    let q_en = math::ned_to_ecef(fix.lla[0].to_radians(), fix.lla[1].to_radians())
+    let q_en = geodetic::ned_to_ecef(fix.lla[0].to_radians(), fix.lla[1].to_radians())
         .ok_or("receiver location")?;
     let c = q_en.matrix();
     let mut factor = Factor::<6, 6>::zero();
@@ -973,7 +973,7 @@ fn receiver(fix: Fix) -> Result<GnssObservation> {
     }
     Ok(GnssObservation {
         stamp_s: fix.time,
-        position_e: math::geodetic_to_ecef(
+        position_e: geodetic::geodetic_to_ecef(
             fix.lla[0].to_radians(),
             fix.lla[1].to_radians(),
             fix.lla[2],

@@ -1,17 +1,17 @@
 //! Output projection checked independently with dense double-precision algebra.
 use sensor_fusion::navigation::NominalState;
 use sensor_fusion::navigation::covariance::Udu;
-use sensor_fusion::navigation::math::{self, Car, Ned, Rotation, Sensor, Vector3};
+use sensor_fusion::navigation::geodetic::{self, Car, Ned, Rotation, Sensor, Vector3};
 use sensor_fusion::{Config, SensorFusion};
 use stack_algebra::Factor;
 
 #[test]
 fn output_keeps_correlated_sensor_mount_and_calibration_uncertainty() {
-    let q_en = math::ned_to_ecef(0.75, -1.38).unwrap();
+    let q_en = geodetic::ned_to_ecef(0.75, -1.38).unwrap();
     let q_nc = Rotation::<Ned, Car>::new([0.8, 0.1, -0.2, 0.5]).unwrap();
     let q_cs = Rotation::<Car, Sensor>::new([0.7, -0.4, 0.1, 0.2]).unwrap();
     let state = NominalState {
-        x_e: math::geodetic_to_ecef(0.75, -1.38, 100.0).unwrap(),
+        x_e: geodetic::geodetic_to_ecef(0.75, -1.38, 100.0).unwrap(),
         v_e: q_en.rotate(Vector3::from_array([10.0, -2.0, 0.1])),
         q_es: q_en.compose(&q_nc).compose(&q_cs),
         b_f: Vector3::from_array([0.01, -0.02, 0.03]),
@@ -59,8 +59,8 @@ fn output_keeps_correlated_sensor_mount_and_calibration_uncertainty() {
                 .sum()
         })
     });
-    let lla = math::ecef_to_geodetic(state.x_e).unwrap();
-    let q_ne = math::ned_to_ecef(lla[0], lla[1]).unwrap().inverse();
+    let lla = geodetic::ecef_to_geodetic(state.x_e).unwrap();
+    let q_ne = geodetic::ned_to_ecef(lla[0], lla[1]).unwrap().inverse();
     let c_ne = q_ne.matrix();
     let c_nc = q_ne.compose(&state.car_attitude()).matrix();
     let mut map: [[f64; 21]; 21] =

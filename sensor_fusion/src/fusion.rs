@@ -2,16 +2,16 @@
 use crate::diagnostics::*;
 use crate::fusion_types::*;
 use crate::navigation::covariance::Udu;
+use crate::navigation::geodetic::{self, Car, Ecef, Ned, Position, Sensor};
 use crate::navigation::initialization::motion::MotionAlignment;
 use crate::navigation::initialization::{GravityObservation, refine_gravity_prior_with_policy};
-use crate::navigation::math::{self, Car, Ecef, Ned, Position, Rotation, Sensor, Vector3};
 use crate::navigation::prediction::ImuInput;
 use crate::navigation::{
     self, ConstraintValidity, GnssObservation, ImuInterval, MeasurementCovariance,
     NavigationFilter, NominalState, Observations, Phase, StepReport,
 };
-use stack_algebra::robotics::Point3;
-use stack_algebra::{Factor, Matrix, MatrixWrite, Vector, matmul_view_into, vector};
+use stack_algebra::robotics::{Point3, Rotation, Vector3};
+use stack_algebra::{Factor, Matrix, MatrixWrite, Vector, diag, matmul_view_into, vector};
 
 const IMU_CAPACITY: usize = 64;
 const GNSS_CAPACITY: usize = 8;
@@ -177,8 +177,8 @@ impl SensorFusion {
         epoch_s: f64,
     ) -> Result<Self, RuntimeError> {
         let mut out = Self::with_config(config)?;
-        let lla = math::ecef_to_geodetic(state.x_e).ok_or(RuntimeError::InvalidInput)?;
-        let q_en = math::ned_to_ecef(lla[0], lla[1]).ok_or(RuntimeError::InvalidInput)?;
+        let lla = geodetic::ecef_to_geodetic(state.x_e).ok_or(RuntimeError::InvalidInput)?;
+        let q_en = geodetic::ned_to_ecef(lla[0], lla[1]).ok_or(RuntimeError::InvalidInput)?;
         out.anchor = Some(Anchor {
             position: state.x_e,
             q_en,
@@ -210,7 +210,7 @@ impl SensorFusion {
         Some(self.anchor?.lla.map(|x| x as f32))
     }
     pub fn position_lla_f64(&self) -> Option<[f64; 3]> {
-        let p = math::ecef_to_geodetic(self.filter.as_ref()?.state().x_e)?;
+        let p = geodetic::ecef_to_geodetic(self.filter.as_ref()?.state().x_e)?;
         Some([p[0].to_degrees(), p[1].to_degrees(), p[2]])
     }
     pub fn position_lla(&self) -> Option<[f32; 3]> {
@@ -456,7 +456,7 @@ impl SensorFusion {
         let rate = self.filter.as_ref().map_or(0., |f| {
             let state = f.state();
             let corrected = sample.gyro_radps + state.b_omega;
-            let earth_s = state.q_es.inverse() * math::EARTH_RATE;
+            let earth_s = state.q_es.inverse() * geodetic::EARTH_RATE;
             (state.q_cs * (corrected - earth_s)).z.abs()
         });
         if let (Some(filter), Some(previous)) = (self.filter.as_ref(), self.latest_imu) {
@@ -823,8 +823,8 @@ impl SensorFusion {
             }
             return Ok(());
         };
-        let lla = math::ecef_to_geodetic(state.x_e).ok_or(RuntimeError::InvalidInput)?;
-        let q_en = math::ned_to_ecef(lla[0], lla[1]).ok_or(RuntimeError::InvalidInput)?;
+        let lla = geodetic::ecef_to_geodetic(state.x_e).ok_or(RuntimeError::InvalidInput)?;
+        let q_en = geodetic::ned_to_ecef(lla[0], lla[1]).ok_or(RuntimeError::InvalidInput)?;
         self.install_initial_prior(
             state,
             covariance,
@@ -932,7 +932,7 @@ impl SensorFusion {
         };
         let observation = to_ecef(gnss)?;
         let position = observation.position_e;
-        let q_en = math::ned_to_ecef(gnss.lat_deg.to_radians(), gnss.lon_deg.to_radians())
+        let q_en = geodetic::ned_to_ecef(gnss.lat_deg.to_radians(), gnss.lon_deg.to_radians())
             .ok_or(RuntimeError::InvalidInput)?;
         let q_cs = match i.mount_mode {
             MountMode::Auto => Rotation::<Car, Sensor>::identity(),
@@ -965,7 +965,7 @@ impl SensorFusion {
         let prior = prior.transform(&transform).map_err(numeric)?;
         let white = self.config.filter.noise.imu.intensity();
         let gravity_covariance = white.block_at::<3, 3, 0, 0>().to_matrix() / gravity.duration_s
-            + Matrix::<3, 3>::eye() * (i.gravity_residual_std_mps2 * i.gravity_residual_std_mps2);
+            + diag![i.gravity_residual_std_mps2 * i.gravity_residual_std_mps2; 3];
         let covariance = MeasurementCovariance::correlated(gravity_covariance).map_err(numeric)?;
         let (refined, prior) = refine_gravity_prior_with_policy(
             &state,
@@ -1229,9 +1229,9 @@ fn to_ecef(g: GnssSample) -> Result<GnssObservation, RuntimeError> {
     {
         return Err(RuntimeError::InvalidInput);
     }
-    let p = math::geodetic_to_ecef(g.lat_deg.to_radians(), g.lon_deg.to_radians(), g.height_m)
+    let p = geodetic::geodetic_to_ecef(g.lat_deg.to_radians(), g.lon_deg.to_radians(), g.height_m)
         .ok_or(RuntimeError::InvalidInput)?;
-    let q_en = math::ned_to_ecef(g.lat_deg.to_radians(), g.lon_deg.to_radians())
+    let q_en = geodetic::ned_to_ecef(g.lat_deg.to_radians(), g.lon_deg.to_radians())
         .ok_or(RuntimeError::InvalidInput)?;
     let c = q_en.matrix();
     let mut factor = Factor::<6, 6>::zero();

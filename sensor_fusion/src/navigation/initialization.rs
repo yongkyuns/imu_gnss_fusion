@@ -10,10 +10,27 @@ pub mod motion;
 use super::config::{CalibrationPolicy, MeasurementCovariance};
 use super::covariance::{NumericalError, Udu};
 use super::estimation::{self, JointFactor};
-use super::math::{Sensor, Vector3};
+use super::geodetic::{Ned, Sensor};
 use super::measurement::gravity_initialization;
 use super::state::{ModelError, NominalState, reset_jacobian};
 use stack_algebra::matmul_view_into;
+use stack_algebra::robotics::{Rotation, Vector3};
+
+/// One stationary gravity initialization with an externally chosen sensor yaw.
+/// Specific force points upward at rest. This seed cannot identify vehicle bank
+/// separately from mounting tilt; its uncertainty belongs in the supplied prior.
+pub fn gravity_alignment(
+    specific_force: Vector3<Sensor>,
+    sensor_yaw_rad: f32,
+) -> Option<Rotation<Ned, Sensor>> {
+    if !specific_force.is_finite() || !sensor_yaw_rad.is_finite() {
+        return None;
+    }
+    let down = -specific_force.normalized()?;
+    let roll = crate::float::atan2f(down.y, down.z);
+    let pitch = crate::float::atan2f(-down.x, crate::float::hypotf(down.y, down.z));
+    Rotation::from_euler_zyx(roll, pitch, sensor_yaw_rad)
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct GravityObservation {
@@ -95,6 +112,22 @@ mod tests {
     use super::super::prediction::gravity;
     use super::*;
     use stack_algebra::Vector;
+    use stack_algebra::robotics::rotation_vector_quaternion;
+
+    #[test]
+    fn gravity_seed_uses_upward_specific_force_and_external_yaw() {
+        let qz = rotation_vector_quaternion(&Vector::from_array([0., 0., 0.7]));
+        let qy = rotation_vector_quaternion(&Vector::from_array([0., -0.2, 0.]));
+        let qx = rotation_vector_quaternion(&Vector::from_array([0.4, 0., 0.]));
+        let truth = Rotation::<Ned, Sensor>::from_quaternion(qz * qy * qx).unwrap();
+        let force = truth.inverse().rotate(Vector3::from_array([0., 0., -9.8]));
+        let seeded = gravity_alignment(force, 0.7).unwrap();
+        for i in 0..3 {
+            for j in 0..3 {
+                assert!((truth.matrix()[(i, j)] - seeded.matrix()[(i, j)]).abs() < 3e-7);
+            }
+        }
+    }
 
     #[test]
     fn gravity_refines_sensor_tilt_and_preserves_bias_nuisance_uncertainty() {

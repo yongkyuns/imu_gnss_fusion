@@ -3,11 +3,12 @@
 use super::config::{ConfigError, FilterConfig, MeasurementCovariance};
 use super::covariance::{NumericalError, Udu};
 use super::estimation::{self, JointFactor, MeasurementKind, UpdateDiagnostics};
-use super::math::{EARTH_RATE, Ecef, IDENTITY3, Mat3, Ned, Position, Rotation, Vector3};
+use super::geodetic::{EARTH_RATE, Ecef, Mat3, Ned, Position};
 use super::measurement::{self, Model};
 use super::prediction::{ImuInput, Prediction};
 use super::state::{ErrorState, ModelError, NominalState};
-use stack_algebra::{MapMut, Matrix, MatrixWrite, Vector, matmul_view_into, matvec_view};
+use stack_algebra::robotics::{Rotation, Vector3};
+use stack_algebra::{MapMut, Matrix, MatrixWrite, Vector, eye, matmul_view_into, matvec_view};
 
 /// Maximum common factor: prior21 + IMU6 + four Gauss nodes*latent7 + receiver6
 /// + constraint4. None of these temporary noise coordinates are filter states.
@@ -58,7 +59,7 @@ impl VelocityProjection {
     }
     pub(crate) fn matrix(self) -> Mat3 {
         match self {
-            Self::Ecef => IDENTITY3,
+            Self::Ecef => eye!(3),
             Self::HorizontalNed(q) => {
                 let mut projection = q.matrix();
                 projection
@@ -70,7 +71,10 @@ impl VelocityProjection {
         }
     }
     fn apply(self, model: &mut Model<6>) {
-        if self.dimensions() == 0 {
+        if matches!(self, Self::Ecef) {
+            return;
+        }
+        if matches!(self, Self::Unavailable) {
             *model.value.segment_mut_at::<3, 3>() = Vector::<3, f64>::zeros();
             model
                 .h

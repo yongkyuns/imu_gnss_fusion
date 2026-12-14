@@ -1,4 +1,4 @@
-//! Earth frames, geodesy and gravity-based navigation initialization.
+//! Application coordinate frames and WGS84 geodetic conversions.
 //!
 //! Reusable vectors, rotations and rotation calculus come from stack-algebra.
 
@@ -11,8 +11,7 @@ pub use stack_algebra::{Matrix, Quaternion, Vector};
 /// Global positions retain double precision to resolve local distances in ECEF.
 pub type Position<F> = stack_algebra::robotics::Point3<F, f64>;
 pub type Mat3 = Matrix<3, 3>;
-pub const IDENTITY3: Mat3 = Matrix::from_columns([[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]);
-pub const EARTH_RATE: Vector3<Ecef> = Vector3::from_array([0., 0., 7.292_115e-5]);
+pub const EARTH_RATE: Vector3<Ecef> = Vector3::new(0., 0., 7.292_115e-5);
 
 /// Earth-centred, Earth-fixed axes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -53,11 +52,11 @@ pub fn geodetic_to_ecef(
         crate::float::cos(longitude_rad),
     );
     let n = WGS84_A / crate::float::sqrt(1. - WGS84_E2 * slat * slat);
-    let p = Position::from_array([
+    let p = Position::new(
         (n + height_m) * clat * clon,
         (n + height_m) * clat * slon,
         (n * (1. - WGS84_E2) + height_m) * slat,
-    ]);
+    );
     p.is_finite().then_some(p)
 }
 
@@ -111,57 +110,16 @@ pub fn ned_to_ecef(latitude_rad: f64, longitude_rad: f64) -> Option<Rotation<Ece
         crate::float::sin(longitude_rad) as f32,
         crate::float::cos(longitude_rad) as f32,
     );
-    Rotation::from_matrix(Matrix::from_rows([
-        [-slat * clon, -slon, -clat * clon],
-        [-slat * slon, clon, -clat * slon],
-        [clat, 0., -slat],
-    ]))
-}
-
-/// One stationary gravity initialization with an externally chosen sensor yaw.
-/// Specific force points upward at rest. This seed cannot identify vehicle bank
-/// separately from mounting tilt; its uncertainty belongs in the supplied prior.
-pub fn gravity_alignment(
-    specific_force: Vector3<Sensor>,
-    sensor_yaw_rad: f32,
-) -> Option<Rotation<Ned, Sensor>> {
-    if !specific_force.is_finite() || !sensor_yaw_rad.is_finite() {
-        return None;
-    }
-    let down = -specific_force.normalized()?;
-    let roll = crate::float::atan2f(down.y, down.z);
-    let pitch = crate::float::atan2f(-down.x, crate::float::hypotf(down.y, down.z));
-    let qz = rotation_vector_quaternion(&Vector::from_array([0., 0., sensor_yaw_rad]));
-    let qy = rotation_vector_quaternion(&Vector::from_array([0., pitch, 0.]));
-    let qx = rotation_vector_quaternion(&Vector::from_array([roll, 0., 0.]));
-    Rotation::from_quaternion(qz * qy * qx)
+    Rotation::from_matrix(stack_algebra::mat![
+        -slat * clon, -slon, -clat * clon;
+        -slat * slon, clon, -clat * slon;
+        clat, 0., -slat;
+    ])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn finite_extreme_gyro_does_not_collapse_equivariant_attitude_derivative() {
-        use super::super::prediction::{ImuInput, Prediction};
-        use super::super::state::NominalState;
-        let mut stored = [0.0; 23];
-        stored[0] = WGS84_A;
-        stored[6] = 1.0;
-        stored[16] = 1.0;
-        let state = NominalState::from_array(stored).unwrap();
-        for rate in [1.0, 1e22] {
-            let input = ImuInput {
-                specific_force: Vector3::new(0.0, 0.0, 0.0),
-                angular_rate: Vector3::new(0.0, 0.0, rate),
-            };
-            let prediction = Prediction::new(&state, input, 0.01).unwrap();
-            // Both angular rates are along ECEF Z, so left yaw commutes with
-            // every integration stage. Its derivative is one, irrespective
-            // of the input magnitude; floating overflow must not make it zero.
-            assert!((*prediction.transition.at::<8, 8>() - 1.0).abs() < 1e-6);
-        }
-    }
-
     #[test]
     fn geodetic_conversion_roundtrips_near_and_at_poles() {
         for [latitude, longitude, height] in [
@@ -181,23 +139,9 @@ mod tests {
         assert_eq!(pole, [core::f64::consts::FRAC_PI_2, 0., 0.]);
         let north = ned_to_ecef(0., 0.)
             .unwrap()
-            .rotate(Vector3::from_array([1., 0., 0.]));
+            .rotate(Vector3::new(1., 0., 0.));
         for (actual, expected) in north.into_array().into_iter().zip([0., 0., 1.]) {
             assert!((actual - expected).abs() < 2e-7);
-        }
-    }
-    #[test]
-    fn gravity_seed_uses_upward_specific_force_and_external_yaw() {
-        let qz = rotation_vector_quaternion(&Vector::from_array([0., 0., 0.7]));
-        let qy = rotation_vector_quaternion(&Vector::from_array([0., -0.2, 0.]));
-        let qx = rotation_vector_quaternion(&Vector::from_array([0.4, 0., 0.]));
-        let truth = Rotation::<Ned, Sensor>::from_quaternion(qz * qy * qx).unwrap();
-        let force = truth.inverse().rotate(Vector3::from_array([0., 0., -9.8]));
-        let seeded = gravity_alignment(force, 0.7).unwrap();
-        for i in 0..3 {
-            for j in 0..3 {
-                assert!((truth.matrix()[(i, j)] - seeded.matrix()[(i, j)]).abs() < 3e-7);
-            }
         }
     }
 }
