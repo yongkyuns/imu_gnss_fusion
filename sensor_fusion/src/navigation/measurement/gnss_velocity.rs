@@ -25,9 +25,18 @@ pub(super) fn antenna_velocity_with_kinematics(
         .h
         .block_mut_at::<3, 3, 0, { E::VELOCITY }>()
         .copy_from(&Mat3::eye());
-    result.h.block_mut_at::<3, 3, 0, { E::ATTITUDE }>().copy_from(&attitude);
-    result.h.block_mut_at::<3, 3, 0, { E::GYRO_CORRECTION }>().copy_from(&gyro);
-    result.h.block_mut_at::<3, 3, 0, { E::MOUNT }>().copy_from(&mounting);
+    result
+        .h
+        .block_mut_at::<3, 3, 0, { E::ATTITUDE }>()
+        .copy_from(&attitude);
+    result
+        .h
+        .block_mut_at::<3, 3, 0, { E::GYRO_CORRECTION }>()
+        .copy_from(&gyro);
+    result
+        .h
+        .block_mut_at::<3, 3, 0, { E::MOUNT }>()
+        .copy_from(&mounting);
     result
         .h
         .block_mut_at::<3, 1, 0, { E::HEIGHT }>()
