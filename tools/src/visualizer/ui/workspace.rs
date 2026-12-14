@@ -233,7 +233,7 @@ impl App {
         let (min_map, min_plots) = if beside {
             (330.0, 360.0)
         } else {
-            (180.0, 170.0)
+            (180.0, self.workspace.plot_height + 58.0)
         };
         // On a very short window, share the space proportionally instead of
         // pushing either surface over the timeline.

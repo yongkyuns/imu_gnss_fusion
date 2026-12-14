@@ -42,6 +42,17 @@ repeat 3 {
 ";
 
 fn synthetic_result() -> Result<(PlotData, ReplayState)> {
+    // The recording is deterministic; replay it once instead of constructing
+    // it concurrently for every UI test. Each test still owns its data and app.
+    static RECORDING: std::sync::OnceLock<std::result::Result<(PlotData, ReplayState), String>> =
+        std::sync::OnceLock::new();
+    match RECORDING.get_or_init(|| build_synthetic_result().map_err(|error| error.to_string())) {
+        Ok(recording) => Ok(recording.clone()),
+        Err(error) => Err(anyhow::anyhow!(error.clone())),
+    }
+}
+
+fn build_synthetic_result() -> Result<(PlotData, ReplayState)> {
     let synthetic = SyntheticVisualizerConfig {
         motion_def: None,
         motion_label: "Synthetic city turns".to_owned(),
@@ -1142,6 +1153,35 @@ fn workspace_layouts_produce_finite_visible_geometry() -> Result<()> {
                     crate::visualizer::theme::apply(&context, UiDensity::Compact, theme);
                 }
                 let output = settled_frame(&mut app, &context, viewport);
+                if layout == WorkspaceLayout::MapAndPlots
+                    && [WEB_VIEWPORT, [1024, 768]].contains(&viewport)
+                {
+                    let timeline = egui::containers::panel::PanelState::load(
+                        &context,
+                        egui::Id::new("recording_timeline"),
+                    )
+                    .expect("timeline was drawn")
+                    .rect;
+                    let mut visible_axes = 0;
+                    for clipped in &output.shapes {
+                        visit(&clipped.shape, &mut |shape| {
+                            if let egui::Shape::Text(text) = shape
+                                && text.galley.text() == "Time · s"
+                            {
+                                let rect = text.visual_bounding_rect();
+                                if clipped.clip_rect.contains_rect(rect)
+                                    && rect.bottom() <= timeline.top()
+                                {
+                                    visible_axes += 1;
+                                }
+                            }
+                        });
+                    }
+                    assert_eq!(
+                        visible_axes, 2,
+                        "{theme:?} {viewport:?}: both stacked charts must paint their complete time-axis labels above the timeline"
+                    );
+                }
                 let primitives = context.tessellate(output.shapes, output.pixels_per_point);
                 assert!(!primitives.is_empty(), "workspace did not paint");
                 let mut visible_vertices = 0;
