@@ -411,6 +411,8 @@ The combined source passed all 84 navigation tests (38 unit, one output
 projection, 15 theory, and 30 streaming) in both `no_std` and `std`
 configurations. Strict Clippy passed with
 `--all-targets --all-features -- -D warnings`.
+The final check includes all three profiling examples; two intentionally unused
+covariance results use explicit discards for the new `must_use` warning.
 The existing runtime-profile test remained ignored.
 
 All four recorded release gates also passed with `std`, matching the production

@@ -135,7 +135,7 @@ fn main() {
     let source = factor();
     measure("Udu::factor21x41", count, || {
         let mut work = black_box(source);
-        black_box(Udu::<21>::from_factor_in_place(&mut work, 41).unwrap());
+        let _ = black_box(Udu::<21>::from_factor_in_place(&mut work, 41).unwrap());
     });
     let mut source_copy = source;
     let covariance = Udu::<21>::from_factor_in_place(&mut source_copy, 41).unwrap();
@@ -144,7 +144,7 @@ fn main() {
     delta.as_mut_slice()[15..18].copy_from_slice(&[-0.001, 0.005, 0.003]);
     let reset = reset_jacobian(&delta);
     measure("Udu::transform21", count, || {
-        black_box(covariance.transform(black_box(&reset)).unwrap());
+        let _ = black_box(covariance.transform(black_box(&reset)).unwrap());
     });
     for rows in [0, 2, 4, 10] {
         let columns = if rows == 10 { 65 } else { 41 + rows };
