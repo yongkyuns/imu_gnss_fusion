@@ -67,7 +67,7 @@ dependencies = [
 [[package]]
 name = "stack-algebra"
 version = "0.4.0"
-source = "git+https://github.com/yongkyuns/stack-algebra?rev=2d3feb39a7fce30ee92b1bacf58b431aa3217ac6#2d3feb39a7fce30ee92b1bacf58b431aa3217ac6"
+source = "git+https://github.com/yongkyuns/stack-algebra?rev=1b56af6c405ebca63554683be78f2456662e61bf#1b56af6c405ebca63554683be78f2456662e61bf"
 dependencies = [
  "approx",
  "num-traits",

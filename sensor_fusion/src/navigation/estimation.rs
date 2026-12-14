@@ -9,13 +9,11 @@
 use super::covariance::{Factor, NumericalError};
 use super::state::{ERROR_DIM, ErrorState};
 use stack_algebra::Vector;
-use stack_algebra::covariance::{self, Conditioned};
+use stack_algebra::covariance::{self, Conditioned, ScalarInnovation};
 use stack_algebra::robotics::left_jacobian;
 
 /// Largest individual physical observation (GNSS position or velocity).
 pub const MAX_BLOCK_ROWS: usize = 3;
-/// Joint scalar rows sharing one physical aperture: 3 + 3 + 2 + 2.
-pub const MAX_JOINT_ROWS: usize = 10;
 
 /// Original physical observation block, independent of row ordering.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,7 +44,7 @@ impl MeasurementKind {
 /// variables. All noise scaling belongs in those columns. Receiver and model
 /// noise are additional columns with zero entries in `error`.
 #[derive(Debug)]
-pub struct JointFactor<const C: usize, const M: usize = MAX_JOINT_ROWS> {
+pub struct JointFactor<const C: usize, const M: usize> {
     pub error: Factor<ERROR_DIM, C>,
     pub observation: Factor<M, C>,
     pub residual: Vector<M>,
@@ -113,7 +111,7 @@ impl UpdateDiagnostics {
 
 /// Correction before nominal-state injection and the rotation-error reset.
 #[derive(Clone, Copy, Debug)]
-pub struct Correction<const GAIN_COLUMNS: usize = MAX_JOINT_ROWS> {
+pub struct Correction<const GAIN_COLUMNS: usize> {
     /// Numerical result written directly into its final storage.
     pub estimate: Conditioned<ERROR_DIM, GAIN_COLUMNS>,
     pub diagnostics: UpdateDiagnostics,
@@ -140,21 +138,17 @@ impl From<NumericalError> for ConditionError {
 /// update through its covariance with the observations, even when its direct
 /// observation Jacobian is zero. Input errors leave persistent state untouched.
 /// The temporary error and observation factors are consumed during conditioning.
-pub fn condition<const C: usize>(
-    joint: &mut JointFactor<C>,
+pub fn condition<const C: usize, const M: usize>(
+    joint: &mut JointFactor<C, M>,
     gate_limits: [Option<f32>; 4],
     considered: &[bool; ERROR_DIM],
-) -> Result<Correction, ConditionError> {
-    condition_impl::<C, MAX_JOINT_ROWS, MAX_JOINT_ROWS, MAX_JOINT_ROWS>(
-        joint,
-        gate_limits,
-        considered,
-        false,
-    )
+) -> Result<Correction<M>, ConditionError> {
+    condition_impl::<C, M, M, M>(joint, gate_limits, considered, false)
 }
 
 /// Runtime correction with the rotation reset folded into its final factor.
-pub(crate) fn condition_navigation<const C: usize, const M: usize>(
+#[cfg(test)]
+fn condition_navigation<const C: usize, const M: usize>(
     joint: &mut JointFactor<C, M>,
     gate_limits: [Option<f32>; 4],
     considered: &[bool; ERROR_DIM],
@@ -226,9 +220,9 @@ fn condition_impl<
 /// Conditions an initialization likelihood without gates or considered coordinates.
 /// No measurement kind is assigned to gravity or other initialization data.
 /// The same common-factor algebra preserves all prior cross-covariances.
-pub fn condition_unrestricted<const C: usize>(
-    joint: &mut JointFactor<C>,
-) -> Result<Correction, NumericalError> {
+pub fn condition_unrestricted<const C: usize, const M: usize>(
+    joint: &mut JointFactor<C, M>,
+) -> Result<Correction<M>, NumericalError> {
     condition_initialization_with_gain(joint, &[false; ERROR_DIM])
 }
 
@@ -293,6 +287,159 @@ fn condition_selected<const C: usize, const M: usize, const GAIN_COLUMNS: usize>
     Ok(result)
 }
 
+/// A single physical observation block. Only the gated raw rows are stored;
+/// after conditioning they contain orthogonal scalar innovation directions.
+pub(crate) struct ObservationBlock<const C: usize, const M: usize> {
+    pub factor: Factor<M, C>,
+    pub residual: Vector<M>,
+    pub rows: usize,
+    prepared: [Option<ScalarInnovation>; M],
+}
+
+impl<const C: usize, const M: usize> ObservationBlock<C, M> {
+    pub fn zero(rows: usize) -> Self {
+        const {
+            assert!(M <= MAX_BLOCK_ROWS);
+        }
+        debug_assert!(rows <= M);
+        Self {
+            factor: Factor::zero(),
+            residual: Vector::zeros(),
+            rows,
+            prepared: [None; M],
+        }
+    }
+}
+
+/// Earlier scalar innovations are retained only to condition later correlated
+/// measurements. They are not a jointly gated measurement or a dense gain.
+pub(crate) trait InnovationHistory {
+    fn project(&self, row: &mut [f32], residual: &mut f32) -> Result<(), NumericalError>;
+}
+
+impl InnovationHistory for () {
+    #[inline]
+    fn project(&self, _: &mut [f32], _: &mut f32) -> Result<(), NumericalError> {
+        Ok(())
+    }
+}
+
+impl<A: InnovationHistory, B: InnovationHistory> InnovationHistory for (&A, &B) {
+    #[inline]
+    fn project(&self, row: &mut [f32], residual: &mut f32) -> Result<(), NumericalError> {
+        self.0.project(row, residual)?;
+        self.1.project(row, residual)
+    }
+}
+
+impl<const C: usize, const M: usize> InnovationHistory for ObservationBlock<C, M> {
+    fn project(&self, row: &mut [f32], residual: &mut f32) -> Result<(), NumericalError> {
+        for i in (0..self.rows).rev() {
+            if let Some(innovation) = self.prepared[i] {
+                innovation.orthogonalize(&self.factor[i][..row.len()], row, residual)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// All observations use the same independent source columns for this aperture.
+/// The error factor is updated in place and compressed only once at the end.
+pub(crate) struct ScalarConditioner<const C: usize> {
+    pub error: Factor<ERROR_DIM, C>,
+    pub columns: usize,
+    considered: [bool; ERROR_DIM],
+    delta: ErrorState,
+    diagnostics: UpdateDiagnostics,
+    support: [bool; C],
+}
+
+impl<const C: usize> ScalarConditioner<C> {
+    pub fn new(considered: [bool; ERROR_DIM]) -> Self {
+        Self {
+            error: Factor::zero(),
+            columns: 0,
+            considered,
+            delta: ErrorState::zeros(),
+            diagnostics: UpdateDiagnostics::default(),
+            support: [false; C],
+        }
+    }
+
+    pub fn update<const M: usize>(
+        &mut self,
+        block: &mut ObservationBlock<C, M>,
+        kind: MeasurementKind,
+        gate_limit: f32,
+        history: &impl InnovationHistory,
+    ) -> Result<(), ConditionError> {
+        if block.rows == 0 {
+            return Ok(());
+        }
+        if !gate_limit.is_finite() || gate_limit < 0.0 {
+            return Err(ConditionError::InvalidGate);
+        }
+        let columns = self.columns;
+        // Gate the complete physical observation in the original common-noise
+        // coordinates, before applying earlier scalar innovations.
+        let marginal = covariance::marginal(&block.factor, block.rows, columns, &[true; M])?;
+        let nis = marginal.mahalanobis_squared(&block.residual)?;
+        let accepted = nis <= gate_limit;
+        self.diagnostics.blocks[kind.index()] = BlockDiagnostic {
+            present: true,
+            accepted,
+            dimension: block.rows as u8,
+            normalized_innovation_squared: nis,
+        };
+        if !accepted {
+            return Ok(());
+        }
+
+        self.diagnostics.accepted_rows += block.rows as u8;
+        for row in block.factor.rows().take(block.rows) {
+            for (seen, &value) in self.support[..columns].iter_mut().zip(row) {
+                *seen |= value != 0.0;
+            }
+        }
+        if self.support[..columns].iter().filter(|&&seen| seen).count()
+            < usize::from(self.diagnostics.accepted_rows)
+        {
+            return Err(NumericalError::Singular.into());
+        }
+
+        for i in (0..block.rows).rev() {
+            let mut rows = block.factor.rows_mut();
+            let row = &mut rows.nth(i).expect("active scalar row")[..columns];
+            let residual = &mut block.residual[i];
+            history.project(row, residual)?;
+            for (j, previous_row) in rows.take(block.rows - i - 1).enumerate().rev() {
+                if let Some(previous) = block.prepared[i + 1 + j] {
+                    previous.orthogonalize(&previous_row[..columns], row, residual)?;
+                }
+            }
+            let innovation = ScalarInnovation::prepare(row, *residual)?;
+            innovation.condition(row, &mut self.error, &self.considered, &mut self.delta)?;
+            block.prepared[i] = Some(innovation);
+        }
+        Ok(())
+    }
+
+    pub fn finish(&mut self) -> Result<Correction<0>, NumericalError> {
+        reset_factor(&mut self.error, self.columns, &self.delta);
+        let mut estimate = Conditioned::zero();
+        estimate.delta = self.delta;
+        super::covariance::Udu::factor_into(
+            &mut self.error,
+            self.columns,
+            &mut estimate.covariance,
+        )?;
+        Ok(Correction {
+            estimate,
+            diagnostics: self.diagnostics,
+        })
+    }
+}
+
 fn reset_factor<const C: usize>(
     factor: &mut Factor<ERROR_DIM, C>,
     columns: usize,
@@ -325,7 +472,7 @@ mod tests {
 
     #[test]
     fn public_condition_retains_full_capacity_for_one_measurement_kind() {
-        let mut joint = JointFactor::<4>::zero();
+        let mut joint = JointFactor::<4, 4>::zero();
         joint.rows = 4;
         joint.columns = 4;
         for row in 0..4 {
@@ -351,7 +498,7 @@ mod tests {
     #[test]
     fn source_rank_bound_rejects_roundoff_innovations_across_physical_blocks() {
         for unrestricted in [false, true] {
-            let mut joint = JointFactor::<8>::zero();
+            let mut joint = JointFactor::<8, 3>::zero();
             joint.rows = 3;
             joint.columns = 8;
             joint.error[0][0] = 1.0;
@@ -430,7 +577,7 @@ mod tests {
         }
     }
 
-    fn example() -> JointFactor<25> {
+    fn example() -> JointFactor<25, 3> {
         let mut result = JointFactor::zero();
         result.rows = 2;
         result.columns = 25;
@@ -458,7 +605,7 @@ mod tests {
 
     /// The only direct state sensitivity is H[15]=1. Other updates must come
     /// from the prior correlation; observation noise is independent in column 21.
-    fn direct_tilt_observation() -> JointFactor<23> {
+    fn direct_tilt_observation() -> JointFactor<23, 1> {
         let mut result = JointFactor::zero();
         result.rows = 1;
         result.columns = 23;
@@ -475,7 +622,9 @@ mod tests {
         result
     }
 
-    fn prior_covariance<const C: usize>(joint: &JointFactor<C>) -> [[f64; ERROR_DIM]; ERROR_DIM] {
+    fn prior_covariance<const C: usize, const M: usize>(
+        joint: &JointFactor<C, M>,
+    ) -> [[f64; ERROR_DIM]; ERROR_DIM] {
         core::array::from_fn(|i| {
             core::array::from_fn(|j| {
                 (0..joint.columns)
@@ -486,8 +635,8 @@ mod tests {
     }
 
     fn assert_matches_dense_two_row_conditioning(
-        original: &JointFactor<25>,
-        result: &Correction,
+        original: &JointFactor<25, 3>,
+        result: &Correction<3>,
         considered: &[bool; ERROR_DIM],
     ) {
         let mut s = [[0.0_f64; 2]; 2];
@@ -581,7 +730,7 @@ mod tests {
         let posterior = result.estimate.covariance.to_covariance();
         for state in 0..ERROR_DIM {
             if ![0, 12, 15].contains(&state) {
-                for column in 0..MAX_JOINT_ROWS {
+                for column in 0..result.estimate.gain.as_slice().len() / ERROR_DIM {
                     assert_eq!(result.estimate.gain[(state, column)], 0.0);
                 }
                 assert_eq!(result.estimate.delta[state], 0.0);
@@ -694,7 +843,7 @@ mod tests {
             let mut considered = [false; ERROR_DIM];
             considered[state] = true;
             let result = condition(&mut example(), [None; 4], &considered).unwrap();
-            for column in 0..MAX_JOINT_ROWS {
+            for column in 0..result.estimate.gain.as_slice().len() / ERROR_DIM {
                 assert_eq!(result.estimate.gain[(state, column)], 0.0);
             }
             assert_eq!(result.estimate.delta[state], 0.0);
@@ -720,6 +869,103 @@ mod tests {
             for j in 0..ERROR_DIM {
                 assert!((f64::from(posterior[(i, j)]) - prior[i][j]).abs() < 2e-7);
             }
+        }
+    }
+
+    #[test]
+    fn streamed_scalar_blocks_match_correlated_batch_reference() {
+        const C: usize = 31;
+        fn block<const M: usize>(
+            joint: &JointFactor<C, 10>,
+            first: usize,
+        ) -> ObservationBlock<C, M> {
+            let mut result = ObservationBlock::zero(M);
+            for i in 0..M {
+                result.factor[i] = joint.observation[first + i];
+                result.residual[i] = joint.residual[first + i];
+            }
+            result
+        }
+
+        for reject_velocity in [false, true] {
+            let mut joint = JointFactor::<C, 10>::zero();
+            joint.rows = 10;
+            joint.columns = C;
+            for r in 0..ERROR_DIM {
+                joint.error[r][r] = 0.2 + 0.01 * r as f32;
+                joint.error[r][21] = 0.03 * (r + 1) as f32;
+            }
+            joint.kinds = [
+                MeasurementKind::RearAxleVelocity,
+                MeasurementKind::RearAxleVelocity,
+                MeasurementKind::GyroTurn,
+                MeasurementKind::GyroTurn,
+                MeasurementKind::GnssPosition,
+                MeasurementKind::GnssPosition,
+                MeasurementKind::GnssPosition,
+                MeasurementKind::GnssVelocity,
+                MeasurementKind::GnssVelocity,
+                MeasurementKind::GnssVelocity,
+            ];
+            for r in 0..10 {
+                for c in 0..C {
+                    joint.observation[r][c] =
+                        joint.error[r][c] + 0.1 * joint.error[(r + 3) % ERROR_DIM][c];
+                }
+                joint.observation[r][21 + r] += 0.1;
+                joint.residual[r] = 0.02 * (r + 1) as f32;
+            }
+            if reject_velocity {
+                joint.residual[7] = 100.;
+            }
+            let mut considered = [false; ERROR_DIM];
+            considered[15] = true;
+            let gates = [100., 100., 100., 100.];
+            let mut streamed = ScalarConditioner::<C>::new(considered);
+            streamed.error = joint.error;
+            streamed.columns = C;
+            let mut velocity = block::<3>(&joint, 7);
+            streamed
+                .update(&mut velocity, MeasurementKind::GnssVelocity, gates[1], &())
+                .unwrap();
+            let mut position = block::<3>(&joint, 4);
+            streamed
+                .update(
+                    &mut position,
+                    MeasurementKind::GnssPosition,
+                    gates[0],
+                    &velocity,
+                )
+                .unwrap();
+            let history = (&velocity, &position);
+            let mut turn = block::<2>(&joint, 2);
+            streamed
+                .update(&mut turn, MeasurementKind::GyroTurn, gates[3], &history)
+                .unwrap();
+            let mut rear = block::<2>(&joint, 0);
+            streamed
+                .update(
+                    &mut rear,
+                    MeasurementKind::RearAxleVelocity,
+                    gates[2],
+                    &(&history, &turn),
+                )
+                .unwrap();
+            let actual = streamed.finish().unwrap();
+            let expected = condition_navigation(&mut joint, gates.map(Some), &considered).unwrap();
+            assert_eq!(
+                actual.diagnostics.accepted_mask(),
+                expected.diagnostics.accepted_mask()
+            );
+            assert_eq!(
+                actual.diagnostics.accepted_rows,
+                expected.diagnostics.accepted_rows
+            );
+            assert_eq!(actual.estimate.delta, expected.estimate.delta);
+            assert_eq!(
+                actual.estimate.covariance.to_covariance(),
+                expected.estimate.covariance.to_covariance()
+            );
         }
     }
 

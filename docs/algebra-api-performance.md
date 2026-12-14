@@ -1,6 +1,11 @@
 # Algebra cleanup: performance checks
 
-**Current integration:** with the separately merged alignment-readiness change present on both sides, the cleanup reduces the linked Thumb probe from **219,790 to 216,898 allocated bytes** (−2,892 B, −1.32%). The updated comparison uses main `19772bbb` and integrated source `172ad599`; its section and layout results appear below.
+The tables below retain measurements at their named revisions. The streamed
+conditioner from #19 subsequently replaced the fixed joint-row workspace.
+Its integration is preserved; the earlier timing and frame measurements do
+not describe that later implementation.
+
+**Earlier readiness integration:** with the separately merged alignment-readiness change present on both sides, the cleanup reduces the linked Thumb probe from **219,790 to 216,898 allocated bytes** (−2,892 B, −1.32%). The updated comparison uses main `19772bbb` and integrated source `172ad599`; its section and layout results appear below.
 
 **Detailed profile scope:** the host timing and function-frame tables describe the isolated algebra cleanup at fusion `c0b38cdf8a97928603c134bed91085c967ff9232` / algebra `2d3feb39a7fce30ee92b1bacf58b431aa3217ac6`, before readiness integration. They are not new measurements of the subsequently integrated facade.
 
@@ -111,11 +116,11 @@ tables above retain their original source scope. Both linked probes have no
 data/bss sections, allocator symbols or undefined symbols. The [updated-main
 inputs and hashes](../tools/navigation_validation/algebra_migration_probes/unified-api-20261214/updated-main-measurement-inputs.json) retain the separate comparison.
 
-## Review decisions
+## Decisions before streamed conditioning
 
-The first compact implementation instantiated separate 65-column/10-row and
+Before the streamed conditioner from #19 was integrated, the first compact implementation instantiated separate 65-column/10-row and
 45-column/4-row conditioners. The linked probe grew to 242,506 bytes,
-23,076 bytes above baseline. The reviewed implementation shares the 65-column
+23,076 bytes above baseline. The measured pre-streaming implementation shares the 65-column
 conditioner for every navigation interval, reducing its function frame without
 duplicating the conditioning code. Physical gates separately use bounded
 three-row marginals; the public conditioner still accepts its full ten-row

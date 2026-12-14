@@ -34,7 +34,7 @@ fn factor() -> Factor<21, 65> {
     })
 }
 
-fn joint(rows: usize, columns: usize) -> JointFactor<65> {
+fn joint(rows: usize, columns: usize) -> JointFactor<65, 10> {
     let mut joint = JointFactor::zero();
     joint.error = factor();
     joint.rows = rows;

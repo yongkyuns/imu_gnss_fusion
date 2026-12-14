@@ -20,4 +20,4 @@ name = "navigation_wasm_profile"
 crate-type = ["cdylib"]
 
 [dependencies]
-stack-algebra = { git = "https://github.com/yongkyuns/stack-algebra", rev = "2d3feb39a7fce30ee92b1bacf58b431aa3217ac6", default-features = false, features = ["robotics"] }
+stack-algebra = { git = "https://github.com/yongkyuns/stack-algebra", rev = "1b56af6c405ebca63554683be78f2456662e61bf", default-features = false, features = ["robotics"] }
