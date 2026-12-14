@@ -140,7 +140,7 @@ impl StraightMotion {
             .unwrap(),
         }
     }
-    fn alignment(&self, config: Config) -> MotionAlignment {
+    fn alignment(&self, config: &Config) -> MotionAlignment {
         let quiet = self.quiet();
         MotionAlignment::new(
             self.receiver(0.),
@@ -152,7 +152,7 @@ impl StraightMotion {
         .unwrap()
     }
 }
-fn integrate(motion: &StraightMotion, alignment: &mut MotionAlignment, end: f64) {
+fn integrate(motion: &StraightMotion, alignment: &mut MotionAlignment, end: f64, config: &Config) {
     while alignment.epoch_s() < end {
         let start_s = alignment.epoch_s();
         let end_s = (start_s + 0.01).min(end);
@@ -164,6 +164,7 @@ fn integrate(motion: &StraightMotion, alignment: &mut MotionAlignment, end: f64)
                     input: motion.input(((start_s + end_s) * 0.5 - 10.) as f32),
                 },
                 (end_s - start_s) as f32,
+                config,
             )
             .unwrap();
     }
@@ -178,7 +179,7 @@ fn propagated_sources_match_dense_covariance_with_shared_apertures() {
     }))
     .unwrap();
     for reuse in [false, true] {
-        let mut a = motion.alignment(config);
+        let mut a = motion.alignment(&config);
         a.relative =
             Rotation::from_rotation_vector(Vector3::<Sensor>::new(0.2, -0.3, 0.4)).unwrap();
         for r in 0..N {
@@ -252,7 +253,7 @@ fn propagated_sources_match_dense_covariance_with_shared_apertures() {
                     / 0.01_f64.sqrt();
             }
         }
-        a.advance(interval, 0.01, reuse).unwrap();
+        a.advance(interval, 0.01, reuse, &config).unwrap();
         for r in 0..N {
             for c in 0..N {
                 let wanted = (0..C + 7 + 6)
@@ -283,11 +284,11 @@ fn remainder_with_correlated_driving_noise_matches_dense_covariance() {
         1e-9 * (r + 1) as f32 * (c + 1) as f32 + if r == c { 1e-8 } else { 0. }
     }))
     .unwrap();
-    let mut a = motion.alignment(config);
-    integrate(&motion, &mut a, 12.);
+    let mut a = motion.alignment(&config);
+    integrate(&motion, &mut a, 12., &config);
     let last = motion.receiver(2.);
-    let (state, initial) = a.finish(last, 0.35, 12.).unwrap().unwrap();
-    let (actual_state, actual) = a.finish(last, 0.35, 12.005).unwrap().unwrap();
+    let (state, initial) = a.finish(last, 0.35, 12., &config).unwrap().unwrap();
+    let (actual_state, actual) = a.finish(last, 0.35, 12.005, &config).unwrap().unwrap();
     let duration = (12.005_f64 - 12.) as f32;
     let prediction = Prediction::new(&state, a.last_input, duration).unwrap();
     assert_eq!(actual_state.to_array(), prediction.end.to_array());
@@ -348,10 +349,11 @@ fn remainder_with_correlated_driving_noise_matches_dense_covariance() {
 #[test]
 fn upside_down_unknown_yaw_starts_from_gravity_and_acceleration() {
     let motion = StraightMotion::new();
-    let mut alignment = motion.alignment(Config::default());
-    integrate(&motion, &mut alignment, 12.);
+    let config = Config::default();
+    let mut alignment = motion.alignment(&config);
+    integrate(&motion, &mut alignment, 12., &config);
     let (state, prior) = alignment
-        .finish(motion.receiver(2.), 0.35, 12.)
+        .finish(motion.receiver(2.), 0.35, 12., &config)
         .unwrap()
         .unwrap();
     let error = state.q_cs.matrix() * motion.q_cs.matrix().T();
@@ -373,10 +375,11 @@ fn upside_down_unknown_yaw_starts_from_gravity_and_acceleration() {
 #[test]
 fn end_velocity_noise_is_shared_by_yaw_velocity_and_mounting() {
     let motion = StraightMotion::new();
-    let mut alignment = motion.alignment(Config::default());
-    integrate(&motion, &mut alignment, 12.);
+    let config = Config::default();
+    let mut alignment = motion.alignment(&config);
+    integrate(&motion, &mut alignment, 12., &config);
     let (state, prior) = alignment
-        .finish(motion.receiver(2.), 0.35, 12.)
+        .finish(motion.receiver(2.), 0.35, 12., &config)
         .unwrap()
         .unwrap();
     let covariance = prior.to_covariance();
@@ -405,7 +408,8 @@ fn end_velocity_noise_is_shared_by_yaw_velocity_and_mounting() {
 #[test]
 fn no_acceleration_does_not_invent_a_heading() {
     let motion = StraightMotion::new();
-    let mut alignment = motion.alignment(Config::default());
+    let config = Config::default();
+    let mut alignment = motion.alignment(&config);
     for _ in 0..200 {
         let start_s = alignment.epoch_s();
         alignment
@@ -416,6 +420,7 @@ fn no_acceleration_does_not_invent_a_heading() {
                     input: motion.quiet(),
                 },
                 0.010001,
+                &config,
             )
             .unwrap();
     }
@@ -423,7 +428,7 @@ fn no_acceleration_does_not_invent_a_heading() {
     last.stamp_s = alignment.epoch_s();
     assert!(
         alignment
-            .finish(last, 0.35, alignment.epoch_s())
+            .finish(last, 0.35, alignment.epoch_s(), &config)
             .unwrap()
             .is_none()
     );
@@ -434,10 +439,10 @@ fn manual_mount_is_preserved_without_a_stationary_heading() {
     let motion = StraightMotion::new();
     let mut config = Config::default();
     config.initialization.mount_mode = MountMode::Manual(motion.q_cs);
-    let mut alignment = motion.alignment(config);
-    integrate(&motion, &mut alignment, 12.);
+    let mut alignment = motion.alignment(&config);
+    integrate(&motion, &mut alignment, 12., &config);
     let (state, covariance) = alignment
-        .finish(motion.receiver(2.), 0.35, 12.)
+        .finish(motion.receiver(2.), 0.35, 12., &config)
         .unwrap()
         .unwrap();
     assert_eq!(state.q_cs.quaternion(), motion.q_cs.quaternion());
@@ -464,8 +469,8 @@ fn partial_boundary_and_remainder_share_the_same_gyro_mean() {
             .unwrap();
     config.filter.noise.bias_clock =
         crate::navigation::SpectralDensity::diagonal(Vector::zeros()).unwrap();
-    let mut alignment = motion.alignment(config);
-    integrate(&motion, &mut alignment, 12.);
+    let mut alignment = motion.alignment(&config);
+    integrate(&motion, &mut alignment, 12., &config);
     alignment.factor = Factor::zero();
     alignment.first.covariance = MeasurementCovariance::diagonal(Vector::zeros()).unwrap();
     let boundary = ImuInterval {
@@ -473,11 +478,11 @@ fn partial_boundary_and_remainder_share_the_same_gyro_mean() {
         end_s: 12.005,
         input: motion.input(2.005),
     };
-    alignment.propagate(boundary, 0.01).unwrap();
+    alignment.propagate(boundary, 0.01, &config).unwrap();
     let mut receiver = motion.receiver(2.005);
     receiver.stamp_s = boundary.end_s;
     receiver.covariance = MeasurementCovariance::diagonal(Vector::zeros()).unwrap();
-    let (_, covariance) = alignment.finish(receiver, 0.35, 12.01).unwrap().unwrap();
+    let (_, covariance) = alignment.finish(receiver, 0.35, 12.01, &config).unwrap().unwrap();
     let sensor_axis = motion.q_es * Vector3::new(1., 0., 0.);
     let (g, _) = gravity(motion.position);
     let up = (-g).normalized().unwrap();
@@ -501,12 +506,12 @@ fn future_driving_noise_does_not_change_earlier_gravity_or_clock() {
         0.1; 0.2; 0.3; 0.0001; 0.0002; 0.0003; 0.05
     ])
     .unwrap();
-    let mut alignment = motion.alignment(config);
+    let mut alignment = motion.alignment(&config);
     let mut initial_factor = alignment.factor;
     let initial = Udu::from_full_factor_in_place(&mut initial_factor)
         .unwrap()
         .to_covariance();
-    integrate(&motion, &mut alignment, 12.);
+    integrate(&motion, &mut alignment, 12., &config);
     let mut final_factor = alignment.factor;
     let final_covariance = Udu::from_full_factor_in_place(&mut final_factor)
         .unwrap()
@@ -532,8 +537,8 @@ fn rebase_keeps_boundary_noise_and_its_baseline_correlation() {
             .unwrap();
     config.filter.noise.bias_clock =
         crate::navigation::SpectralDensity::diagonal(Vector::zeros()).unwrap();
-    let mut alignment = truth.alignment(config);
-    integrate(&truth, &mut alignment, 12.);
+    let mut alignment = truth.alignment(&config);
+    integrate(&truth, &mut alignment, 12., &config);
     alignment.factor = Factor::zero();
     alignment
         .propagate(
@@ -543,12 +548,13 @@ fn rebase_keeps_boundary_noise_and_its_baseline_correlation() {
                 input: truth.input(2.005),
             },
             0.01,
+            &config,
         )
         .unwrap();
     let original_force = alignment.quiet_force;
     let mut first = truth.receiver(2.005);
     first.stamp_s = 12.005;
-    alignment.rebase(first, 12.01).unwrap();
+    alignment.rebase(first, 12.01, &config).unwrap();
     assert_eq!(alignment.start_s(), 12.005);
     assert_eq!(alignment.epoch_s(), 12.01);
     assert_eq!(alignment.origin_s, 10.);
@@ -574,23 +580,23 @@ fn rebase_retains_original_gravity_position_uncertainty() {
         crate::navigation::SpectralDensity::diagonal(Vector::zeros()).unwrap();
     config.filter.noise.bias_clock =
         crate::navigation::SpectralDensity::diagonal(Vector::zeros()).unwrap();
-    let mut alignment = truth.alignment(config);
+    let mut alignment = truth.alignment(&config);
     alignment.origin.covariance =
         MeasurementCovariance::diagonal(vector![1e6; 1e6; 1e6; 0.; 0.; 0.]).unwrap();
     alignment.first.covariance = alignment.origin.covariance;
-    integrate(&truth, &mut alignment, 11.);
+    integrate(&truth, &mut alignment, 11., &config);
     let mut first = truth.receiver(1.);
     first.covariance = MeasurementCovariance::diagonal(Vector::zeros()).unwrap();
-    alignment.rebase(first, 11.).unwrap();
-    integrate(&truth, &mut alignment, 12.);
+    alignment.rebase(first, 11., &config).unwrap();
+    integrate(&truth, &mut alignment, 12., &config);
     let mut last = truth.receiver(2.);
     last.covariance = MeasurementCovariance::diagonal(Vector::zeros()).unwrap();
-    let (_, prior) = alignment.finish(last, 0.35, 12.).unwrap().unwrap();
+    let (_, prior) = alignment.finish(last, 0.35, 12., &config).unwrap().unwrap();
     let variance = prior.variances();
     assert!(variance.as_slice()[6..9].iter().sum::<f32>() > 1e-9);
     assert!(variance.as_slice()[..6].iter().all(|v| *v == 0.));
     alignment.origin.covariance = MeasurementCovariance::diagonal(Vector::zeros()).unwrap();
-    let (_, exact) = alignment.finish(last, 0.35, 12.).unwrap().unwrap();
+    let (_, exact) = alignment.finish(last, 0.35, 12., &config).unwrap().unwrap();
     assert!(exact.variances().iter().all(|v| *v == 0.));
 }
 
@@ -721,7 +727,7 @@ fn turning_start_resolves_nonzero_antenna_and_rear_axle_geometry() {
     first.position_e += initial_lever.cast::<f64>();
     let quiet = truth.quiet();
     let mut alignment =
-        MotionAlignment::new(first, quiet.specific_force, quiet.angular_rate, 1., config)
+        MotionAlignment::new(first, quiet.specific_force, quiet.angular_rate, 1., &config)
             .unwrap();
     let mut position = truth.position;
     let mut rebased: Option<MotionAlignment> = None;
@@ -748,6 +754,7 @@ fn turning_start_resolves_nonzero_antenna_and_rear_axle_geometry() {
                         input,
                     },
                     0.010001,
+                    &config,
                 )
                 .unwrap();
         }
@@ -759,6 +766,7 @@ fn turning_start_resolves_nonzero_antenna_and_rear_axle_geometry() {
                     input,
                 },
                 0.010001,
+                &config,
             )
             .unwrap();
         position += ((v0 + v1) * 0.005).cast::<f64>();
@@ -770,7 +778,7 @@ fn turning_start_resolves_nonzero_antenna_and_rear_axle_geometry() {
             fix.position_e = position + lever.cast::<f64>();
             fix.velocity_e = velocity + rate.cross(&lever);
             let mut other = alignment.clone();
-            other.rebase(fix, end_s).unwrap();
+            other.rebase(fix, end_s, &config).unwrap();
             rebased = Some(other);
         }
     }
@@ -780,7 +788,7 @@ fn turning_start_resolves_nonzero_antenna_and_rear_axle_geometry() {
     last.position_e = position + lever.cast::<f64>();
     last.velocity_e = velocity + rate.cross(&lever);
     for alignment in [&alignment, rebased.as_ref().unwrap()] {
-        let (state, covariance) = alignment.finish(last, 0.35, 12.).unwrap().unwrap();
+        let (state, covariance) = alignment.finish(last, 0.35, 12., &config).unwrap().unwrap();
         let attitude_error = state.q_es.matrix() * q_es.matrix().T();
         let mount_error = state.q_cs.matrix() * truth.q_cs.matrix().T();
         for r in 0..3 {

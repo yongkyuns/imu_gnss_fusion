@@ -51,8 +51,9 @@ struct TurnQualification {
 }
 
 // The startup preintegrator is consumed before a navigation filter is installed.
-// Store only the active estimator inline: no heap allocation and no separate
-// reservation for the inactive workspace. Filtering includes coarse refinement.
+// The enum reserves its largest variant at construction, in every phase.
+// Transitions overwrite the existing storage; they do not allocate or free
+// memory. Filtering includes coarse refinement.
 #[derive(Debug)]
 #[allow(clippy::large_enum_variant)]
 enum Estimator {
@@ -795,7 +796,7 @@ impl SensorFusion {
                     return Ok(());
                 }
                 alignment
-                    .propagate(interval, entry.measured_aperture_s)
+                    .propagate(interval, entry.measured_aperture_s, &self.config)
                     .map_err(initialization_error)?;
             }
             self.imu[self.imu_head] = None;
@@ -832,7 +833,7 @@ impl SensorFusion {
                     gravity.mean_specific_force,
                     gravity.mean_angular_rate,
                     gravity.duration_s,
-                    self.config,
+                    &self.config,
                 )
                 .map_err(initialization_error)?,
             );
@@ -848,46 +849,94 @@ impl SensorFusion {
             return Err(RuntimeError::ObservationTooLate);
         }
         self.drain_alignment(epoch)?;
-        let Some(mut trial) = self.estimator.alignment().cloned() else {
+        let Some(alignment) = self.estimator.alignment_mut() else {
             return Ok(());
         };
-        let mut finish_epoch = epoch;
-        if trial.epoch_s() < epoch {
-            let Some(entry) = self.imu[self.imu_head] else {
-                return Ok(());
-            };
-            if entry.interval.start_s > trial.epoch_s() || entry.interval.end_s < epoch {
-                return Ok(());
-            }
-            trial
-                .propagate(
-                    ImuInterval {
-                        start_s: trial.epoch_s(),
-                        end_s: epoch,
-                        input: entry.interval.input,
-                    },
-                    entry.measured_aperture_s,
-                )
-                .map_err(initialization_error)?;
-            finish_epoch = entry.interval.end_s;
+        if alignment.epoch_s() < epoch {
+            // A fix inside an aperture needs a speculative split. Keep that
+            // larger scratch frame out of the common exact-epoch path.
+            return self.try_alignment_inside_aperture(observation, epoch);
         }
+
         self.last_alignment_fix_s = Some(gnss.t_s);
+        let prior = alignment
+            .finish(observation, config.motion_yaw_sigma_rad, epoch, &self.config)
+            .map_err(initialization_error)?;
+        if let Some((state, covariance)) = prior {
+            return self.install_motion_prior(state, covariance, epoch);
+        }
+        if epoch - alignment.start_s() >= f64::from(config.motion_window_max_s) {
+            // With no remainder, rebase cannot fail after its input checks.
+            alignment
+                .rebase(observation, epoch, &self.config)
+                .map_err(initialization_error)?;
+            self.discard_imu_through(epoch);
+        }
+        Ok(())
+    }
+
+    /// Try a fix inside a physical aperture without modifying the live
+    /// preintegration if the information check fails. A rejected fix must not
+    /// change how the remaining full aperture is integrated.
+    #[inline(never)]
+    fn try_alignment_inside_aperture(
+        &mut self,
+        observation: GnssObservation,
+        epoch: f64,
+    ) -> Result<(), RuntimeError> {
+        let Some(alignment) = self.estimator.alignment() else {
+            return Ok(());
+        };
+        let Some(entry) = self.imu[self.imu_head] else {
+            return Ok(());
+        };
+        if entry.interval.start_s > alignment.epoch_s() || entry.interval.end_s < epoch {
+            return Ok(());
+        }
+        let mut trial = alignment.clone();
+        trial
+            .propagate(
+                ImuInterval {
+                    start_s: trial.epoch_s(),
+                    end_s: epoch,
+                    input: entry.interval.input,
+                },
+                entry.measured_aperture_s,
+                &self.config,
+            )
+            .map_err(initialization_error)?;
+        let finish_epoch = entry.interval.end_s;
+        let config = &self.config.initialization;
+        self.last_alignment_fix_s = Some(observation.stamp_s);
         let Some((state, covariance)) = trial
-            .finish(observation, config.motion_yaw_sigma_rad, finish_epoch)
+            .finish(
+                observation,
+                config.motion_yaw_sigma_rad,
+                finish_epoch,
+                &self.config,
+            )
             .map_err(initialization_error)?
         else {
             if epoch - trial.start_s() >= f64::from(config.motion_window_max_s) {
-                // Creep can precede useful acceleration for many seconds.
-                // Restart only the velocity-comparison span; keep the original
-                // gravity, relative attitude and correction uncertainty.
+                // Restart the velocity comparison, retaining gravity and the
+                // correlations of the split aperture across the new baseline.
                 trial
-                    .rebase(observation, finish_epoch)
+                    .rebase(observation, finish_epoch, &self.config)
                     .map_err(initialization_error)?;
                 self.estimator = Estimator::Aligning(trial);
                 self.discard_imu_through(finish_epoch);
             }
             return Ok(());
         };
+        self.install_motion_prior(state, covariance, finish_epoch)
+    }
+
+    fn install_motion_prior(
+        &mut self,
+        state: NominalState,
+        covariance: Udu<21>,
+        finish_epoch: f64,
+    ) -> Result<(), RuntimeError> {
         let lla = geodetic::ecef_to_geodetic(state.x_e).ok_or(RuntimeError::InvalidInput)?;
         let q_en = geodetic::ned_to_ecef(lla[0], lla[1]).ok_or(RuntimeError::InvalidInput)?;
         self.install_initial_prior(
@@ -1624,7 +1673,7 @@ mod stationary_gyro_tests {
                     previous.mean_specific_force,
                     previous.mean_angular_rate,
                     previous.duration_s,
-                    fusion.config,
+                    &fusion.config,
                 )
                 .unwrap(),
             );

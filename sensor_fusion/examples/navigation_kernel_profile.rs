@@ -110,12 +110,13 @@ fn main() {
         velocity_projection: VelocityProjection::Ecef,
         covariance: MeasurementCovariance::diagonal(Vector::from_array([1.0; 6])).unwrap(),
     };
+    let config = Config::default();
     let mut startup = MotionAlignment::new(
         first,
         Vector3::from_array([-9.8, 0.0, 0.0]),
         Vector3::from_array([0.0, 0.0, 7.292115e-5]),
         1.0,
-        Config::default(),
+        &config,
     )
     .unwrap();
     measure("MotionAlignment::propagate", count.min(2000), || {
@@ -128,6 +129,7 @@ fn main() {
                     input,
                 }),
                 black_box(0.010001),
+                &config,
             )
             .unwrap();
         black_box(&startup);

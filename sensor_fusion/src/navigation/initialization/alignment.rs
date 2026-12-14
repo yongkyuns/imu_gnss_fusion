@@ -65,10 +65,11 @@ impl MotionTransition {
 
 /// Bounded startup preintegration and uncertainty, before the navigation filter exists.
 /// The first GNSS velocity and a stationary gravity vector define the alignment
-/// experiment; `finish` installs no state until yaw is sufficiently observable.
+/// experiment; `finish` produces no prior until yaw is sufficiently observable.
+/// All operations must use the same immutable configuration as construction.
+/// The owning facade supplies it by reference instead of storing another copy.
 #[derive(Clone, Debug)]
 pub struct MotionAlignment {
-    config: Config,
     first: GnssObservation,
     origin: GnssObservation,
     origin_s: f64,
@@ -94,7 +95,7 @@ impl MotionAlignment {
         quiet_force: Vector3<Sensor>,
         quiet_gyro: Vector3<Sensor>,
         quiet_duration_s: f32,
-        config: Config,
+        config: &Config,
     ) -> Result<Self, InitializationError> {
         if first.velocity_projection.dimensions() < 2
             || !first.stamp_s.is_finite()
@@ -131,7 +132,6 @@ impl MotionAlignment {
         factor[23][9] = config.initialization.prior_std[18];
         let start_s = first.stamp_s - f64::from(config.initialization.delay_s);
         Ok(Self {
-            config,
             first,
             origin: first,
             origin_s: start_s,
@@ -176,8 +176,9 @@ impl MotionAlignment {
         &mut self,
         interval: ImuInterval,
         measured_aperture_s: f32,
+        config: &Config,
     ) -> Result<(), InitializationError> {
-        self.advance(interval, measured_aperture_s, false)
+        self.advance(interval, measured_aperture_s, false, config)
     }
 
     fn advance(
@@ -185,6 +186,7 @@ impl MotionAlignment {
         interval: ImuInterval,
         measured_aperture_s: f32,
         reuse_last_input: bool,
+        config: &Config,
     ) -> Result<(), InitializationError> {
         let dt = (interval.end_s - interval.start_s) as f32;
         if interval.start_s != self.epoch_s
@@ -192,7 +194,7 @@ impl MotionAlignment {
             || dt <= 0.
             || !measured_aperture_s.is_finite()
             || measured_aperture_s < dt
-            || dt > self.config.filter.max_interval_s
+            || dt > config.filter.max_interval_s
             || !interval.input.is_finite()
         {
             return Err(InitializationError::InvalidObservation);
@@ -225,7 +227,7 @@ impl MotionAlignment {
                 sources[r][k] = column[r];
             }
         }
-        let latent = self.config.filter.noise.bias_clock.factor();
+        let latent = config.filter.noise.bias_clock.factor();
         let latent_rows = [6, 7, 8, 9, 10, 11, 15];
         let latent_scale = 0.5 * dt.sqrt();
         for k in 0..7 {
@@ -239,7 +241,7 @@ impl MotionAlignment {
             }
         }
         sources.compress_columns_in_place()?;
-        let white = self.config.filter.noise.imu.factor();
+        let white = config.filter.noise.imu.factor();
         let scale = 1. / measured_aperture_s.sqrt();
         // Compression is the last fallible operation. Commit the independent
         // sources and then update one aperture-noise column at a time in place.
@@ -289,15 +291,16 @@ impl MotionAlignment {
         &mut self,
         first: GnssObservation,
         remainder_end_s: f64,
+        config: &Config,
     ) -> Result<(), InitializationError> {
-        if first.stamp_s - f64::from(self.config.initialization.delay_s) != self.epoch_s
+        if first.stamp_s - f64::from(config.initialization.delay_s) != self.epoch_s
             || first.velocity_projection.dimensions() < 2
             || !remainder_end_s.is_finite()
             || remainder_end_s < self.epoch_s
         {
             return Err(InitializationError::InvalidObservation);
         }
-        let white = self.config.filter.noise.imu.factor();
+        let white = config.filter.noise.imu.factor();
         let scale = 1. / self.last_aperture_s.sqrt();
         for column in 0..C {
             for r in 0..3 {
@@ -331,6 +334,7 @@ impl MotionAlignment {
                 },
                 self.last_aperture_s,
                 true,
+                config,
             )?;
         }
         Ok(())
@@ -344,16 +348,17 @@ impl MotionAlignment {
         last: GnssObservation,
         max_yaw_sigma_rad: f32,
         remainder_end_s: f64,
+        config: &Config,
     ) -> Result<Option<(NominalState, Udu<21>)>, InitializationError> {
         let time = (self.epoch_s - self.start_s) as f32;
         if time <= 0.
-            || time > self.config.initialization.motion_window_max_s
+            || time > config.initialization.motion_window_max_s
             || last.velocity_projection.dimensions() < 2
             || last.velocity_e.dot(&last.velocity_e) == 0.
         {
             return Ok(None);
         }
-        let epoch = last.stamp_s - f64::from(self.config.initialization.delay_s);
+        let epoch = last.stamp_s - f64::from(config.initialization.delay_s);
         if epoch != self.epoch_s
             || !remainder_end_s.is_finite()
             || remainder_end_s < epoch
@@ -362,7 +367,7 @@ impl MotionAlignment {
         {
             return Err(InitializationError::InvalidObservation);
         }
-        let geometry = geometry::AlignmentGeometry::new(self, last)?;
+        let geometry = geometry::AlignmentGeometry::new(self, last, config)?;
         let estimate = geometry.solve_alignment();
         let Some(candidate) = estimate.as_ref().map_err(|error| *error)? else {
             return Ok(None);
@@ -374,7 +379,7 @@ impl MotionAlignment {
         let first_factor = receiver_factor(self.first);
         let last_factor = receiver_factor(last);
         let origin_factor = receiver_factor(self.origin);
-        let white = self.config.filter.noise.imu.factor();
+        let white = config.filter.noise.imu.factor();
         let mean_scale = 1. / self.last_aperture_s.sqrt();
         let mut factor = Factor::<21, OUT>::zero();
         let mut yaw_variance = 0.0_f32;
@@ -427,32 +432,32 @@ impl MotionAlignment {
                 }
             }
             if column == C + 17 && self.first.velocity_projection.dimensions() == 2 {
-                source.v0 += local_down(self.first)? * self.config.initialization.prior_std[5];
+                source.v0 += local_down(self.first)? * config.initialization.prior_std[5];
             }
             if column == C + 18 && last.velocity_projection.dimensions() == 2 {
-                source.v1 += local_down(last)? * self.config.initialization.prior_std[5];
+                source.v1 += local_down(last)? * config.initialization.prior_std[5];
             }
-            match self.config.initialization.mount_mode {
+            match config.initialization.mount_mode {
                 MountMode::Auto => {
                     for r in 0..2 {
                         if column == C + 12 + r {
-                            source.car_tilt_n[r] = self.config.initialization.prior_std[6 + r];
+                            source.car_tilt_n[r] = config.initialization.prior_std[6 + r];
                         }
                     }
                 }
                 MountMode::Manual(_) => {
                     for r in 0..3 {
                         if column == C + 12 + r {
-                            source.mount[r] = self.config.initialization.prior_std[15 + r];
+                            source.mount[r] = config.initialization.prior_std[15 + r];
                         }
                     }
                 }
             }
             if column == C + 15 {
-                source.height = self.config.initialization.prior_std[19];
+                source.height = config.initialization.prior_std[19];
             }
             if column == C + 16 {
-                source.rear = self.config.initialization.prior_std[20];
+                source.rear = config.initialization.prior_std[20];
             }
             let free = geometry
                 .differentiate(candidate, Vector::zeros(), &source)?
@@ -477,7 +482,7 @@ impl MotionAlignment {
         if !yaw_variance.is_finite()
             || !course_variance.is_finite()
             || yaw_variance.sqrt() > max_yaw_sigma_rad
-            || (matches!(self.config.initialization.mount_mode, MountMode::Auto)
+            || (matches!(config.initialization.mount_mode, MountMode::Auto)
                 && course_variance.sqrt() > max_yaw_sigma_rad)
         {
             return Ok(None);
@@ -502,7 +507,7 @@ impl MotionAlignment {
             }
             // sqrt(dt) (B + dt/2 A B), using the two nonzero rotation blocks.
             let rotation = prediction.state_at(0.5 * remainder)?.q_es.matrix();
-            let driving = self.config.filter.noise.bias_clock.factor();
+            let driving = config.filter.noise.bias_clock.factor();
             let amplitude = remainder.sqrt();
             for source in 0..7 {
                 let column = OUT - 7 + source;

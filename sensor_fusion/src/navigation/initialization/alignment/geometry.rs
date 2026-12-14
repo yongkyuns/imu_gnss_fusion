@@ -8,6 +8,7 @@ use super::*;
 /// Immutable data for one matched IMU/GNSS alignment interval.
 pub(super) struct AlignmentGeometry<'a> {
     pub alignment: &'a MotionAlignment,
+    config: &'a Config,
     pub last: GnssObservation,
     pub time: f32,
     pub earth: Rotation<Ecef, Ecef>,
@@ -82,6 +83,7 @@ impl<'a> AlignmentGeometry<'a> {
     pub fn new(
         alignment: &'a MotionAlignment,
         last: GnssObservation,
+        config: &'a Config,
     ) -> Result<Self, InitializationError> {
         let time = (alignment.epoch_s - alignment.start_s) as f32;
         let elapsed = (alignment.epoch_s - alignment.origin_s) as f32;
@@ -95,6 +97,7 @@ impl<'a> AlignmentGeometry<'a> {
         let q_en = ned_to_ecef(lla[0], lla[1]).ok_or(InitializationError::InvalidObservation)?;
         Ok(Self {
             alignment,
+            config,
             last,
             time,
             earth,
@@ -169,7 +172,7 @@ impl<'a> AlignmentGeometry<'a> {
         course: f32,
     ) -> Result<AlignmentEstimate, InitializationError> {
         let a = self.alignment;
-        let config = a.config;
+        let config = self.config;
         let q_es0 = Rotation::<Ecef, Sensor>::from_matrix(rotation)
             .ok_or(InitializationError::InvalidObservation)?;
         let earth_s = if config.filter.calibration.gyro_correction {
@@ -311,7 +314,7 @@ impl<'a> AlignmentGeometry<'a> {
         let relative = c.relative_transport * s.relative.as_vector()
             + c.relative_bias_jacobian * earth_bias.as_vector();
         let attitude = self.earth.inverse() * (dr + Vector3::from_vector(c.rotation * relative));
-        let car1 = match self.alignment.config.initialization.mount_mode {
+        let car1 = match self.config.initialization.mount_mode {
             MountMode::Auto => {
                 self.q_en * Vector3::new(s.car_tilt_n.x, s.car_tilt_n.y, parameters.w)
             }
@@ -359,7 +362,7 @@ impl<'a> AlignmentGeometry<'a> {
         )
         .ok_or(InitializationError::InvalidObservation)?;
         let next_course = if matches!(
-            self.alignment.config.initialization.mount_mode,
+            self.config.initialization.mount_mode,
             MountMode::Auto
         ) {
             let dv = self.q_en.inverse() * rear_velocity;
@@ -405,7 +408,7 @@ impl<'a> AlignmentGeometry<'a> {
 
     fn course_from_velocity(&self, velocity_n: Vector3<Ned>) -> Option<f32> {
         if matches!(
-            self.alignment.config.initialization.mount_mode,
+            self.config.initialization.mount_mode,
             MountMode::Manual(_)
         ) {
             return Some(0.);
@@ -416,11 +419,7 @@ impl<'a> AlignmentGeometry<'a> {
         }
         Some(
             velocity_n.y.atan2(velocity_n.x)
-                + match self
-                    .alignment
-                    .config
-                    .initialization
-                    .initial_travel_direction
+                + match self.config.initialization.initial_travel_direction
                 {
                     InitialTravelDirection::Forward => 0.,
                     InitialTravelDirection::Reverse => core::f32::consts::PI,
