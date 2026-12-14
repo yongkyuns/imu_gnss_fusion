@@ -10,7 +10,7 @@ use sensor_fusion::Config;
 use sensor_fusion::navigation::covariance::{Factor, Udu};
 use sensor_fusion::navigation::estimation::{self, JointFactor, MeasurementKind};
 use sensor_fusion::navigation::geodetic::{Position, Vector, Vector3};
-use sensor_fusion::navigation::initialization::motion::MotionAlignment;
+use sensor_fusion::navigation::initialization::alignment::MotionAlignment;
 use sensor_fusion::navigation::measurement::Geometry;
 use sensor_fusion::navigation::prediction::{ImuInput, Prediction};
 use sensor_fusion::navigation::state::{NominalState, reset_jacobian};
@@ -110,12 +110,13 @@ fn main() {
         velocity_projection: VelocityProjection::Ecef,
         covariance: MeasurementCovariance::diagonal(Vector::from_array([1.0; 6])).unwrap(),
     };
+    let config = Config::default();
     let mut startup = MotionAlignment::new(
         first,
         Vector3::from_array([-9.8, 0.0, 0.0]),
         Vector3::from_array([0.0, 0.0, 7.292115e-5]),
         1.0,
-        Config::default(),
+        &config,
     )
     .unwrap();
     measure("MotionAlignment::propagate", count.min(2000), || {
@@ -128,6 +129,7 @@ fn main() {
                     input,
                 }),
                 black_box(0.010001),
+                &config,
             )
             .unwrap();
         black_box(&startup);

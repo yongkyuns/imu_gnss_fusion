@@ -55,6 +55,8 @@ jobs:
       - name: Record native and WebAssembly release profiles
         run: |
           mkdir -p target/navigation-performance
+          cargo test -p sensor_fusion --release --test navigation_theory --locked profile_navigation_runtime -- --ignored --nocapture > target/navigation-performance/native-layout-and-runtime.txt
+          cat target/navigation-performance/native-layout-and-runtime.txt
           cargo run -p sensor_fusion --release --features std --example navigation_kernel_profile --locked > target/navigation-performance/native-kernels.csv
           cargo run -p sensor_fusion --release --features std --example navigation_output_profile --locked > target/navigation-performance/native-output.csv
           cargo build -p sensor_fusion --release --features std,portable-math --example navigation_wasm_profile --target wasm32-unknown-unknown --locked
@@ -67,3 +69,4 @@ jobs:
             target/navigation-validation.json
             target/navigation-math-dependencies.txt
             target/navigation-performance/*.csv
+            target/navigation-performance/native-layout-and-runtime.txt

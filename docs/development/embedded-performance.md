@@ -30,6 +30,18 @@ absence of allocation do not establish a target stack bound or execution time.
 Measure the complete facade path, including initialization, GNSS-containing
 apertures, rejected blocks and diagnostic snapshot construction.
 
+The facade reserves the size of its largest inline estimator variant at
+construction, including when uninitialized. Phase changes reuse that same
+fixed storage: no dynamic allocation, resizing, or freeing is involved. The
+alignment workspace borrows the facade's immutable configuration instead of
+storing a duplicate. Alignment propagation commits the compressed factor in
+place, retaining one temporary aperture-noise column rather than a second full
+alignment factor. GNSS fixes exactly at IMU epochs use the live alignment
+state; only a fractional-aperture trial needs a temporary snapshot. That
+snapshot preserves the original integration when a fix fails its information
+check. All scratch is fixed-size and uses the application's preallocated task
+stack; size the stack for the worst path, not the current filter phase.
+
 The previous filter's ESP32-S3 timing and type-size measurements are not evidence
 for this replacement. Target flash, static RAM, maximum stack and worst-case
 latency must be measured with matched compiler/profile settings on the intended

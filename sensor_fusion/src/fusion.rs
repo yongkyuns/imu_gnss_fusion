@@ -3,7 +3,7 @@ use crate::diagnostics::*;
 use crate::fusion_types::*;
 use crate::navigation::covariance::Udu;
 use crate::navigation::geodetic::{self, Car, Ecef, Ned, Position, Sensor};
-use crate::navigation::initialization::motion::MotionAlignment;
+use crate::navigation::initialization::alignment::MotionAlignment;
 use crate::navigation::initialization::{GravityObservation, refine_gravity_prior_with_policy};
 use crate::navigation::prediction::ImuInput;
 use crate::navigation::{
@@ -50,10 +50,52 @@ struct TurnQualification {
     qualified: bool,
 }
 
+// The startup preintegrator is consumed before a navigation filter is installed.
+// The enum reserves its largest variant at construction, in every phase.
+// Transitions overwrite the existing storage; they do not allocate or free
+// memory. Filtering includes coarse refinement.
+#[derive(Debug)]
+#[allow(clippy::large_enum_variant)]
+enum Estimator {
+    Uninitialized,
+    Aligning(MotionAlignment),
+    Filtering(NavigationFilter),
+}
+
+impl Estimator {
+    fn navigation(&self) -> Option<&NavigationFilter> {
+        match self {
+            Self::Filtering(filter) => Some(filter),
+            _ => None,
+        }
+    }
+
+    fn navigation_mut(&mut self) -> Option<&mut NavigationFilter> {
+        match self {
+            Self::Filtering(filter) => Some(filter),
+            _ => None,
+        }
+    }
+
+    fn alignment(&self) -> Option<&MotionAlignment> {
+        match self {
+            Self::Aligning(alignment) => Some(alignment),
+            _ => None,
+        }
+    }
+
+    fn alignment_mut(&mut self) -> Option<&mut MotionAlignment> {
+        match self {
+            Self::Aligning(alignment) => Some(alignment),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct SensorFusion {
     config: Config,
-    filter: Option<NavigationFilter>,
+    estimator: Estimator,
     anchor: Option<Anchor>,
     imu: [Option<BufferedImu>; IMU_CAPACITY],
     imu_head: usize,
@@ -69,7 +111,6 @@ pub struct SensorFusion {
     gravity_head: usize,
     gravity_len: usize,
     stationary_gyro_reference: Option<GravityWindow>,
-    motion_alignment: Option<MotionAlignment>,
     last_alignment_fix_s: Option<f64>,
     report: Option<StepReport>,
     fault: Option<RuntimeError>,
@@ -144,7 +185,7 @@ impl SensorFusion {
         }
         Ok(Self {
             config,
-            filter: None,
+            estimator: Estimator::Uninitialized,
             anchor: None,
             imu: [None; IMU_CAPACITY],
             imu_head: 0,
@@ -160,7 +201,6 @@ impl SensorFusion {
             gravity_head: 0,
             gravity_len: 0,
             stationary_gyro_reference: None,
-            motion_alignment: None,
             last_alignment_fix_s: None,
             report: None,
             fault: None,
@@ -190,7 +230,8 @@ impl SensorFusion {
             q_en,
             lla: [lla[0].to_degrees(), lla[1].to_degrees(), lla[2]],
         });
-        out.filter = Some(NavigationFilter::new(config.filter, state, prior, epoch_s)?);
+        out.estimator =
+            Estimator::Filtering(NavigationFilter::new(config.filter, state, prior, epoch_s)?);
         out.initial_epoch_s = epoch_s;
         Ok(out)
     }
@@ -199,19 +240,19 @@ impl SensorFusion {
         &self.config
     }
     pub fn navigation(&self) -> Option<&NavigationFilter> {
-        self.filter.as_ref()
+        self.estimator.navigation()
     }
     pub fn diagnostics(&self) -> Option<StepReport> {
         self.report
     }
     pub fn mount_q_cs(&self) -> Option<Rotation<Car, Sensor>> {
-        Some(self.filter.as_ref()?.state().q_cs)
+        Some(self.estimator.navigation()?.state().q_cs)
     }
     /// Current tilt and yaw readiness, evaluated independently. A supplied or
     /// automatically initialized navigation state is required before either is ready.
     pub fn alignment_readiness(&self) -> AlignmentReadiness {
-        self.filter
-            .as_ref()
+        self.estimator
+            .navigation()
             .map_or_else(AlignmentReadiness::default, |filter| {
                 alignment_readiness(&self.config.initialization, filter, self.turn_angle_rad)
             })
@@ -220,15 +261,15 @@ impl SensorFusion {
     /// Whether both coarse criteria have been met together at least once.
     /// Current uncertainty can still increase; use alignment_readiness for it.
     pub fn mount_ready(&self) -> bool {
-        self.filter
-            .as_ref()
+        self.estimator
+            .navigation()
             .is_some_and(|f| f.phase() == Phase::Navigation)
     }
     pub fn anchor_lla_debug(&self) -> Option<[f32; 3]> {
         Some(self.anchor?.lla.map(|x| x as f32))
     }
     pub fn position_lla_f64(&self) -> Option<[f64; 3]> {
-        let p = geodetic::ecef_to_geodetic(self.filter.as_ref()?.state().x_e)?;
+        let p = geodetic::ecef_to_geodetic(self.estimator.navigation()?.state().x_e)?;
         Some([p[0].to_degrees(), p[1].to_degrees(), p[2]])
     }
     pub fn position_lla(&self) -> Option<[f32; 3]> {
@@ -257,13 +298,13 @@ impl SensorFusion {
         validity: ConstraintValidity,
     ) -> Update {
         let ready = self.mount_ready();
-        let started = self.filter.is_some();
+        let started = self.estimator.navigation().is_some();
         let result = self.accept_imu(sample, validity);
         self.finish(result.err(), ready, started)
     }
     pub fn process_gnss(&mut self, sample: GnssSample) -> Update {
         let ready = self.mount_ready();
-        let started = self.filter.is_some();
+        let started = self.estimator.navigation().is_some();
         let result = self.accept_gnss(sample);
         self.finish(result.err(), ready, started)
     }
@@ -272,14 +313,14 @@ impl SensorFusion {
     /// No fictitious stationary measurements or covariance resets are added.
     pub fn end_trip(&mut self) -> Update {
         let ready = self.mount_ready();
-        let started = self.filter.is_some();
+        let started = self.estimator.navigation().is_some();
         let error = self.drain(f64::INFINITY).err();
         self.finish(error, ready, started)
     }
 
     /// Nominal output without covariance work. The filter never reanchors ECEF.
     pub fn motion(&self) -> Option<NavigationMotion> {
-        let filter = self.filter.as_ref()?;
+        let filter = self.estimator.navigation()?;
         let state = filter.state();
         let anchor = self.anchor?;
         let q_ne = anchor.q_en.inverse();
@@ -306,7 +347,7 @@ impl SensorFusion {
     /// intermediate UDU refactorization.
     pub fn solution(&self) -> Option<NavigationSolution> {
         let motion = self.motion()?;
-        let filter = self.filter.as_ref()?;
+        let filter = self.estimator.navigation()?;
         let c_ne = self.anchor?.q_en.inverse().matrix();
         let c_nc = motion.q_nc.matrix();
         let mut factor = Factor::<21, 21>::zero();
@@ -336,7 +377,7 @@ impl SensorFusion {
     }
 
     pub fn health(&self) -> FusionHealth {
-        let Some(filter) = self.filter.as_ref() else {
+        let Some(filter) = self.estimator.navigation() else {
             return FusionHealth {
                 state: if self.latest_imu.is_some() {
                     FusionState::Initializing
@@ -452,7 +493,7 @@ impl SensorFusion {
             mount_ready: self.mount_ready(),
             mount_ready_changed: was_ready != self.mount_ready(),
             navigation_usable: health.navigation_usable,
-            navigation_started: !was_initialized && self.filter.is_some(),
+            navigation_started: !was_initialized && self.estimator.navigation().is_some(),
             mount_q_cs: self.mount_q_cs(),
             gnss_event_mask: event,
             error,
@@ -471,13 +512,13 @@ impl SensorFusion {
         // noisy instantaneous gyro value is not evidence of mounting-tilt
         // observability. This changes applicability only, never the raw inputs.
         let turn_qualified = self.turn_qualification.qualified;
-        let rate = self.filter.as_ref().map_or(0., |f| {
+        let rate = self.estimator.navigation().map_or(0., |f| {
             let state = f.state();
             let corrected = sample.gyro_radps + state.b_omega;
             let earth_s = state.q_es.inverse() * geodetic::EARTH_RATE;
             (state.q_cs * (corrected - earth_s)).z.abs()
         });
-        if let (Some(filter), Some(previous)) = (self.filter.as_ref(), self.latest_imu) {
+        if let (Some(filter), Some(previous)) = (self.estimator.navigation(), self.latest_imu) {
             let duration = (sample.t_s - previous.t_s) as f32;
             if self.fault.is_none()
                 && duration > 0.
@@ -537,12 +578,12 @@ impl SensorFusion {
         if self.latest_imu.is_some_and(|p| sample.t_s <= p.t_s) {
             return Err(RuntimeError::NonMonotonicInput);
         }
-        if self.filter.is_some() && self.imu_len == IMU_CAPACITY {
+        if self.estimator.navigation().is_some() && self.imu_len == IMU_CAPACITY {
             return Err(RuntimeError::BufferFull);
         }
         let previous = self.latest_imu;
         if previous.is_none()
-            && self.filter.as_ref().is_some_and(|f| {
+            && self.estimator.navigation().is_some_and(|f| {
                 sample.t_s - f.epoch_s() > f64::from(self.config.filter.max_interval_s)
             })
         {
@@ -551,12 +592,13 @@ impl SensorFusion {
         let had_gravity = self.gravity_len > 0;
         if let Some(previous) = previous {
             let duration = (sample.t_s - previous.t_s) as f32;
-            if duration > self.config.filter.max_interval_s && self.filter.is_some() {
+            if duration > self.config.filter.max_interval_s && self.estimator.navigation().is_some()
+            {
                 return Err(RuntimeError::ImuGap);
             }
-            if self.filter.is_none() {
+            if self.estimator.navigation().is_none() {
                 if duration > self.config.filter.max_interval_s {
-                    self.motion_alignment = None;
+                    self.estimator = Estimator::Uninitialized;
                     self.clear_gravity_qualification();
                 }
                 self.accumulate_gravity(sample, duration);
@@ -567,7 +609,10 @@ impl SensorFusion {
             // Gravity-window samples are consumed only by the initialization
             // likelihood. Later raw apertures are retained until an exact-epoch
             // prior can be initialized from a receiver fix.
-            if self.filter.is_some() || self.motion_alignment.is_some() || had_gravity {
+            if self.estimator.navigation().is_some()
+                || self.estimator.alignment().is_some()
+                || had_gravity
+            {
                 if self.imu_len == IMU_CAPACITY {
                     // Before any navigation prior exists this is a bounded raw
                     // input history, not discarded estimator information.
@@ -575,7 +620,10 @@ impl SensorFusion {
                     self.imu_head = (self.imu_head + 1) % IMU_CAPACITY;
                     self.imu_len -= 1;
                 }
-                let epoch = self.filter.as_ref().map_or(previous.t_s, |f| f.epoch_s());
+                let epoch = self
+                    .estimator
+                    .navigation()
+                    .map_or(previous.t_s, |f| f.epoch_s());
                 let start = previous.t_s.max(epoch);
                 if sample.t_s > start {
                     let interval = ImuInterval {
@@ -595,7 +643,7 @@ impl SensorFusion {
                     self.imu_len += 1;
                 }
             }
-        } else if let Some(filter) = self.filter.as_ref()
+        } else if let Some(filter) = self.estimator.navigation()
             && sample.t_s > filter.epoch_s()
         {
             // An explicitly supplied prior may precede the first interval.
@@ -615,12 +663,12 @@ impl SensorFusion {
             });
             self.imu_len += 1;
         }
-        if self.filter.is_none()
+        if self.estimator.navigation().is_none()
             && let Some(gnss) = self.latest_gnss
         {
             self.try_initialize(gnss)?;
         }
-        if self.filter.is_some() {
+        if self.estimator.navigation().is_some() {
             self.drain(sample.t_s - self.config.timing.buffer_latency_s)
         } else {
             self.drain_alignment(sample.t_s - self.config.timing.buffer_latency_s)?;
@@ -636,7 +684,7 @@ impl SensorFusion {
         if self.latest_gnss.is_some_and(|g| sample.t_s <= g.t_s) {
             return Err(RuntimeError::NonMonotonicInput);
         }
-        if self.filter.is_none() {
+        if self.estimator.navigation().is_none() {
             self.latest_gnss = Some(sample);
             if !stationary_gnss(sample, self.config.initialization.max_stationary_speed_mps) {
                 self.clear_gravity_qualification();
@@ -644,8 +692,8 @@ impl SensorFusion {
             return self.try_initialize(sample);
         }
         let filter = self
-            .filter
-            .as_ref()
+            .estimator
+            .navigation()
             .ok_or(RuntimeError::RequiresInitialization)?;
         if sample.t_s - f64::from(filter.state().delay_s) <= filter.epoch_s() {
             return Err(RuntimeError::ObservationTooLate);
@@ -665,7 +713,7 @@ impl SensorFusion {
         self.gravity_duration_s = 0.;
         self.gravity_head = 0;
         self.gravity_len = 0;
-        if self.motion_alignment.is_none() {
+        if self.estimator.alignment().is_none() {
             self.stationary_gyro_reference = None;
             self.imu.fill(None);
             self.imu_head = 0;
@@ -727,14 +775,14 @@ impl SensorFusion {
     /// Advance only completed apertures. A pending receiver fix stays inside
     /// the retained raw history, just as it does during normal navigation.
     fn drain_alignment(&mut self, watermark: f64) -> Result<(), RuntimeError> {
-        while self.motion_alignment.is_some() && self.imu_len > 0 {
+        while self.estimator.alignment().is_some() && self.imu_len > 0 {
             let entry = self.imu[self.imu_head].ok_or(RuntimeError::InvalidInput)?;
             if entry.interval.end_s > watermark {
                 break;
             }
             let alignment = self
-                .motion_alignment
-                .as_mut()
+                .estimator
+                .alignment_mut()
                 .ok_or(RuntimeError::InvalidInput)?;
             if entry.interval.end_s > alignment.epoch_s() {
                 let interval = ImuInterval {
@@ -742,12 +790,12 @@ impl SensorFusion {
                     ..entry.interval
                 };
                 if interval.start_s > alignment.epoch_s() {
-                    self.motion_alignment = None;
+                    self.estimator = Estimator::Uninitialized;
                     self.clear_gravity_qualification();
                     return Ok(());
                 }
                 alignment
-                    .propagate(interval, entry.measured_aperture_s)
+                    .propagate(interval, entry.measured_aperture_s, &self.config)
                     .map_err(initialization_error)?;
             }
             self.imu[self.imu_head] = None;
@@ -778,13 +826,13 @@ impl SensorFusion {
         // Refresh the starting epoch while stopped. This is a new alignment
         // experiment, not repeated conditioning of a navigation covariance.
         if quiet && let Some(gravity) = gravity {
-            self.motion_alignment = Some(
+            self.estimator = Estimator::Aligning(
                 MotionAlignment::new(
                     observation,
                     gravity.mean_specific_force,
                     gravity.mean_angular_rate,
                     gravity.duration_s,
-                    self.config,
+                    &self.config,
                 )
                 .map_err(initialization_error)?,
             );
@@ -792,7 +840,7 @@ impl SensorFusion {
             self.discard_imu_through(epoch);
             return Ok(());
         }
-        let Some(alignment) = self.motion_alignment.as_ref() else {
+        let Some(alignment) = self.estimator.alignment() else {
             self.last_alignment_fix_s = Some(gnss.t_s);
             return Ok(());
         };
@@ -800,46 +848,99 @@ impl SensorFusion {
             return Err(RuntimeError::ObservationTooLate);
         }
         self.drain_alignment(epoch)?;
-        let Some(mut trial) = self.motion_alignment.clone() else {
+        let Some(alignment) = self.estimator.alignment_mut() else {
             return Ok(());
         };
-        let mut finish_epoch = epoch;
-        if trial.epoch_s() < epoch {
-            let Some(entry) = self.imu[self.imu_head] else {
-                return Ok(());
-            };
-            if entry.interval.start_s > trial.epoch_s() || entry.interval.end_s < epoch {
-                return Ok(());
-            }
-            trial
-                .propagate(
-                    ImuInterval {
-                        start_s: trial.epoch_s(),
-                        end_s: epoch,
-                        input: entry.interval.input,
-                    },
-                    entry.measured_aperture_s,
-                )
-                .map_err(initialization_error)?;
-            finish_epoch = entry.interval.end_s;
+        if alignment.epoch_s() < epoch {
+            // A fix inside an aperture needs a speculative split. Keep that
+            // larger scratch frame out of the common exact-epoch path.
+            return self.try_alignment_inside_aperture(observation, epoch);
         }
+
         self.last_alignment_fix_s = Some(gnss.t_s);
+        let prior = alignment
+            .finish(
+                observation,
+                config.motion_yaw_sigma_rad,
+                epoch,
+                &self.config,
+            )
+            .map_err(initialization_error)?;
+        if let Some((state, covariance)) = prior {
+            return self.install_motion_prior(state, covariance, epoch);
+        }
+        if epoch - alignment.start_s() >= f64::from(config.motion_window_max_s) {
+            // With no remainder, rebase cannot fail after its input checks.
+            alignment
+                .rebase(observation, epoch, &self.config)
+                .map_err(initialization_error)?;
+            self.discard_imu_through(epoch);
+        }
+        Ok(())
+    }
+
+    /// Try a fix inside a physical aperture without modifying the live
+    /// preintegration if the information check fails. A rejected fix must not
+    /// change how the remaining full aperture is integrated.
+    #[inline(never)]
+    fn try_alignment_inside_aperture(
+        &mut self,
+        observation: GnssObservation,
+        epoch: f64,
+    ) -> Result<(), RuntimeError> {
+        let Some(alignment) = self.estimator.alignment() else {
+            return Ok(());
+        };
+        let Some(entry) = self.imu[self.imu_head] else {
+            return Ok(());
+        };
+        if entry.interval.start_s > alignment.epoch_s() || entry.interval.end_s < epoch {
+            return Ok(());
+        }
+        let mut trial = alignment.clone();
+        trial
+            .propagate(
+                ImuInterval {
+                    start_s: trial.epoch_s(),
+                    end_s: epoch,
+                    input: entry.interval.input,
+                },
+                entry.measured_aperture_s,
+                &self.config,
+            )
+            .map_err(initialization_error)?;
+        let finish_epoch = entry.interval.end_s;
+        let config = &self.config.initialization;
+        self.last_alignment_fix_s = Some(observation.stamp_s);
         let Some((state, covariance)) = trial
-            .finish(observation, config.motion_yaw_sigma_rad, finish_epoch)
+            .finish(
+                observation,
+                config.motion_yaw_sigma_rad,
+                finish_epoch,
+                &self.config,
+            )
             .map_err(initialization_error)?
         else {
             if epoch - trial.start_s() >= f64::from(config.motion_window_max_s) {
-                // Creep can precede useful acceleration for many seconds.
-                // Restart only the velocity-comparison span; keep the original
-                // gravity, relative attitude and correction uncertainty.
+                // Restart the velocity comparison, retaining gravity and the
+                // correlations of the split aperture across the new baseline.
                 trial
-                    .rebase(observation, finish_epoch)
+                    .rebase(observation, finish_epoch, &self.config)
                     .map_err(initialization_error)?;
-                self.motion_alignment = Some(trial);
+                self.estimator = Estimator::Aligning(trial);
                 self.discard_imu_through(finish_epoch);
             }
             return Ok(());
         };
+        self.install_motion_prior(state, covariance, finish_epoch)
+    }
+
+    fn install_motion_prior(
+        &mut self,
+        state: NominalState,
+        covariance: Udu<21>,
+        finish_epoch: f64,
+    ) -> Result<(), RuntimeError> {
         let lla = geodetic::ecef_to_geodetic(state.x_e).ok_or(RuntimeError::InvalidInput)?;
         let q_en = geodetic::ned_to_ecef(lla[0], lla[1]).ok_or(RuntimeError::InvalidInput)?;
         self.install_initial_prior(
@@ -879,7 +980,7 @@ impl SensorFusion {
         epoch: f64,
         anchor: Anchor,
     ) -> Result<(), RuntimeError> {
-        self.filter = Some(NavigationFilter::new(
+        self.estimator = Estimator::Filtering(NavigationFilter::new(
             self.config.filter,
             state,
             prior,
@@ -888,7 +989,6 @@ impl SensorFusion {
         self.anchor = Some(anchor);
         self.initial_epoch_s = epoch;
         self.last_accepted_gnss_s = Some(epoch);
-        self.motion_alignment = None;
         self.discard_imu_through(epoch);
         Ok(())
     }
@@ -1074,8 +1174,8 @@ impl SensorFusion {
                 break;
             }
             let filter = self
-                .filter
-                .as_mut()
+                .estimator
+                .navigation_mut()
                 .ok_or(RuntimeError::RequiresInitialization)?;
             let delay = f64::from(filter.state().delay_s);
             let mut observation = None;
@@ -1342,6 +1442,14 @@ mod turn_qualification_tests {
     use super::*;
 
     #[test]
+    fn estimator_storage_reuses_alignment_workspace() {
+        use core::mem::{align_of, size_of};
+
+        let largest = size_of::<MotionAlignment>().max(size_of::<NavigationFilter>());
+        assert!(size_of::<Estimator>() <= largest + align_of::<Estimator>());
+    }
+
+    #[test]
     fn coarse_alignment_requires_independent_tilt_and_yaw_readiness() {
         let config = Config::default();
         let init = config.initialization;
@@ -1387,7 +1495,7 @@ mod turn_qualification_tests {
             assert_eq!(readiness.tilt_ready, tilt_ready);
             assert_eq!(readiness.yaw_ready, yaw_ready);
             assert!(!fusion.mount_ready());
-            let filter = fusion.filter.as_mut().unwrap();
+            let filter = fusion.estimator.navigation_mut().unwrap();
             complete_coarse_alignment(filter, &init, fusion.turn_angle_rad);
             assert_eq!(filter.state(), &state);
             assert_eq!(filter.covariance().to_covariance(), prior.to_covariance());
@@ -1563,13 +1671,13 @@ mod stationary_gyro_tests {
             fusion.stationary_gyro_reference = Some(previous);
             fusion.gravity[0] = previous;
             fusion.gravity_len = 1;
-            fusion.motion_alignment = Some(
+            fusion.estimator = Estimator::Aligning(
                 MotionAlignment::new(
                     to_ecef(receiver).unwrap(),
                     previous.mean_specific_force,
                     previous.mean_angular_rate,
                     previous.duration_s,
-                    fusion.config,
+                    &fusion.config,
                 )
                 .unwrap(),
             );
@@ -1591,7 +1699,7 @@ mod stationary_gyro_tests {
                         duration,
                     );
                 }
-                assert!(fusion.motion_alignment.is_some());
+                assert!(fusion.estimator.alignment().is_some());
                 if second < 2 {
                     assert_eq!(fusion.gravity_len, 0);
                     assert_eq!(fusion.stationary_gyro_reference.unwrap().end_s, 120.);

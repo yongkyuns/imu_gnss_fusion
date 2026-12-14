@@ -365,8 +365,8 @@ suspension or slip information can supply explicit per-interval
 | Stationary collection, initialization choice and independent readiness | [`fusion.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/fusion.rs) |
 | Construction fields and default readiness limits | [`fusion_types.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/fusion_types.rs) |
 | Gravity refinement of a supplied prior | [`initialization.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/initialization.rs) |
-| Full-angle acquisition and shared initial covariance | [`initialization/motion.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/initialization/motion.rs) |
-| Coupled mounting/course/lever derivatives | [`initialization/motion/geometry.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/initialization/motion/geometry.rs) |
+| Full-angle acquisition and shared initial covariance | [`initialization/alignment.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/initialization/alignment.rs) |
+| Coupled mounting/course/lever derivatives | [`initialization/alignment/geometry.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/initialization/alignment/geometry.rs) |
 
 For how to interpret limited excitation, continue with [](observability.md).
 For construction and stream handling, see [](../api-and-conventions.md) and

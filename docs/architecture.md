@@ -175,7 +175,7 @@ stream; see [timing and lifecycle](runtime-state-and-persistence.md).
 | `navigation/measurement/` | Antenna position/velocity, rear-axle velocity, gyro-turn and startup gravity predictions and Jacobians. |
 | `navigation/filter.rs` | Common factor assembly, physical epochs, constraint cadence and eligible duration, correlation, timing retry and commit. |
 | `navigation/estimation.rs` | Physical-block gates, scalar innovation history, considered-parameter policy and diagnostics. |
-| `navigation/initialization/` and `initialization.rs` | Gravity orientation seed, gravity/motion acquisition and refinement of an existing local prior. |
+| `navigation/initialization/` and `initialization.rs` | Gravity orientation seed, motion-based initial alignment and refinement of an existing local prior. |
 | `navigation/geodetic.rs` | Application frame names, WGS84 conversions and re-exported algebra types. |
 | `stack-algebra` | Fixed matrices and vectors, frame-aware rotations, numerical factorization and scalar covariance operations. |
 

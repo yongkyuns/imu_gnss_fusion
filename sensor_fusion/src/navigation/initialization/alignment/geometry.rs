@@ -1,8 +1,14 @@
-//! Coupled coarse attitude and lever geometry, with analytic directions.
+//! Coupled attitude, car course and lever-arm geometry, including derivatives.
+//!
+//! The fixed-point solve matches the integrated specific force to GNSS velocity
+//! change. Antenna and rear-axle velocities depend on the same attitude and
+//! mounting estimate, so the geometry and orientation are solved together.
 use super::*;
 
-pub(super) struct Problem<'a> {
+/// Immutable data for one matched IMU/GNSS alignment interval.
+pub(super) struct AlignmentGeometry<'a> {
     pub alignment: &'a MotionAlignment,
+    config: &'a Config,
     pub last: GnssObservation,
     pub time: f32,
     pub earth: Rotation<Ecef, Ecef>,
@@ -12,9 +18,11 @@ pub(super) struct Problem<'a> {
     pub j_force: Mat3,
 }
 
-pub(super) struct Candidate {
+/// A nominal attitude/course estimate and the geometry needed to differentiate it.
+pub(super) struct AlignmentEstimate {
     pub state: NominalState,
     pub rotation: Mat3,
+    // TRIAD second vector in the original sensor frame and ECEF, respectively.
     pub alpha: Vector3<Sensor>,
     pub beta: Vector3<Ecef>,
     pub up: Vector3<Ecef>,
@@ -41,8 +49,9 @@ pub(super) struct Candidate {
     base_bias_jacobian: Mat3,
 }
 
+/// Perturbation induced by one independent physical noise source or prior.
 #[derive(Default)]
-pub(super) struct Source {
+pub(super) struct NoiseDirection {
     pub relative: Vector3<Sensor>,
     pub base_relative: Vector3<Sensor>,
     pub integral: Vector3<Sensor>,
@@ -60,7 +69,8 @@ pub(super) struct Source {
     pub rear: f32,
 }
 
-pub(super) struct Direction {
+/// Derivative of the fixed-point map and the resulting navigation quantities.
+pub(super) struct AlignmentDerivative {
     pub fixed_point: Vector<4>,
     pub position: Vector3<Ecef>,
     pub velocity: Vector3<Ecef>,
@@ -69,10 +79,11 @@ pub(super) struct Direction {
     pub earth_bias: Vector3<Sensor>,
 }
 
-impl<'a> Problem<'a> {
+impl<'a> AlignmentGeometry<'a> {
     pub fn new(
         alignment: &'a MotionAlignment,
         last: GnssObservation,
+        config: &'a Config,
     ) -> Result<Self, InitializationError> {
         let time = (alignment.epoch_s - alignment.start_s) as f32;
         let elapsed = (alignment.epoch_s - alignment.origin_s) as f32;
@@ -86,6 +97,7 @@ impl<'a> Problem<'a> {
         let q_en = ned_to_ecef(lla[0], lla[1]).ok_or(InitializationError::InvalidObservation)?;
         Ok(Self {
             alignment,
+            config,
             last,
             time,
             earth,
@@ -102,7 +114,10 @@ impl<'a> Problem<'a> {
         })
     }
 
-    pub fn solve(&self) -> Result<Option<Candidate>, InitializationError> {
+    /// Iterate the sensor attitude (TRIAD) and car course until both agree
+    /// with the lever-arm-corrected velocities. No solution means insufficient
+    /// motion or failure to converge, not a fabricated heading.
+    pub fn solve_alignment(&self) -> Result<Option<AlignmentEstimate>, InitializationError> {
         let a = self.alignment;
         let (g0, _) = gravity(a.first.position_e);
         let (g1, _) = gravity(self.last.position_e);
@@ -117,12 +132,12 @@ impl<'a> Problem<'a> {
             return Ok(None);
         };
         let velocity_n = self.q_en.inverse() * self.last.velocity_e;
-        let Some(mut course) = self.course(velocity_n) else {
+        let Some(mut course) = self.course_from_velocity(velocity_n) else {
             return Ok(None);
         };
         // Four unknown coordinates; insufficient or ambiguous motion returns no prior.
         for _ in 0..12 {
-            let candidate = self.evaluate(rotation, course)?;
+            let candidate = self.estimate_geometry(rotation, course)?;
             let Some(next_rotation) = triad_rotation(
                 a.quiet_force.as_vector(),
                 candidate.alpha.as_vector(),
@@ -131,7 +146,7 @@ impl<'a> Problem<'a> {
             ) else {
                 return Ok(None);
             };
-            let Some(next_course) = self.course(candidate.rear_velocity_n) else {
+            let Some(next_course) = self.course_from_velocity(candidate.rear_velocity_n) else {
                 return Ok(None);
             };
             let rotation_change = (next_rotation - rotation)
@@ -143,15 +158,21 @@ impl<'a> Problem<'a> {
             rotation = next_rotation;
             course = next_course;
             if rotation_change <= 64. * f32::EPSILON && course_change <= 64. * f32::EPSILON {
-                return self.evaluate(rotation, course).map(Some);
+                return self.estimate_geometry(rotation, course).map(Some);
             }
         }
         Ok(None)
     }
 
-    pub fn evaluate(&self, rotation: Mat3, course: f32) -> Result<Candidate, InitializationError> {
+    /// Construct the navigation state and velocity references for a trial
+    /// original sensor attitude and current car course.
+    fn estimate_geometry(
+        &self,
+        rotation: Mat3,
+        course: f32,
+    ) -> Result<AlignmentEstimate, InitializationError> {
         let a = self.alignment;
-        let config = a.config;
+        let config = self.config;
         let q_es0 = Rotation::<Ecef, Sensor>::from_matrix(rotation)
             .ok_or(InitializationError::InvalidObservation)?;
         let earth_s = if config.filter.calibration.gyro_correction {
@@ -237,7 +258,7 @@ impl<'a> Problem<'a> {
             height_m: config.initialization.antenna_height_m,
             rear_distance_m: config.initialization.rear_axle_distance_m,
         };
-        Ok(Candidate {
+        Ok(AlignmentEstimate {
             state,
             rotation,
             alpha,
@@ -280,18 +301,21 @@ impl<'a> Problem<'a> {
                 * (0.5 * self.time)
     }
 
-    pub fn direction(
+    /// Differentiate the same geometry and TRIAD/course map along one input
+    /// perturbation, retaining correlations between the resulting quantities.
+    pub fn differentiate(
         &self,
-        c: &Candidate,
+        c: &AlignmentEstimate,
         parameters: Vector<4>,
-        s: &Source,
-    ) -> Result<Direction, InitializationError> {
+        s: &NoiseDirection,
+    ) -> Result<AlignmentDerivative, InitializationError> {
         let dr = Vector3::<Ecef>::from_vector(*parameters.segment_at::<3, 0>());
         let earth_bias = Vector3::<Sensor>::from_vector(c.earth_derivative * dr.as_vector());
         let relative = c.relative_transport * s.relative.as_vector()
             + c.relative_bias_jacobian * earth_bias.as_vector();
         let attitude = self.earth.inverse() * (dr + Vector3::from_vector(c.rotation * relative));
-        let car1 = match self.alignment.config.initialization.mount_mode {
+        let mount_mode = self.config.initialization.mount_mode;
+        let car1 = match mount_mode {
             MountMode::Auto => {
                 self.q_en * Vector3::new(s.car_tilt_n.x, s.car_tilt_n.y, parameters.w)
             }
@@ -338,17 +362,14 @@ impl<'a> Problem<'a> {
             beta.as_vector(),
         )
         .ok_or(InitializationError::InvalidObservation)?;
-        let next_course = if matches!(
-            self.alignment.config.initialization.mount_mode,
-            MountMode::Auto
-        ) {
+        let next_course = if matches!(mount_mode, MountMode::Auto) {
             let dv = self.q_en.inverse() * rear_velocity;
             let v = c.rear_velocity_n;
             (-v.y * dv.x + v.x * dv.y) / (v.x * v.x + v.y * v.y)
         } else {
             0.
         };
-        Ok(Direction {
+        Ok(AlignmentDerivative {
             fixed_point: Vector::from_array([
                 next_rotation.x,
                 next_rotation.y,
@@ -363,16 +384,18 @@ impl<'a> Problem<'a> {
         })
     }
 
-    pub fn inverse_jacobian(
+    /// Invert I - dF/dx for the four coupled attitude/course coordinates.
+    /// A singular matrix means the alignment sensitivity is not identifiable.
+    pub fn fixed_point_inverse(
         &self,
-        candidate: &Candidate,
+        candidate: &AlignmentEstimate,
     ) -> Result<Option<Matrix<4, 4>>, InitializationError> {
         let mut matrix = Matrix::<4, 4>::eye();
         for k in 0..4 {
             let mut direction = Vector::zeros();
             direction[k] = 1.;
             let output = self
-                .direction(candidate, direction, &Source::default())?
+                .differentiate(candidate, direction, &NoiseDirection::default())?
                 .fixed_point;
             for r in 0..4 {
                 matrix[(r, k)] -= output[r];
@@ -381,28 +404,18 @@ impl<'a> Problem<'a> {
         Ok(matrix.try_inverse().ok())
     }
 
-    fn course(&self, velocity_n: Vector3<Ned>) -> Option<f32> {
-        if matches!(
-            self.alignment.config.initialization.mount_mode,
-            MountMode::Manual(_)
-        ) {
+    fn course_from_velocity(&self, velocity_n: Vector3<Ned>) -> Option<f32> {
+        if matches!(self.config.initialization.mount_mode, MountMode::Manual(_)) {
             return Some(0.);
         }
         let speed_squared = velocity_n.x * velocity_n.x + velocity_n.y * velocity_n.y;
         if !speed_squared.is_finite() || speed_squared <= 0. {
             return None;
         }
-        Some(
-            velocity_n.y.atan2(velocity_n.x)
-                + match self
-                    .alignment
-                    .config
-                    .initialization
-                    .initial_travel_direction
-                {
-                    InitialTravelDirection::Forward => 0.,
-                    InitialTravelDirection::Reverse => core::f32::consts::PI,
-                },
-        )
+        let direction_offset = match self.config.initialization.initial_travel_direction {
+            InitialTravelDirection::Forward => 0.,
+            InitialTravelDirection::Reverse => core::f32::consts::PI,
+        };
+        Some(velocity_n.y.atan2(velocity_n.x) + direction_offset)
     }
 }
