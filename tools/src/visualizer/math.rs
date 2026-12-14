@@ -1,3 +1,6 @@
+use stack_algebra::robotics::UnitQuaternion;
+use stack_algebra::{Matrix, Vector, vector};
+
 pub fn normalize_heading_deg(mut deg: f64) -> f64 {
     deg %= 360.0;
     if deg < 0.0 {
@@ -32,57 +35,15 @@ pub fn rad2deg(v: f64) -> f64 {
     v * 180.0 / std::f64::consts::PI
 }
 
-pub fn rot_xyz(roll_rad: f64, pitch_rad: f64, yaw_rad: f64) -> [[f64; 3]; 3] {
-    let (sr, cr) = roll_rad.sin_cos();
-    let (sp, cp) = pitch_rad.sin_cos();
-    let (sy, cy) = yaw_rad.sin_cos();
-    [
-        [cp * cy, -cp * sy, sp],
-        [cr * sy + sr * sp * cy, cr * cy - sr * sp * sy, -sr * cp],
-        [sr * sy - cr * sp * cy, sr * cy + cr * sp * sy, cr * cp],
-    ]
-}
-
-pub fn rot_zyx(yaw_rad: f64, pitch_rad: f64, roll_rad: f64) -> [[f64; 3]; 3] {
-    let (sy, cy) = yaw_rad.sin_cos();
-    let (sp, cp) = pitch_rad.sin_cos();
-    let (sr, cr) = roll_rad.sin_cos();
-    [
-        [cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr],
-        [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr],
-        [-sp, cp * sr, cp * cr],
-    ]
-}
-
-pub fn mat_vec(r: [[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
-    [
-        r[0][0] * v[0] + r[0][1] * v[1] + r[0][2] * v[2],
-        r[1][0] * v[0] + r[1][1] * v[1] + r[1][2] * v[2],
-        r[2][0] * v[0] + r[2][1] * v[1] + r[2][2] * v[2],
-    ]
-}
-
 pub fn quat_rpy_deg(q_w: f32, q_x: f32, q_y: f32, q_z: f32) -> (f64, f64, f64) {
-    let qw = q_w as f64;
-    let qx = q_x as f64;
-    let qy = q_y as f64;
-    let qz = q_z as f64;
-    let sinr_cosp = 2.0 * (qw * qx + qy * qz);
-    let cosr_cosp = 1.0 - 2.0 * (qx * qx + qy * qy);
-    let roll = sinr_cosp.atan2(cosr_cosp);
-    let sinp = 2.0 * (qw * qy - qz * qx);
-    let pitch = if sinp.abs() >= 1.0 {
-        sinp.signum() * std::f64::consts::FRAC_PI_2
-    } else {
-        sinp.asin()
+    let Some(q) = UnitQuaternion::<f64>::new([q_w, q_x, q_y, q_z].map(f64::from)) else {
+        return (f64::NAN, f64::NAN, f64::NAN);
     };
-    let siny_cosp = 2.0 * (qw * qz + qx * qy);
-    let cosy_cosp = 1.0 - 2.0 * (qy * qy + qz * qz);
-    let yaw = siny_cosp.atan2(cosy_cosp);
+    let rpy = q.euler_zyx();
     (
-        rad2deg(roll),
-        rad2deg(pitch),
-        normalize_heading_deg(rad2deg(yaw)),
+        rpy.x.to_degrees(),
+        rpy.y.to_degrees(),
+        normalize_heading_deg(rpy.z.to_degrees()),
     )
 }
 
@@ -107,18 +68,21 @@ pub fn ecef_to_ned(
     ref_lat_deg: f64,
     ref_lon_deg: f64,
 ) -> [f64; 3] {
-    let lat = deg2rad(ref_lat_deg);
-    let lon = deg2rad(ref_lon_deg);
+    (ecef_to_ned_matrix(ref_lat_deg, ref_lon_deg)
+        * (Vector::from_array(ecef) - Vector::from_array(ref_ecef)))
+    .into_array()
+}
+
+pub fn ecef_to_ned_matrix(lat_deg: f64, lon_deg: f64) -> Matrix<3, 3, f64> {
+    let lat = deg2rad(lat_deg);
+    let lon = deg2rad(lon_deg);
     let (slat, clat) = lat.sin_cos();
     let (slon, clon) = lon.sin_cos();
-    let dx = ecef[0] - ref_ecef[0];
-    let dy = ecef[1] - ref_ecef[1];
-    let dz = ecef[2] - ref_ecef[2];
-    [
-        -slat * clon * dx - slat * slon * dy + clat * dz,
-        -slon * dx + clon * dy,
-        -clat * clon * dx - clat * slon * dy - slat * dz,
-    ]
+    Matrix::from_rows([
+        [-slat * clon, -slat * slon, clat],
+        [-slon, clon, 0.0],
+        [-clat * clon, -clat * slon, -slat],
+    ])
 }
 
 pub fn ned_to_lla_approx(
@@ -165,20 +129,9 @@ pub fn ned_to_ecef(
     ref_lat_deg: f64,
     ref_lon_deg: f64,
 ) -> [f64; 3] {
-    let lat = deg2rad(ref_lat_deg);
-    let lon = deg2rad(ref_lon_deg);
-    let (slat, clat) = lat.sin_cos();
-    let (slon, clon) = lon.sin_cos();
-    let r_ned_to_ecef = [
-        [-slat * clon, -slon, -clat * clon],
-        [-slat * slon, clon, -clat * slon],
-        [clat, 0.0, -slat],
-    ];
-    [
-        ref_ecef[0] + r_ned_to_ecef[0][0] * n + r_ned_to_ecef[0][1] * e + r_ned_to_ecef[0][2] * d,
-        ref_ecef[1] + r_ned_to_ecef[1][0] * n + r_ned_to_ecef[1][1] * e + r_ned_to_ecef[1][2] * d,
-        ref_ecef[2] + r_ned_to_ecef[2][0] * n + r_ned_to_ecef[2][1] * e + r_ned_to_ecef[2][2] * d,
-    ]
+    (Vector::from_array(ref_ecef)
+        + ecef_to_ned_matrix(ref_lat_deg, ref_lon_deg).T() * vector![n; e; d])
+    .into_array()
 }
 
 pub fn ecef_to_lla(ecef: [f64; 3]) -> (f64, f64, f64) {

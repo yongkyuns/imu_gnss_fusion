@@ -8,6 +8,13 @@ use road_events::{
 };
 use sensor_fusion::navigation::estimation::MeasurementKind;
 use sensor_fusion::{NavigationMotion, SensorFusion};
+use stack_algebra::covariance::projected_diagonal;
+use stack_algebra::robotics::euler_zyx_left_jacobian;
+#[cfg(test)]
+use stack_algebra::robotics::euler_zyx_right_jacobian;
+#[cfg(test)]
+use stack_algebra::robotics::{Point3, Rotation, Vector3};
+use stack_algebra::{Matrix, Vector};
 
 use crate::datasets::generic_replay::{
     GenericGnssSample, GenericImuSample, GenericReferenceMotionSample,
@@ -16,7 +23,7 @@ use crate::datasets::generic_replay::{
 };
 use crate::eval::gnss_ins::{as_q64, quat_angle_deg, quat_conj, quat_rotate};
 use crate::eval::replay::{ReplayEvent, for_each_event};
-use crate::visualizer::math::{ecef_to_ned, lla_to_ecef, quat_rpy_deg};
+use crate::visualizer::math::{ecef_to_ned, ecef_to_ned_matrix, lla_to_ecef, quat_rpy_deg};
 use crate::visualizer::model::{
     HeadingSample, MapCursorSample, PlotData, RoadEventKind, RoadEventSample, RoadSegmentSample,
     StateContribution, StateCorrelation, Trace, TripEventCountsSample, TripSummarySample,
@@ -1648,7 +1655,7 @@ struct CarMotion {
 }
 
 fn navigation_car_motion(sample: &GenericImuSample, navigation: &NavigationMotion) -> CarMotion {
-    let q_cs = as_q64(navigation.mount_q_cs);
+    let q_cs = as_q64(navigation.mount_q_cs.quaternion().into_array());
     let gyro_sensor =
         core::array::from_fn(|i| sample.gyro_radps[i] + f64::from(navigation.gyro_correction[i]));
     let force_sensor = core::array::from_fn(|i| {
@@ -1659,7 +1666,7 @@ fn navigation_car_motion(sample: &GenericImuSample, navigation: &NavigationMotio
         angular_rate_radps: quat_rotate(q_cs, gyro_sensor),
         specific_force_mps2,
         linear_acceleration_mps2: gravity_compensate_vehicle_accel(
-            as_q64(navigation.q_nc),
+            as_q64(navigation.q_nc.quaternion().into_array()),
             specific_force_mps2,
         ),
     }
@@ -2061,8 +2068,8 @@ fn windowed_mini_trace(name: &str, source: &[[f64; 2]], start_t_s: f64, end_t_s:
 
 fn navigation_vehicle_velocity(navigation: &NavigationMotion) -> [f64; 3] {
     quat_rotate(
-        quat_conj(as_q64(navigation.q_nc)),
-        navigation.velocity_n.map(f64::from),
+        quat_conj(as_q64(navigation.q_nc.quaternion().into_array())),
+        navigation.velocity_n.into_array().map(f64::from),
     )
 }
 
@@ -2157,7 +2164,7 @@ fn append_navigation_sample(
     let display_pos = navigation_display_position_ned(
         fusion
             .navigation()
-            .map(|filter| filter.state().x_e.components),
+            .map(|filter| filter.state().x_e.into_array()),
         navigation,
         ref_gnss,
         ref_ecef,
@@ -2181,7 +2188,7 @@ fn append_navigation_sample(
     pitch.push([t_s, p]);
     yaw.push([t_s, y]);
 
-    let (mr, mp, my) = q_cs_to_mount_rpy(as_q64(navigation.mount_q_cs));
+    let (mr, mp, my) = q_cs_to_mount_rpy(as_q64(navigation.mount_q_cs.quaternion().into_array()));
     mount_roll.push([t_s, mr]);
     mount_pitch.push([t_s, mp]);
     mount_yaw.push([t_s, my]);
@@ -2199,27 +2206,31 @@ fn append_navigation_sample(
             [f64::from(anchor[0]), f64::from(anchor[1])],
             [reference.lat_deg, reference.lon_deg],
         ),
-        _ => [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        _ => Matrix::eye(),
     };
-    for offset in [0, 3] {
-        let block = std::array::from_fn(|i| {
-            std::array::from_fn(|j| solution.covariance[offset + i][offset + j])
-        });
+    for (offset, block) in [
+        (
+            0,
+            Matrix::from_view(&solution.covariance.block_at::<3, 3, 0, 0>()),
+        ),
+        (
+            3,
+            Matrix::from_view(&solution.covariance.block_at::<3, 3, 3, 3>()),
+        ),
+    ] {
         let sigma = transformed_marginal_sigmas(display_rotation, block);
         for (axis, sigma) in sigma.into_iter().enumerate() {
             cov.state_sigma[offset + axis].push([t_s, sigma]);
         }
     }
     for (i, trace) in cov.state_sigma.iter_mut().enumerate().skip(6) {
-        trace.push([t_s, valid_sigma(f64::from(solution.covariance[i][i]))]);
+        trace.push([t_s, valid_sigma(f64::from(solution.covariance[(i, i)]))]);
     }
     // NavigationSolution already transports the full sensor/mount covariance
     // to a left car-attitude error in its fixed NED anchor. Both this error and
     // the left mounting error are destination-frame tangents, not Euler angles.
-    let car_covariance =
-        std::array::from_fn(|i| std::array::from_fn(|j| solution.covariance[6 + i][6 + j]));
-    let mount_covariance =
-        std::array::from_fn(|i| std::array::from_fn(|j| solution.covariance[15 + i][15 + j]));
+    let car_covariance = Matrix::from_view(&solution.covariance.block_at::<3, 3, 6, 6>());
+    let mount_covariance = Matrix::from_view(&solution.covariance.block_at::<3, 3, 15, 15>());
     let car_sigma = euler_sigma_rad([r, p, y], car_covariance, EulerErrorFrame::Destination);
     let mount_sigma = euler_sigma_rad([mr, mp, my], mount_covariance, EulerErrorFrame::Destination);
     for axis in 0..3 {
@@ -2307,7 +2318,7 @@ fn navigation_display_position_ned(
     if let (Some(position), Some(reference), Some(origin)) = (position_ecef, ref_gnss, ref_ecef) {
         return ecef_to_ned(position, origin, reference.lat_deg, reference.lon_deg);
     }
-    navigation.position_ned_m.map(f64::from)
+    navigation.position_ned_m.into_array().map(f64::from)
 }
 
 fn navigation_display_velocity_ned(
@@ -2315,7 +2326,7 @@ fn navigation_display_velocity_ned(
     navigation: &NavigationMotion,
     ref_gnss: Option<GenericGnssSample>,
 ) -> [f64; 3] {
-    let velocity = navigation.velocity_n.map(f64::from);
+    let velocity = navigation.velocity_n.into_array().map(f64::from);
     if let (Some(anchor), Some(reference)) = (fusion.anchor_lla_debug(), ref_gnss) {
         let ecef = ned_vector_to_ecef(anchor[0] as f64, anchor[1] as f64, velocity);
         return ecef_vector_to_ned(reference.lat_deg, reference.lon_deg, ecef);
@@ -2324,10 +2335,10 @@ fn navigation_display_velocity_ned(
 }
 
 fn navigation_vehicle_attitude_q(navigation: &NavigationMotion) -> [f64; 4] {
-    as_q64(navigation.q_nc)
+    as_q64(navigation.q_nc.quaternion().into_array())
 }
 
-fn navigation_mount_correlations(p: &[[f32; 21]; 21]) -> Vec<StateCorrelation> {
+fn navigation_mount_correlations(p: &Matrix<21, 21>) -> Vec<StateCorrelation> {
     const STATES: [(&str, &str, usize, f64); 21] = [
         ("pos N", "position", 0, 1.),
         ("pos E", "position", 1, 1.),
@@ -2359,7 +2370,7 @@ fn navigation_mount_correlations(p: &[[f32; 21]; 21]) -> Vec<StateCorrelation> {
 }
 
 fn covariance_mount_correlations<const N: usize>(
-    p: &[[f32; N]; N],
+    p: &Matrix<N, N>,
     states: &[(&str, &str, usize, f64)],
     mount_axes: &[(usize, &str, f64)],
 ) -> Vec<StateCorrelation> {
@@ -2392,14 +2403,14 @@ fn covariance_mount_correlations<const N: usize>(
     correlations
 }
 
-fn covariance_correlation<const N: usize>(p: &[[f32; N]; N], i: usize, j: usize) -> f64 {
-    let pii = p[i][i].max(0.0) as f64;
-    let pjj = p[j][j].max(0.0) as f64;
+fn covariance_correlation<const N: usize>(p: &Matrix<N, N>, i: usize, j: usize) -> f64 {
+    let pii = p[(i, i)].max(0.0) as f64;
+    let pjj = p[(j, j)].max(0.0) as f64;
     let denom = (pii * pjj).sqrt();
     if denom <= 0.0 {
         return f64::NAN;
     }
-    (p[i][j] as f64 / denom).clamp(-1.0, 1.0)
+    (p[(i, j)] as f64 / denom).clamp(-1.0, 1.0)
 }
 
 fn sigma_rad_points_to_deg(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
@@ -2420,46 +2431,27 @@ enum EulerErrorFrame {
 /// at gimbal lock; a nonfinite result is an explicit missing band sample.
 fn euler_sigma_rad(
     rpy_deg: [f64; 3],
-    rotation_covariance: [[f32; 3]; 3],
+    rotation_covariance: Matrix<3, 3>,
     frame: EulerErrorFrame,
 ) -> [f64; 3] {
-    let [_, pitch, yaw] = rpy_deg.map(f64::to_radians);
-    let (sp, cp) = pitch.sin_cos();
-    if !rpy_deg.iter().all(|v| v.is_finite()) || cp.abs() < 1.0e-6 {
+    let angles = Vector::from_array(rpy_deg.map(f64::to_radians));
+    if !rpy_deg.iter().all(|v| v.is_finite()) || angles.y.cos().abs() < 1.0e-6 {
         return [f64::NAN; 3];
     }
     let jacobian = match frame {
         #[cfg(test)]
-        EulerErrorFrame::Source => {
-            let (sr, cr) = rpy_deg[0].to_radians().sin_cos();
-            [
-                [1.0, sr * sp / cp, cr * sp / cp],
-                [0.0, cr, -sr],
-                [0.0, sr / cp, cr / cp],
-            ]
-        }
-        EulerErrorFrame::Destination => {
-            let (sy, cy) = yaw.sin_cos();
-            [
-                [cy / cp, sy / cp, 0.0],
-                [-sy, cy, 0.0],
-                [cy * sp / cp, sy * sp / cp, 1.0],
-            ]
-        }
+        EulerErrorFrame::Source => euler_zyx_right_jacobian(&angles),
+        EulerErrorFrame::Destination => euler_zyx_left_jacobian(&angles),
     };
-    transformed_marginal_sigmas(jacobian, rotation_covariance)
+    jacobian
+        .map(|jacobian| transformed_marginal_sigmas(jacobian, rotation_covariance))
+        .unwrap_or([f64::NAN; 3])
 }
 
-fn transformed_marginal_sigmas(jacobian: [[f64; 3]; 3], covariance: [[f32; 3]; 3]) -> [f64; 3] {
-    std::array::from_fn(|axis| {
-        let mut variance = 0.0;
-        for i in 0..3 {
-            for j in 0..3 {
-                variance += jacobian[axis][i] * covariance[i][j] as f64 * jacobian[axis][j];
-            }
-        }
-        valid_sigma(variance)
-    })
+fn transformed_marginal_sigmas(jacobian: Matrix<3, 3, f64>, covariance: Matrix<3, 3>) -> [f64; 3] {
+    projected_diagonal(&covariance.cast::<f64>(), &jacobian)
+        .map(valid_sigma)
+        .into_array()
 }
 
 fn valid_sigma(variance: f64) -> f64 {
@@ -2470,12 +2462,10 @@ fn valid_sigma(variance: f64) -> f64 {
     }
 }
 
-fn ned_frame_rotation(source_lat_lon: [f64; 2], display_lat_lon: [f64; 2]) -> [[f64; 3]; 3] {
+fn ned_frame_rotation(source_lat_lon: [f64; 2], display_lat_lon: [f64; 2]) -> Matrix<3, 3, f64> {
     let source = ecef_to_ned_matrix(source_lat_lon[0], source_lat_lon[1]);
     let display = ecef_to_ned_matrix(display_lat_lon[0], display_lat_lon[1]);
-    std::array::from_fn(|i| {
-        std::array::from_fn(|j| (0..3).map(|k| display[i][k] * source[j][k]).sum())
-    })
+    display * source.T()
 }
 
 fn navigation_nonbias_sigma_traces(covariance: &NavigationUncertaintyTraces) -> Vec<Trace> {
@@ -2527,32 +2517,12 @@ fn wrap_deg(mut x: f64) -> f64 {
 
 fn ned_vector_to_ecef(lat_deg: f64, lon_deg: f64, v_ned: [f64; 3]) -> [f64; 3] {
     let c_ne = ecef_to_ned_matrix(lat_deg, lon_deg);
-    [
-        c_ne[0][0] * v_ned[0] + c_ne[1][0] * v_ned[1] + c_ne[2][0] * v_ned[2],
-        c_ne[0][1] * v_ned[0] + c_ne[1][1] * v_ned[1] + c_ne[2][1] * v_ned[2],
-        c_ne[0][2] * v_ned[0] + c_ne[1][2] * v_ned[1] + c_ne[2][2] * v_ned[2],
-    ]
+    (c_ne.T() * Vector::from_array(v_ned)).into_array()
 }
 
 fn ecef_vector_to_ned(lat_deg: f64, lon_deg: f64, v_ecef: [f64; 3]) -> [f64; 3] {
     let c_ne = ecef_to_ned_matrix(lat_deg, lon_deg);
-    [
-        c_ne[0][0] * v_ecef[0] + c_ne[0][1] * v_ecef[1] + c_ne[0][2] * v_ecef[2],
-        c_ne[1][0] * v_ecef[0] + c_ne[1][1] * v_ecef[1] + c_ne[1][2] * v_ecef[2],
-        c_ne[2][0] * v_ecef[0] + c_ne[2][1] * v_ecef[1] + c_ne[2][2] * v_ecef[2],
-    ]
-}
-
-fn ecef_to_ned_matrix(lat_deg: f64, lon_deg: f64) -> [[f64; 3]; 3] {
-    let lat = lat_deg.to_radians();
-    let lon = lon_deg.to_radians();
-    let (slat, clat) = lat.sin_cos();
-    let (slon, clon) = lon.sin_cos();
-    [
-        [-slat * clon, -slat * slon, clat],
-        [-slon, clon, 0.0],
-        [-clat * clon, -clat * slon, -slat],
-    ]
+    (c_ne * Vector::from_array(v_ecef)).into_array()
 }
 
 fn parse_imu_csv(text: &str) -> Result<Vec<GenericImuSample>> {
@@ -2798,11 +2768,11 @@ mod tests {
     #[test]
     fn euler_sigma_propagation_matches_quaternion_finite_differences() {
         use crate::eval::gnss_ins::{quat_from_rpy_alg_deg, quat_mul};
-        let covariance = [
+        let covariance = Matrix::from_rows([
             [0.04, 0.006, -0.003],
             [0.006, 0.02, 0.005],
             [-0.003, 0.005, 0.01],
-        ];
+        ]);
         for rpy in [[23.0, -31.0, 67.0], [-152.0, 58.0, 133.0]] {
             let q = quat_from_rpy_alg_deg(rpy[0], rpy[1], rpy[2]);
             for frame in [EulerErrorFrame::Source, EulerErrorFrame::Destination] {
@@ -2826,7 +2796,7 @@ mod tests {
                             wrap_deg(plus[row] - minus[row]).to_radians() / (4.0 * epsilon);
                     }
                 }
-                let expected = transformed_marginal_sigmas(numeric, covariance);
+                let expected = transformed_marginal_sigmas(Matrix::from_rows(numeric), covariance);
                 let actual = euler_sigma_rad(rpy, covariance, frame);
                 for axis in 0..3 {
                     assert!(
@@ -2840,7 +2810,7 @@ mod tests {
 
     #[test]
     fn mount_left_error_is_not_a_car_body_euler_sigma() {
-        let covariance = [[0.01, 0.0, 0.0], [0.0, 0.04, 0.0], [0.0, 0.0, 0.09]];
+        let covariance = Matrix::from_rows([[0.01, 0.0, 0.0], [0.0, 0.04, 0.0], [0.0, 0.0, 0.09]]);
         let mount = euler_sigma_rad([0.0, 0.0, 90.0], covariance, EulerErrorFrame::Destination);
         let car = euler_sigma_rad([0.0, 0.0, 90.0], covariance, EulerErrorFrame::Source);
         assert!((mount[0] - 0.2).abs() < 1.0e-7);
@@ -2856,7 +2826,7 @@ mod tests {
     #[test]
     fn display_ned_covariance_rotates_between_runtime_anchor_and_display_reference() {
         let rotation = ned_frame_rotation([0.0, 0.0], [0.0, 90.0]);
-        let covariance = [[1.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 9.0]];
+        let covariance = Matrix::from_rows([[1.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 9.0]]);
         let sigmas = transformed_marginal_sigmas(rotation, covariance);
         // North is unchanged; east/down exchange under this 90-degree anchor rotation.
         for (actual, expected) in sigmas.into_iter().zip([1.0, 3.0, 2.0]) {
@@ -2890,12 +2860,12 @@ mod tests {
     fn car_motion_applies_corrections_with_the_navigation_sign() {
         let navigation = NavigationMotion {
             epoch_s: 1.0,
-            position_ned_m: [0.0; 3],
-            velocity_n: [0.0; 3],
-            q_nc: [1.0, 0.0, 0.0, 0.0],
-            mount_q_cs: [1.0, 0.0, 0.0, 0.0],
-            accelerometer_correction: [0.2, -0.1, 0.4],
-            gyro_correction: [0.01, -0.02, 0.03],
+            position_ned_m: Point3::new(0.0, 0.0, 0.0),
+            velocity_n: Vector3::new(0.0, 0.0, 0.0),
+            q_nc: Rotation::identity(),
+            mount_q_cs: Rotation::identity(),
+            accelerometer_correction: Vector3::new(0.2, -0.1, 0.4),
+            gyro_correction: Vector3::new(0.01, -0.02, 0.03),
         };
         let sample = GenericImuSample {
             t_s: 1.0,
@@ -2921,12 +2891,12 @@ mod tests {
         let q_cs = mount_rpy_to_q_cs([35.0, -20.0, 70.0]).map(|x| x as f32);
         let navigation = NavigationMotion {
             epoch_s: 1.0,
-            position_ned_m: [0.0; 3],
-            velocity_n: [0.0; 3],
-            q_nc,
-            mount_q_cs: q_cs,
-            accelerometer_correction: [0.2, -0.1, 0.4],
-            gyro_correction: [0.01, -0.02, 0.03],
+            position_ned_m: Point3::new(0.0, 0.0, 0.0),
+            velocity_n: Vector3::new(0.0, 0.0, 0.0),
+            q_nc: Rotation::new(q_nc).unwrap(),
+            mount_q_cs: Rotation::new(q_cs).unwrap(),
+            accelerometer_correction: Vector3::new(0.2, -0.1, 0.4),
+            gyro_correction: Vector3::new(0.01, -0.02, 0.03),
         };
         let force_car = quat_rotate(quat_conj(as_q64(q_nc)), [0.0, 0.0, -STANDARD_GRAVITY_MPS2]);
         let force_sensor = quat_rotate(quat_conj(as_q64(q_cs)), force_car);

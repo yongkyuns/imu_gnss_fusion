@@ -11,7 +11,7 @@ path = "src/lib.rs"
 [features]
 default = []
 # Host/browser callers already link std and can use its target math intrinsics.
-std = []
+std = ["stack-algebra/std"]
 
 [[example]]
 name = "navigation_wasm_profile"
@@ -19,3 +19,4 @@ crate-type = ["cdylib"]
 
 [dependencies]
 libm = "0.2"
+stack-algebra = { git = "https://github.com/yongkyuns/stack-algebra", rev = "e667e0bf9aabc60d5960dea2e7173f55ced5fb58", default-features = false, features = ["robotics"] }

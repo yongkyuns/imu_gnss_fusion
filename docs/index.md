@@ -104,5 +104,7 @@ development/ci
 development/datasets
 development/embedded-performance
 development/replay-performance
+algebra-migration
+algebra-migration-performance
 reference/workspace
 ```

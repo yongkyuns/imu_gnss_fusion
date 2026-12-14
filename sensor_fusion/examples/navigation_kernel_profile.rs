@@ -7,9 +7,10 @@
 //! the runtime filter omits that unused gain and performs its reset in one factor.
 
 use sensor_fusion::Config;
-use sensor_fusion::navigation::covariance::Udu;
+use sensor_fusion::navigation::covariance::{Factor, Udu};
 use sensor_fusion::navigation::estimation::{self, JointFactor, MeasurementKind};
 use sensor_fusion::navigation::initialization::motion::MotionAlignment;
+use sensor_fusion::navigation::math::{Position, Vector, Vector3};
 use sensor_fusion::navigation::measurement::Geometry;
 use sensor_fusion::navigation::prediction::{ImuInput, Prediction};
 use sensor_fusion::navigation::state::{NominalState, reset_jacobian};
@@ -19,19 +20,17 @@ use sensor_fusion::navigation::{
 use std::hint::black_box;
 use std::time::Instant;
 
-fn factor() -> [[f32; 65]; 21] {
-    core::array::from_fn(|r| {
-        core::array::from_fn(|c| {
-            if c == r {
-                0.2 + 0.1 * r as f32
-            } else if c < 21 && c > r {
-                0.005 * (r + c + 1) as f32
-            } else if (21..41).contains(&c) {
-                0.003 * ((r * 7 + c) % 13) as f32
-            } else {
-                0.0
-            }
-        })
+fn factor() -> Factor<21, 65> {
+    Factor::from_fn(|r, c| {
+        if c == r {
+            0.2 + 0.1 * r as f32
+        } else if c < 21 && c > r {
+            0.005 * (r + c + 1) as f32
+        } else if (21..41).contains(&c) {
+            0.003 * ((r * 7 + c) % 13) as f32
+        } else {
+            0.0
+        }
     })
 }
 
@@ -91,8 +90,8 @@ fn main() {
     values[22] = 2.0;
     let state = NominalState::from_array(values).unwrap();
     let input = ImuInput {
-        specific_force: [0.15, 0.2, -9.8],
-        angular_rate: [0.01, 0.02, 0.1],
+        specific_force: Vector3::from_array([0.15, 0.2, -9.8]),
+        angular_rate: Vector3::from_array([0.01, 0.02, 0.1]),
     };
     measure("Prediction::new", count, || {
         black_box(Prediction::new(black_box(&state), black_box(input), black_box(0.01)).unwrap());
@@ -106,15 +105,15 @@ fn main() {
     });
     let first = GnssObservation {
         stamp_s: 0.0,
-        position_e: [6_378_137.0, 0.0, 0.0],
-        velocity_e: [0.0; 3],
+        position_e: Position::from_array([6_378_137.0, 0.0, 0.0]),
+        velocity_e: Vector3::from_array([0.0; 3]),
         velocity_projection: VelocityProjection::Ecef,
-        covariance: MeasurementCovariance::diagonal([1.0; 6]).unwrap(),
+        covariance: MeasurementCovariance::diagonal(Vector::from_array([1.0; 6])).unwrap(),
     };
     let mut startup = MotionAlignment::new(
         first,
-        [-9.8, 0.0, 0.0],
-        [0.0, 0.0, 7.292115e-5],
+        Vector3::from_array([-9.8, 0.0, 0.0]),
+        Vector3::from_array([0.0, 0.0, 7.292115e-5]),
         1.0,
         Config::default(),
     )
@@ -140,9 +139,9 @@ fn main() {
     });
     let mut source_copy = source;
     let covariance = Udu::<21>::from_factor_in_place(&mut source_copy, 41).unwrap();
-    let mut delta = [0.0; 21];
-    delta[6..9].copy_from_slice(&[0.003, -0.002, 0.004]);
-    delta[15..18].copy_from_slice(&[-0.001, 0.005, 0.003]);
+    let mut delta = Vector::<21>::zeros();
+    delta.as_mut_slice()[6..9].copy_from_slice(&[0.003, -0.002, 0.004]);
+    delta.as_mut_slice()[15..18].copy_from_slice(&[-0.001, 0.005, 0.003]);
     let reset = reset_jacobian(&delta);
     measure("Udu::transform21", count, || {
         black_box(covariance.transform(black_box(&reset)).unwrap());

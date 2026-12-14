@@ -36,10 +36,10 @@ fn main() {
     let q_cs = Rotation::<Car, Sensor>::new([0.7, -0.4, 0.1, 0.2]).unwrap();
     let state = NominalState {
         x_e: math::geodetic_to_ecef(0.75, -1.38, 100.0).unwrap(),
-        v_e: q_en.rotate(Vector3::new([10.0, -2.0, 0.1])),
+        v_e: q_en.rotate(Vector3::from_array([10.0, -2.0, 0.1])),
         q_es: q_en.compose(&q_nc).compose(&q_cs),
-        b_f: Vector3::new([0.01, -0.02, 0.03]),
-        b_omega: Vector3::new([0.001, -0.002, 0.003]),
+        b_f: Vector3::from_array([0.01, -0.02, 0.03]),
+        b_omega: Vector3::from_array([0.001, -0.002, 0.003]),
         q_cs,
         delay_s: 0.005,
         height_m: 1.0,

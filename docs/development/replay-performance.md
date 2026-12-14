@@ -37,29 +37,36 @@ per ordinary trace and uses the actual transport decimator, including its
 30,000-point allowance for detailed comparison traces. This measures the browser
 output workload on a native host; it is not browser or target-MCU latency.
 
-The published baseline is `97a82901187b2be75c3025cdab1dcc155522e341`. Sources were
-frozen before compilation. Benchmark-only adaptations select browser sampling
-on native, enable native `PlotData` serialization and time the event loop.
-Filter arithmetic and detector inputs are unchanged. Consumer isolation links
-published replay consumers against the identical optimized core artifact, using
-a distinct Cargo package identity to prevent cross-checkout cache reuse.
+The baseline is the typed navigation implementation on published main
+`77655f0ba64b058b55863b0171524cecd7d704ee`, with its pinned stack-algebra revision
+`fd7d820d20641e8337d99350730e31e07fffeb2f`. The updated implementation preserves
+those frame and unit types and uses stack-algebra
+`e667e0bf9aabc60d5960dea2e7173f55ced5fb58`. The baseline uses its existing default
+math backend; the updated host callers enable the new `std` backend.
+
+Sources were frozen before compilation. Benchmark-only adaptations select
+browser sampling on native, enable native `PlotData` serialization and time the
+event loop. Filter arithmetic and detector inputs are unchanged. Consumer
+isolation links the original typed replay consumers against the identical
+optimized core artifact. Distinct Cargo package identities for source variants
+prevent cross-checkout cache reuse.
 
 | Stage | Published baseline | Updated replay | Published consumers with updated core |
 | --- | ---: | ---: | ---: |
-| Read and gzip decompression | 0.138 s | 0.122 s | 0.227 s |
-| CSV parsing | 0.205 s | 0.170 s | 0.241 s |
-| Event loop: filter and full-rate motion/diagnostics | 73.068 s | 9.505 s | 16.483 s |
-| Complete plot builder, including event loop | 73.254 s | 9.543 s | 16.582 s |
-| Transport decimation | 0.095 s | 0.074 s | 0.061 s |
-| Total, excluding validation export | **73.694 s** | **9.911 s** | **17.113 s** |
+| Read and gzip decompression | 0.232 s | 0.129 s | 0.102 s |
+| CSV parsing | 0.244 s | 0.146 s | 0.142 s |
+| Event loop: filter and full-rate motion/diagnostics | 73.410 s | 10.689 s | 17.377 s |
+| Complete plot builder, including event loop | 73.581 s | 10.716 s | 17.530 s |
+| Transport decimation | 0.104 s | 0.063 s | 0.088 s |
+| Total, excluding validation export | **74.163 s** | **11.056 s** | **17.864 s** |
 
-The complete replay is 7.44 times faster; the event loop is 7.69 times faster.
-Nominal output reuse removes another 6.98 seconds from the event loop after core
+The complete replay is 6.71 times faster; the event loop is 6.87 times faster.
+Nominal output reuse removes another 6.69 seconds from the event loop after core
 optimization. These are single-run observations on a shared host, not worst-case
 execution times. Parsing and decompression are unchanged code paths; their small
 timing differences reflect run variation.
 
-Optional full `PlotData` JSON serialization plus gzip export takes about 3.0
+Optional full `PlotData` JSON serialization plus gzip export takes about 3.1
 seconds per run. It is excluded from these totals and is not a browser transport
 measurement.
 
@@ -67,7 +74,7 @@ measurement.
 
 The same-core consumer comparison checks 1,864,100 numeric fields in complete
 transport output. Every field is exact except displayed NED position: removing
-the ECEF-to-LLA-to-ECEF round trip changes those coordinates by at most `6.15e-9`
+the ECEF-to-LLA-to-ECEF round trip changes those coordinates by at most `6.65e-9`
 metres. There are no structural or string differences. Trip statistics, road
 events and segments, event trigger traces, corrected motion, covariance bands,
 map outputs and diagnostic correlations are unchanged.
@@ -75,9 +82,9 @@ map outputs and diagnostic correlations are unchanged.
 The published-to-updated comparison also finishes initialized and healthy, with
 health reason mask zero. Both runs retain 201,709 trip samples and 28 road
 segments with identical event counts and kind order. Distance changes from
-15,010.801758 m to 15,010.806641 m, a difference of 4.88 mm. Across retained
-epochs, the largest position-component difference is 0.191176 m, velocity-component
-difference 0.033305 m/s, and attitude-component difference 0.051103 degrees.
+15,010.801758 m to 15,010.796875 m, a decrease of 4.88 mm. Across retained
+epochs, the largest position-component difference is 0.191177 m, velocity-component
+difference 0.033308 m/s, and attitude-component difference 0.051103 degrees.
 
 Core floating-point changes can move threshold-derived event boundaries: the
 largest segment end-time difference is 0.874512 seconds. Two extrema-decimated
@@ -102,8 +109,10 @@ roll perturbation in every recording; it is distinct from autonomous startup.
 Recorded reference estimates are comparison signals, not independent field
 ground truth. Acceptance bounds and filter settings remain unchanged.
 
-All four tests passed against the updated `std`-enabled core, using the unchanged
-test source in a minimal release harness. Both nine-recording loops completed:
+All four tests passed against the final typed, `std`-enabled core and pinned SDK,
+using the unchanged test source in a minimal release harness. The actual replay
+modules also pass 33 unit checks, both replay-equivalence tests and all 11 mobile
+FFI checks. Both nine-recording loops completed:
 
 | Recording | Default initialization epoch, s | Largest tail tilt in controlled experiment, degrees |
 | --- | ---: | ---: |
@@ -130,14 +139,14 @@ Detailed reference-comparison results from the two tracking gates are:
 | --- | ---: | ---: | ---: |
 | Covered parking, startup before 300 s | 0.418 | 2.558 | 0.485 |
 | Covered parking, before outage, 300–1122.5 s | 1.438 | 2.220 | 0.443 |
-| Covered parking, outage, 1122.5–1250 s | 6.358 | 9.568 | 0.917 |
+| Covered parking, outage, 1122.5–1250 s | 6.357 | 9.568 | 0.917 |
 | Covered parking, recovery, 1280–1310 s | 3.171 | 8.861 | 0.518 |
 | Stop-go, startup before 200 s | 0.167 | 0.114 | 0.520 |
 | Stop-go, tracking after 200 s | 1.073 | 2.886 | 0.291 |
 
 Covered parking obtains a usable mount at 124.726 s and accepts a recovered GNSS
 fix at 1250.487 s. Its largest horizontal reference discrepancy during the outage
-is 19.159 m; the outage check requires trajectory coverage and subsequent recovery,
+is 19.153 m; the outage check requires trajectory coverage and subsequent recovery,
 not a newly asserted metre-level dead-reckoning bound. Stop-go obtains a usable
 mount at 180.187 s. These checks confirm the existing tracking criteria remain
 satisfied after optimization; they do not substitute for independent field truth.

@@ -9,7 +9,7 @@ tools. They add no runtime dependency.
 | Global ECEF position and absolute epochs | `f64` |
 | Local velocity, rotations, calibration, lengths and clock offset | `f32` |
 | Effective J2 gravity and gradient | `f32` normalized-radius/unit-vector expressions; checked against an independent double-precision reference. |
-| Error-state matrices and UDU covariance | Fixed-size `f32` arrays |
+| Error-state matrices and UDU covariance | Fixed-size typed `f32` matrices |
 | Streaming queues | Bounded arrays; capacity failures are explicit |
 | Prediction/measurement derivatives | Analytic sparse operations; no runtime symbolic evaluation or finite differences |
 
@@ -49,6 +49,17 @@ compression. Compensated accumulation and the second orthogonalization pass
 remain enabled. Exact-zero columns and known triangular/sparse support avoid
 work without discarding small nonzero uncertainty directions.
 
+Generic conditioning, factor projection, triangular products and normalization
+derivatives live in `stack-algebra`; navigation owns physical observation gates,
+state mappings and reset blocks. All consumers pin the tested shared-library
+revision `e667e0bf9aabc60d5960dea2e7173f55ced5fb58`.
+
+UDU, observation and state-gain projections retain direct division. Replacing
+division with a rounded reciprocal left false positive variance for exactly
+proportional rows during review. Regression tests require singular-observation
+rejection and exactly zero posterior variance in noiseless observed directions;
+there is no covariance floor or numerical rank threshold.
+
 RK2 caches quaternion normalization derivatives, propagates only the ten
 continuously changing stored coordinates, and reuses correction sensitivities
 for the matching IMU-input sensitivities. Startup uses sparse propagation and
@@ -67,20 +78,21 @@ quantities. See [](replay-performance.md) for the complete recorded workload.
 Measurements on 2026-12-13 used an AMD EPYC 9V74 x86-64 host, Rust 1.100.1
 (`20ddd0171`, LLVM 23.1.5), Cargo's default release profile, one build job and
 disabled incremental compilation. The published baseline is
-`97a82901187b2be75c3025cdab1dcc155522e341`. The same standalone harness was linked
-against each frozen core with `--edition=2024 -C opt-level=3 -C debuginfo=0`;
-both cores used the default math backend, with `std` disabled. No target-CPU or
-fast-math flags were supplied. Values are medians of five runs of 5,000 calls
+`97a82901187b2be75c3025cdab1dcc155522e341`. The frozen standalone baseline
+harness and final component example use the same numerical fixtures and loop
+counts, with type-level adapters for the shared matrix API. Both use
+`--edition=2024 -C opt-level=3 -C debuginfo=0` and the default math backend, with
+`std` disabled. No target-CPU, LTO or fast-math flags were supplied. Values are medians of five runs of 5,000 calls
 after warmup, in microseconds per call.
 
 | Operation | Baseline | Updated | Speedup |
 | --- | ---: | ---: | ---: |
-| UDU factor, 21 by 41 | 60.910 | 26.135 | 2.33× |
-| Public reset transform | 39.036 | 23.172 | 1.68× |
-| Conditioning, zero observations | 64.091 | 25.726 | 2.49× |
-| Conditioning, two observations | 80.581 | 33.214 | 2.43× |
-| Conditioning, four observations | 88.383 | 38.055 | 2.32× |
-| Conditioning, ten observations | 184.506 | 63.628 | 2.90× |
+| UDU factor, 21 by 41 | 61.610 | 28.183 | 2.19× |
+| Public reset transform | 42.841 | 25.952 | 1.65× |
+| Conditioning, zero observations | 67.424 | 28.302 | 2.38× |
+| Conditioning, two observations | 74.570 | 36.062 | 2.07× |
+| Conditioning, four observations | 88.589 | 41.421 | 2.14× |
+| Conditioning, ten observations | 183.550 | 68.268 | 2.69× |
 
 The conditioning profile includes the public gain-reporting API. Production
 navigation omits that bookkeeping and the separate reset refactor. These are
@@ -101,29 +113,29 @@ after warmup produced these median microseconds per call:
 
 | Operation | Published default backend | Updated `std` backend | Speedup |
 | --- | ---: | ---: | ---: |
-| Prediction-only physical interval | 84.954 | 34.105 | 2.49× |
-| Constraints with 10 Hz GNSS | 183.501 | 72.883 | 2.52× |
-| Full display solution | 39.029 | 6.415 | 6.08× |
-| Health snapshot | 2.570 | 1.402 | 1.83× |
+| Prediction-only physical interval | 83.652 | 38.362 | 2.18× |
+| Constraints with 10 Hz GNSS | 181.491 | 82.520 | 2.20× |
+| Full display solution | 38.636 | 9.506 | 4.06× |
+| Health snapshot | 2.564 | 1.250 | 2.05× |
 
 Raw samples: {download}`baseline <../../tools/navigation_validation/performance/wasm-baseline.csv>`
 and {download}`updated <../../tools/navigation_validation/performance/wasm-optimized.csv>`.
 These timings cover WASM arithmetic, not browser loading, worker transport or
-rendering. The final startup return-buffer reduction changes no arithmetic and
-is outside this fixture.
+rendering. The updated fixture uses the final typed core and the pinned shared
+algebra revision. Nominal values and physical inputs match the frozen baseline;
+only the type-level API adapters differ. Startup acquisition is outside this
+fixture.
 
 Host, browser and mobile callers already link `std`; enabling the core's optional
-`std` feature selects standard square-root intrinsics. Emitted optimized WASM
-contains 112 direct `f32.sqrt` instructions and no `libm::sqrtf` calls. These are
-static instruction counts, not execution counts. Default embedded builds keep
+`std` feature selects standard square-root intrinsics. Default embedded builds keep
 portable `libm::sqrtf`; stable portable `no_std` Rust does not expose the same
 standard square-root intrinsic. No unqualified FPU assembly path is installed.
 
 The startup Givens norm uses an exponent-scaled `f32` calculation. It replaces
 `libm::hypotf`'s internal double arithmetic while handling zero, subnormal,
 infinite and NaN inputs. Wide-reference and extreme-scale tests check it.
-Emitted Cortex-M startup propagation contains no double multiply, add or divide;
-remaining double operations concern absolute epochs and their conversion.
+This norm and the remaining local startup arithmetic use single precision;
+absolute epochs retain double precision.
 
 ## Object sizes
 
@@ -144,28 +156,31 @@ object does not establish peak stack use.
 
 ## ARM compiler frame evidence
 
-Release assembly for `thumbv7em-none-eabihf`, with the same Rust compiler and
-default Cargo release profile, reserves the following space in individual
-functions. The updated column includes the final startup return-buffer cleanup.
+Release assembly for `thumbv7em-none-eabihf`, with the same Rust compiler,
+optimization level 3, 16 codegen units and no LTO, reserves the following space
+in individual functions. Both columns were rebuilt with these explicit matched
+settings, and all emitted assembly fragments were inspected. The updated column
+includes the typed algebra integration and final startup return-buffer cleanup.
 
 | Function | Baseline bytes | Updated bytes |
 | --- | ---: | ---: |
-| `Prediction::new` | 6,620 | 6,172 |
-| `Prediction::dense` | 3,228 | 2,532 |
-| `NavigationFilter::step_with_aperture` | 15,964 | 10,380 |
-| `SensorFusion::try_initialize` | 27,228 | 10,804 |
-| `MotionAlignment::advance` | 18,692 | 7,148 |
-| `MotionAlignment::finish` | 25,588 | 10,916 |
-| `SensorFusion::solution` | 7,356 | 3,644 |
+| `Prediction::new` | 6,620 | 6,252 |
+| `Prediction::dense` | 5,684 | 2,532 |
+| `NavigationFilter::step_with_aperture` | 15,972 | 10,388 |
+| `SensorFusion::try_initialize` | 32,836 | 10,804 |
+| `MotionAlignment::advance` | 18,564 | 7,476 |
+| `MotionAlignment::finish` | 26,044 | 11,252 |
+| `SensorFusion::solution` | 7,340 | 4,348 |
+| `Prediction::integrated_constraints` | 1,660 | 1,748 |
 
 These numbers sum the compiler's `.pad` directives. They exclude saved
 registers and callee frames, and therefore do not provide a peak stack bound.
 The direct automatic-initialization caller plus `finish` reservations decrease
-from 52,816 to 21,720 bytes. The manual initializer is separate, with a
-22,748-byte reservation. Startup still requires substantially more than an
-8 KB task stack in this build; no target stack budget has been assumed.
+from 58,880 to 22,056 bytes, a 62.54% reduction. The separate manual initializer
+has a 29,772-byte reservation. Startup still requires substantially more than
+an 8 KB task stack in this build; no target stack budget has been assumed.
 
-The public gain-reporting condition function has a 21,364-byte reservation.
+The public gain-reporting condition function has an 18,908-byte reservation.
 The runtime uses the compact private path inlined into `step_with_aperture`,
 so the streaming measurement in the table is the relevant one for ordinary
 updates. Keeping a public inspection API does not add its stack to every update.
@@ -173,7 +188,12 @@ updates. Keeping a public inspection API does not add its stack to every update.
 The assembly can be regenerated with:
 
 ```bash
-CARGO_INCREMENTAL=0 cargo rustc -p sensor_fusion --lib --release \
+CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_OPT_LEVEL=3 \
+CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_LTO=false \
+CARGO_PROFILE_RELEASE_PANIC=abort CARGO_PROFILE_RELEASE_DEBUG=0 \
+CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=false \
+CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=false RUSTFLAGS='' \
+CARGO_ENCODED_RUSTFLAGS='' cargo rustc -p sensor_fusion --lib --release \
   --target thumbv7em-none-eabihf --locked -- --emit=asm
 ```
 
@@ -181,3 +201,26 @@ Before deployment, measure the complete active stack, including callers,
 interrupt use and startup, with the actual firmware compiler and task layout.
 These compiler reservations are memory evidence; they make no claim about
 on-device execution time.
+
+## Linked Cortex-M footprint
+
+The committed link-only probes exercise construction, supplied-prior startup,
+IMU/GNSS processing, solution and mounting health. They use the same
+`thumbv7em-none-eabihf` compiler, optimization level 3, 16 codegen units, no LTO,
+panic abort, and disabled debug assertions and overflow checks for both versions.
+The probes link the original `97a8290` core and the final typed implementation;
+they are not flashable firmware images.
+
+| Read-only section | Baseline bytes | Updated bytes |
+| --- | ---: | ---: |
+| `.text` | 239,502 | 215,398 |
+| `.rodata` | 3,032 | 4,559 |
+| `.ARM.exidx` | 16 | 16 |
+| **Total** | **242,550** | **219,973** |
+
+The linked read-only footprint decreases by 22,577 bytes, or 9.31%. Neither
+image contains allocator entry points. This result includes the shared algebra
+code reached by the probe. It does not estimate firmware startup, drivers, RTOS
+objects or a different application's link graph. See the
+{download}`probe instructions <../../tools/navigation_validation/algebra_migration_probes/README.md>`
+for the matched builder and its explicit profile.

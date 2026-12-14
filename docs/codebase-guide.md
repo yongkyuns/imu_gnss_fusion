@@ -6,14 +6,15 @@
 | --- | --- |
 | Streaming API, startup and buffering | `sensor_fusion/src/fusion.rs`, `fusion_types.rs` |
 | State ordering and correction/reset | `sensor_fusion/src/navigation/state.rs` |
-| Frame-typed geometry and conversions | `sensor_fusion/src/navigation/math.rs` |
+| Frame-aware algebra, rotations and derivatives | `stack-algebra::robotics` |
+| Application frames and WGS84 conversions | `sensor_fusion/src/navigation/math.rs` |
 | Heun prediction and analytic derivatives | `sensor_fusion/src/navigation/prediction.rs` |
 | Measurement-specific models | `sensor_fusion/src/navigation/measurement/` |
 | Stationary prior refinement | `sensor_fusion/src/navigation/initialization.rs` |
 | Automatic gravity and motion acquisition | `sensor_fusion/src/navigation/initialization/motion.rs` and its private `geometry` module |
 | Joint noise assembly and physical epochs | `sensor_fusion/src/navigation/filter.rs` |
-| Innovation editing and full joint gain | `sensor_fusion/src/navigation/estimation.rs` |
-| UDU factors and triangular solves | `sensor_fusion/src/navigation/covariance.rs` |
+| Innovation editing and conditioning selection | `sensor_fusion/src/navigation/estimation.rs` |
+| UDU factors, solves and common-noise conditioning | `stack-algebra::covariance`, re-exported by `navigation/covariance.rs` |
 | Physical intensities and immutable profile | `sensor_fusion/src/navigation/config.rs` |
 | Health and presentation diagnostics | `sensor_fusion/src/diagnostics.rs` |
 
@@ -21,6 +22,8 @@ Use `SensorFusion` when the application supplies timestamped streams. Use
 `NavigationFilter` when the caller already owns a valid initial distribution and
 physical-interval association. Neither interface accepts a second estimator in
 the host to reinterpret navigation behavior.
+
+See [](algebra-migration.md) for the dependency boundary and public API adapters.
 
 ## Independent verification
 

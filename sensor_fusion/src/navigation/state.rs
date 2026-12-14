@@ -1,14 +1,16 @@
 //! The nominal state and its OAN left-error coordinates.
 
 use super::math::{
-    Car, Ecef, Position, Rotation, Sensor, Vector3, left_jacobian, left_lift, left_project,
+    Car, Ecef, Matrix, Position, Quaternion, Rotation, Sensor, Vector, Vector3, left_jacobian,
+    left_lift, left_project,
 };
 
 pub const ERROR_DIM: usize = 21;
 pub const NOMINAL_DIM: usize = 23;
-pub type ErrorState = [f32; ERROR_DIM];
-pub type ErrorMatrix = [[f32; ERROR_DIM]; ERROR_DIM];
-pub type InputJacobian = [[f32; 6]; ERROR_DIM];
+pub type ErrorState = Vector<ERROR_DIM>;
+pub type ErrorMatrix = Matrix<ERROR_DIM, ERROR_DIM>;
+pub type InputJacobian = Matrix<ERROR_DIM, 6>;
+pub(crate) type StoredDirection = Vector<NOMINAL_DIM>;
 
 /// Block starts in the local error vector, never quaternion component indices.
 pub struct ErrorIndex;
@@ -56,12 +58,12 @@ impl NominalState {
             return Err(ModelError::InvalidState);
         }
         let state = Self {
-            x_e: Position::new([a[0], a[1], a[2]]),
-            v_e: Vector3::new([a[3] as f32, a[4] as f32, a[5] as f32]),
+            x_e: Position::from_array([a[0], a[1], a[2]]),
+            v_e: Vector3::from_array([a[3] as f32, a[4] as f32, a[5] as f32]),
             q_es: Rotation::new([a[6] as f32, a[7] as f32, a[8] as f32, a[9] as f32])
                 .ok_or(ModelError::InvalidState)?,
-            b_f: Vector3::new([a[10] as f32, a[11] as f32, a[12] as f32]),
-            b_omega: Vector3::new([a[13] as f32, a[14] as f32, a[15] as f32]),
+            b_f: Vector3::from_array([a[10] as f32, a[11] as f32, a[12] as f32]),
+            b_omega: Vector3::from_array([a[13] as f32, a[14] as f32, a[15] as f32]),
             q_cs: Rotation::new([a[16] as f32, a[17] as f32, a[18] as f32, a[19] as f32])
                 .ok_or(ModelError::InvalidState)?,
             delay_s: a[20] as f32,
@@ -72,11 +74,11 @@ impl NominalState {
         Ok(state)
     }
     pub fn to_array(&self) -> [f64; NOMINAL_DIM] {
-        let p = self.x_e.components;
-        let v = self.v_e.components;
+        let p = *self.x_e.as_vector();
+        let v = *self.v_e.as_vector();
         let q = self.q_es.quaternion();
-        let f = self.b_f.components;
-        let w = self.b_omega.components;
+        let f = *self.b_f.as_vector();
+        let w = *self.b_omega.as_vector();
         let m = self.q_cs.quaternion();
         [
             p[0],
@@ -109,12 +111,6 @@ impl NominalState {
             || !self.v_e.is_finite()
             || !self.b_f.is_finite()
             || !self.b_omega.is_finite()
-            || !self
-                .q_es
-                .quaternion()
-                .iter()
-                .chain(self.q_cs.quaternion().iter())
-                .all(|x| x.is_finite())
             || ![self.delay_s, self.height_m, self.rear_distance_m]
                 .iter()
                 .all(|x| x.is_finite())
@@ -122,13 +118,13 @@ impl NominalState {
             return Err(ModelError::InvalidState);
         }
         // Gravity is singular at the centre. No artificial physical lower bound.
-        if self.x_e.components.iter().all(|x| *x == 0.) {
+        if self.x_e.as_vector().iter().all(|x| *x == 0.) {
             return Err(ModelError::InvalidState);
         }
         Ok(())
     }
     pub fn car_attitude(&self) -> Rotation<Ecef, Car> {
-        self.q_es.compose(&self.q_cs.inverse())
+        self.q_es * self.q_cs.inverse()
     }
     /// Inject one true-minus-nominal correction, with exact left rotations.
     pub fn inject(&self, dx: &ErrorState) -> Result<Self, ModelError> {
@@ -136,50 +132,70 @@ impl NominalState {
             return Err(ModelError::InvalidState);
         }
         let mut s = *self;
-        for i in 0..3 {
-            s.x_e.components[i] += dx[i] as f64;
-            s.v_e.components[i] += dx[3 + i];
-            s.b_f.components[i] += dx[9 + i];
-            s.b_omega.components[i] += dx[12 + i];
-        }
-        s.q_es = self.q_es.corrected([dx[6], dx[7], dx[8]]);
-        s.q_cs = self.q_cs.corrected([dx[15], dx[16], dx[17]]);
-        s.delay_s += dx[18];
-        s.height_m += dx[19];
-        s.rear_distance_m += dx[20];
+        s.x_e = s.x_e + Vector3::from_vector(dx.block_at::<3, 1, 0, 0>().to_matrix().cast());
+        s.v_e = s.v_e + Vector3::from_vector(dx.block_at::<3, 1, 3, 0>().to_matrix());
+        s.b_f = s.b_f + Vector3::from_vector(dx.block_at::<3, 1, 9, 0>().to_matrix());
+        s.b_omega = s.b_omega + Vector3::from_vector(dx.block_at::<3, 1, 12, 0>().to_matrix());
+        s.q_es = self
+            .q_es
+            .corrected(Vector3::from_vector(
+                dx.block_at::<3, 1, 6, 0>().to_matrix(),
+            ))
+            .ok_or(ModelError::InvalidState)?;
+        s.q_cs = self
+            .q_cs
+            .corrected(Vector3::from_vector(
+                dx.block_at::<3, 1, 15, 0>().to_matrix(),
+            ))
+            .ok_or(ModelError::InvalidState)?;
+        s.delay_s += *dx.at::<18, 0>();
+        s.height_m += *dx.at::<19, 0>();
+        s.rear_distance_m += *dx.at::<20, 0>();
         s.validate()?;
         Ok(s)
     }
-    pub(crate) fn lift(&self, e: &ErrorState) -> [f32; NOMINAL_DIM] {
-        let q = left_lift(self.q_es.quaternion(), [e[6], e[7], e[8]]);
-        let m = left_lift(self.q_cs.quaternion(), [e[15], e[16], e[17]]);
-        [
+    pub(crate) fn lift(&self, e: &ErrorState) -> StoredDirection {
+        let q = left_lift(
+            self.q_es.quaternion(),
+            &e.block_at::<3, 1, 6, 0>().to_matrix(),
+        );
+        let m = left_lift(
+            self.q_cs.quaternion(),
+            &e.block_at::<3, 1, 15, 0>().to_matrix(),
+        );
+        Vector::from_array([
             e[0], e[1], e[2], e[3], e[4], e[5], q[0], q[1], q[2], q[3], e[9], e[10], e[11], e[12],
             e[13], e[14], m[0], m[1], m[2], m[3], e[18], e[19], e[20],
-        ]
+        ])
     }
-    pub(crate) fn project(&self, d: &[f32; NOMINAL_DIM]) -> ErrorState {
-        let q = left_project(self.q_es.quaternion(), [d[6], d[7], d[8], d[9]]);
-        let m = left_project(self.q_cs.quaternion(), [d[16], d[17], d[18], d[19]]);
-        [
+    pub(crate) fn project(&self, d: &StoredDirection) -> ErrorState {
+        let q = left_project(
+            self.q_es.quaternion(),
+            Quaternion::from_coefficients(d.block_at::<4, 1, 6, 0>().to_matrix()),
+        );
+        let m = left_project(
+            self.q_cs.quaternion(),
+            Quaternion::from_coefficients(d.block_at::<4, 1, 16, 0>().to_matrix()),
+        );
+        Vector::from_array([
             d[0], d[1], d[2], d[3], d[4], d[5], q[0], q[1], q[2], d[10], d[11], d[12], d[13],
             d[14], d[15], m[0], m[1], m[2], d[20], d[21], d[22],
-        ]
+        ])
     }
 }
 
 /// Full rotation-chart reset for both attitude and mounting corrections.
 pub fn reset_jacobian(correction: &ErrorState) -> ErrorMatrix {
-    let mut j = core::array::from_fn(|r| core::array::from_fn(|c| if r == c { 1. } else { 0. }));
-    for base in [6, 15] {
-        let block = left_jacobian([correction[base], correction[base + 1], correction[base + 2]]);
-        for r in 0..3 {
-            for c in 0..3 {
-                j[base + r][base + c] = block[r][c];
-            }
-        }
-    }
-    j
+    let mut reset = Matrix::eye();
+    reset.block_mut_at::<3, 3, 6, 6>().copy_from(&left_jacobian(
+        &correction.block_at::<3, 1, 6, 0>().to_matrix(),
+    ));
+    reset
+        .block_mut_at::<3, 3, 15, 15>()
+        .copy_from(&left_jacobian(
+            &correction.block_at::<3, 1, 15, 0>().to_matrix(),
+        ));
+    reset
 }
 
 #[cfg(test)]
@@ -192,11 +208,11 @@ mod tests {
         a[6] = 1.;
         a[16] = 1.;
         let s = NominalState::from_array(a).unwrap();
-        let e = core::array::from_fn(|i| 0.01 * (i as f32 - 10.));
+        let e = Vector::from_fn(|i, _| 0.01 * (i as f32 - 10.));
         assert_eq!(s.project(&s.lift(&e)), e);
-        assert_eq!(s.inject(&[0.; 21]).unwrap(), s);
-        let mut dx = [0.; 21];
+        assert_eq!(s.inject(&Vector::zeros()).unwrap(), s);
+        let mut dx = Vector::zeros();
         dx[15] = 0.2;
-        assert!(reset_jacobian(&dx)[16][17].abs() > 0.09);
+        assert!(reset_jacobian(&dx)[(16, 17)].abs() > 0.09);
     }
 }
