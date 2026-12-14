@@ -133,7 +133,23 @@ $$
 C_{ey}=L_eL_y^T,\qquad S=L_yL_y^T,\qquad K=C_{ey}S^{-1}.
 $$
 
-Factor-based triangular solves evaluate the gain without forming an inverse.
+The runtime evaluates this joint correction as a sequence of orthogonal scalar
+innovations, without forming an inverse. For a remaining observation row $a$
+with residual $r$, the scalar variance and gain are
+
+$$
+s=aa^T,\qquad k=L_ea^T/s.
+$$
+
+The accumulated correction increases by $kr$, and the error factor becomes
+$L_e-ka$. Each remaining observation row $b$ is projected against $a$;
+its residual receives the same projection. A second projection pass reduces
+single-precision loss of orthogonality. These operations retain the common
+noise columns; correlated observations are not treated as independent physical
+measurements. All block gates use the original joint distribution before the
+scalar sequence starts. The public inspection API can also return the equivalent
+gain in the original residual coordinates; the runtime omits that unused matrix.
+
 There are no measurement-type or alignment-phase gain masks. A gyro-turn
 observation can update any estimated state whose cross-covariance with that
 residual is nonzero. A zero direct Jacobian column does not imply a zero gain
@@ -154,12 +170,16 @@ $$
 
 Both quaternion corrections are injected on the left. The full reset matrix
 $J$ transforms this factor, including both complete three-dimensional rotation
-blocks. The stored covariance is a unit-upper/diagonal factorization
+blocks. The reset acts directly on $L_{\mathrm{err}}$ before its single final
+compression. The stored covariance is a unit-upper/diagonal factorization
 of $JL_{\mathrm{err}}L_{\mathrm{err}}^TJ^T$.
 
 `Udu` obtains nonnegative pivots from positive sums in the rectangular factor.
 Reverse modified Gram–Schmidt with a second projection pass reduces loss of
-orthogonality in single precision. Triangular solves replace matrix inversion.
+orthogonality in single precision. Compensated dot products use four independent
+accumulators for longer rows. Exact zero source columns are removed; small
+nonzero directions are retained. Triangular solves evaluate physical-block
+gate statistics without matrix inversion.
 An invalid or unrepresentable numerical result is reported; the implementation
 does not repair it by clipping eigenvalues or adding unexplained variance.
 

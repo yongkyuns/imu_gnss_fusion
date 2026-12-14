@@ -287,6 +287,26 @@ fn assert_plot_data_close(
 ) -> Result<()> {
     let trace_groups = [
         ("speed", &left.speed, &right.speed),
+        (
+            "vehicle_motion_gyro",
+            &left.vehicle_motion_gyro,
+            &right.vehicle_motion_gyro,
+        ),
+        (
+            "vehicle_motion_accel",
+            &left.vehicle_motion_accel,
+            &right.vehicle_motion_accel,
+        ),
+        (
+            "navigation_road_roughness",
+            &left.navigation_road_roughness,
+            &right.navigation_road_roughness,
+        ),
+        (
+            "navigation_road_event_motion",
+            &left.navigation_road_event_motion,
+            &right.navigation_road_event_motion,
+        ),
         ("sat_cn0", &left.sat_cn0, &right.sat_cn0),
         ("imu_raw_gyro", &left.imu_raw_gyro, &right.imu_raw_gyro),
         ("imu_raw_accel", &left.imu_raw_accel, &right.imu_raw_accel),
@@ -425,6 +445,43 @@ fn assert_plot_data_close(
         &left.navigation_map_heading,
         &right.navigation_map_heading,
     )?;
+    assert!(left.trip_summary.sample_count > 100);
+    assert_eq!(
+        left.trip_summary.sample_count,
+        right.trip_summary.sample_count
+    );
+    assert_eq!(
+        left.trip_summary.invalid_sample_count,
+        right.trip_summary.invalid_sample_count
+    );
+    assert_eq!(
+        left.trip_summary.data_gap_count,
+        right.trip_summary.data_gap_count
+    );
+    macro_rules! compare_trip_fields {
+        ($($field:ident),+ $(,)?) => { $(
+            assert_close(concat!("trip_summary.", stringify!($field)),
+                left.trip_summary.$field, right.trip_summary.$field)?;
+        )+ };
+    }
+    compare_trip_fields!(
+        duration_s,
+        moving_duration_s,
+        stationary_duration_s,
+        distance_m,
+        reverse_duration_s,
+        reverse_distance_m,
+        mean_speed_mps,
+        moving_mean_speed_mps,
+        peak_speed_mps,
+        peak_accel_mps2,
+        peak_decel_mps2,
+        peak_lateral_accel_mps2,
+        road_roughness_rms_mps2,
+        road_roughness_distance_m,
+    );
+    assert_eq!(left.road_events.len(), right.road_events.len());
+    assert_eq!(left.road_segments.len(), right.road_segments.len());
     Ok(())
 }
 

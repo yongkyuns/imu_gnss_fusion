@@ -1075,12 +1075,13 @@ pub unsafe extern "C" fn sensor_fusion_snapshot_align_progress(
         }
         return false;
     };
-    let Some(solution) = fusion.inner.solution() else {
+    let Some(navigation) = fusion.inner.navigation() else {
         unsafe {
             ptr::write(out, SensorFusionFfiAlignProgress::default());
         }
         return false;
     };
+    let variances = navigation.covariance().variances();
     let ready = fusion.inner.mount_ready();
     unsafe {
         ptr::write(
@@ -1089,9 +1090,9 @@ pub unsafe extern "C" fn sensor_fusion_snapshot_align_progress(
                 valid: true,
                 coarse_ready: ready,
                 progress: if ready { 1.0 } else { f32::NAN },
-                roll_sigma_deg: solution.covariance.at::<15, 15>().sqrt().to_degrees(),
-                pitch_sigma_deg: solution.covariance.at::<16, 16>().sqrt().to_degrees(),
-                yaw_sigma_deg: solution.covariance.at::<17, 17>().sqrt().to_degrees(),
+                roll_sigma_deg: variances[15].sqrt().to_degrees(),
+                pitch_sigma_deg: variances[16].sqrt().to_degrees(),
+                yaw_sigma_deg: variances[17].sqrt().to_degrees(),
             },
         );
     }
@@ -1131,7 +1132,7 @@ fn navigation_snapshot(handle: *const SensorFusionFfi) -> SensorFusionFfiNavigat
         mount_ready: fusion.inner.mount_ready(),
         ..SensorFusionFfiNavigationSnapshot::default()
     };
-    let Some(solution) = fusion.inner.solution() else {
+    let Some(solution) = fusion.inner.motion() else {
         return snapshot;
     };
     snapshot.initialized = true;
