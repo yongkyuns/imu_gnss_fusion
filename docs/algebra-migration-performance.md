@@ -435,6 +435,10 @@ for the velocity transformation as well as uncertainty propagation.
 The comparison uses fusion main `4b878302271e39047e89d5a06eedbd0ffc77514a`
 and library main `e0ec4e5f5a1c61416786f31045e636c294c9a323` as its baseline.
 The baseline library runtime source matches the previously pinned `3f7ab1b`.
+The migrated sources were library `f9de2ffaa8f671121fa08add58fd27c27222a109`
+and fusion `e7c3dfc1a453595757d9c0b1c96df086415915cd`. These measurements
+preceded the platform-math and newer navigation changes; they are not a new
+footprint comparison against the subsequently integrated main branches.
 Both consumers use the same `migrated.rs` entrypoint and cached registry
 dependencies. Rust 1.100.1 (`20ddd0171`, LLVM 23.1.5),
 `thumbv7em-none-eabihf`, optimization level 3, fat LTO, one code generation unit,

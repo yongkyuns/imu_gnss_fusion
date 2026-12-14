@@ -5,8 +5,13 @@ edition = "2024"
 license = "MIT"
 default-run = "visualizer"
 
+[features]
+# Bare WebAssembly has no system C math library. Permit its software fallback
+# explicitly while keeping standard target instructions such as square root.
+portable-math = ["sensor_fusion/portable-math"]
+
 [dependencies]
-stack-algebra = { git = "https://github.com/yongkyuns/stack-algebra", rev = "f9de2ffaa8f671121fa08add58fd27c27222a109", default-features = false, features = ["robotics"] }
+stack-algebra = { git = "https://github.com/yongkyuns/stack-algebra", rev = "d8df22833234be42222c100cb384ccf65dba1ae3", default-features = false, features = ["robotics"] }
 anyhow = "1"
 clap = { version = "4.5", features = ["derive"] }
 eframe = { version = "0.33.3", default-features = false, features = [
@@ -50,9 +55,17 @@ serde-wasm-bindgen = "0.6"
 wasm-bindgen = "=0.2.118"
 wasm-bindgen-futures = "=0.4.68"
 web-sys = { version = "=0.3.95", features = [
+    "Blob",
+    "BlobPropertyBag",
+    "Document",
+    "Element",
     "ErrorEvent",
+    "HtmlAnchorElement",
+    "HtmlElement",
     "MessageEvent",
+    "Node",
     "Response",
+    "Url",
     "Worker",
     "WorkerOptions",
     "WorkerType",

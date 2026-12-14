@@ -203,8 +203,20 @@ fn input_frame(
     tick: &mut u32,
     events: Vec<egui::Event>,
 ) -> egui::FullOutput {
+    input_frame_for_viewport(app, context, tick, VIEWPORT, egui::Modifiers::NONE, events)
+}
+
+fn input_frame_for_viewport(
+    app: &mut App,
+    context: &egui::Context,
+    tick: &mut u32,
+    viewport: [u32; 2],
+    modifiers: egui::Modifiers,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
     *tick += 1;
-    let mut input = viewport_input(VIEWPORT, 1.0 + *tick as f64 / 30.0);
+    let mut input = viewport_input(viewport, 1.0 + *tick as f64 / 30.0);
+    input.modifiers = modifiers;
     input.events = events;
     let mut frame = eframe::Frame::_new_kittest();
     context.run(input, |ctx| app.update(ctx, &mut frame))
@@ -236,11 +248,23 @@ fn click_at(
     tick: &mut u32,
     pos: egui::Pos2,
 ) -> egui::FullOutput {
+    click_at_viewport(app, context, tick, VIEWPORT, pos)
+}
+
+fn click_at_viewport(
+    app: &mut App,
+    context: &egui::Context,
+    tick: &mut u32,
+    viewport: [u32; 2],
+    pos: egui::Pos2,
+) -> egui::FullOutput {
     for pressed in [true, false] {
-        input_frame(
+        input_frame_for_viewport(
             app,
             context,
             tick,
+            viewport,
+            egui::Modifiers::NONE,
             vec![
                 egui::Event::PointerMoved(pos),
                 egui::Event::PointerButton {
@@ -253,7 +277,14 @@ fn click_at(
         );
     }
     // Popups get their final measured geometry on the following frame.
-    input_frame(app, context, tick, Vec::new())
+    input_frame_for_viewport(
+        app,
+        context,
+        tick,
+        viewport,
+        egui::Modifiers::NONE,
+        Vec::new(),
+    )
 }
 
 fn drag_from_to(
@@ -449,6 +480,268 @@ fn hovering_either_plot_updates_timeline_other_plot_and_map_in_the_same_frame() 
             );
         }
     }
+    Ok(())
+}
+
+#[test]
+fn plot_interval_selection_and_timeline_handles_stay_linked_without_moving_the_pin() -> Result<()> {
+    let (data, replay) = synthetic_result()?;
+    let shift = egui::Modifiers {
+        shift: true,
+        ..egui::Modifiers::NONE
+    };
+    for layout in [WorkspaceLayout::MapAndPlots, WorkspaceLayout::SideBySide] {
+        let (mut app, context) = workspace(data.clone(), replay.clone(), UiTheme::Dark, layout);
+        settled_frame(&mut app, &context, VIEWPORT);
+        let mut tick = 0;
+        let data_revision = app.workspace.data_revision;
+        let range_revision = app.workspace.range_revision;
+        let target = if layout == WorkspaceLayout::SideBySide {
+            AnalysisPlot::MountPitch
+        } else {
+            AnalysisPlot::Heading
+        };
+        let transform = plot_memory(&context, target).transform();
+        let at = |time| {
+            egui::pos2(
+                transform.position_from_point_x(time),
+                transform.frame().center().y,
+            )
+        };
+        let from = at(120.0);
+        let to = at(40.0);
+        let expected = [
+            transform.value_from_position(to).x,
+            transform.value_from_position(from).x,
+        ];
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: shift,
+        };
+        input_frame_for_viewport(
+            &mut app,
+            &context,
+            &mut tick,
+            VIEWPORT,
+            shift,
+            vec![egui::Event::PointerMoved(from), button(from, true)],
+        );
+        input_frame_for_viewport(
+            &mut app,
+            &context,
+            &mut tick,
+            VIEWPORT,
+            shift,
+            vec![egui::Event::PointerMoved(to)],
+        );
+        assert_eq!(
+            app.workspace.time_range, None,
+            "the preview commits on release"
+        );
+        let mut output = input_frame_for_viewport(
+            &mut app,
+            &context,
+            &mut tick,
+            VIEWPORT,
+            shift,
+            vec![button(to, false)],
+        );
+        let range = app
+            .workspace
+            .time_range
+            .expect("Shift-drag selects an interval");
+        assert!((range[0] - expected[0]).abs() < 1.0e-6 && (range[1] - expected[1]).abs() < 1.0e-6);
+        assert_eq!(
+            app.workspace.pinned_t_s, None,
+            "selecting an interval must not pin its release"
+        );
+        assert_eq!(app.workspace.range_revision, range_revision + 1);
+        let assert_linked_bounds = |range: [f64; 2]| {
+            for plot in [AnalysisPlot::Heading, AnalysisPlot::MountPitch] {
+                let memory = plot_memory(&context, plot);
+                let bounds = memory.bounds();
+                assert!(
+                    (bounds.min()[0] - range[0]).abs() < 1.0e-5
+                        && (bounds.max()[0] - range[1]).abs() < 1.0e-5,
+                    "{layout:?}: {plot:?} must use the selected interval in the release frame"
+                );
+            }
+        };
+        assert_linked_bounds(range);
+        assert!(painted_label_position(&output, "Plot interval 40.0–120.0 s · 80.0 s").is_some());
+
+        // Establish an independent inspection pin through the visible timeline.
+        let position = painted_label_center(&output, "Timeline") + egui::vec2(260.0, 0.0);
+        click_at(&mut app, &context, &mut tick, position);
+        let pin = app.workspace.pinned_t_s.expect("timeline pins inspection");
+        for index in 0_usize..2 {
+            let before = app.workspace.time_range.unwrap();
+            let handle = context
+                .read_response(egui::Id::new(("timeline_interval", index)))
+                .expect("selected interval exposes both endpoints")
+                .rect
+                .center();
+            let delta = if index == 0 { 30.0 } else { -30.0 };
+            output = drag_from_to(
+                &mut app,
+                &context,
+                &mut tick,
+                handle,
+                handle + egui::vec2(delta, 0.0),
+            );
+            let after = app
+                .workspace
+                .time_range
+                .expect("moving an endpoint keeps an interval");
+            assert_eq!(
+                after[1 - index],
+                before[1 - index],
+                "the opposite endpoint stays fixed"
+            );
+            assert!((after[index] - before[index]) * f64::from(delta) > 0.0);
+            assert_eq!(app.workspace.pinned_t_s, Some(pin));
+            assert!((timeline_time(&output) - pin).abs() <= 0.01);
+            assert_linked_bounds(after);
+        }
+
+        let before = app.workspace.time_range.unwrap();
+        let start = context
+            .read_response(egui::Id::new(("timeline_interval", 0_usize)))
+            .unwrap()
+            .rect
+            .center();
+        let end = context
+            .read_response(egui::Id::new(("timeline_interval", 1_usize)))
+            .unwrap()
+            .rect
+            .center();
+        drag_from_to(
+            &mut app,
+            &context,
+            &mut tick,
+            start,
+            end + egui::vec2(40.0, 0.0),
+        );
+        let clamped = app
+            .workspace
+            .time_range
+            .expect("an endpoint clamps instead of clearing or crossing");
+        assert!(clamped[0] < clamped[1]);
+        assert_eq!(clamped[1], before[1]);
+        assert_eq!(app.workspace.pinned_t_s, Some(pin));
+
+        let start = context
+            .read_response(egui::Id::new(("timeline_interval", 0_usize)))
+            .unwrap()
+            .rect
+            .center();
+        output = drag_from_to(
+            &mut app,
+            &context,
+            &mut tick,
+            start,
+            start - egui::vec2(30.0, 0.0),
+        );
+        let expanded = app
+            .workspace
+            .time_range
+            .expect("the start remains selectable after clamping");
+        assert!(expanded[0] < clamped[0] - 0.1);
+        assert_eq!(expanded[1], clamped[1]);
+        assert_eq!(app.workspace.pinned_t_s, Some(pin));
+        assert_linked_bounds(expanded);
+
+        let position = painted_label_center(&output, "Whole recording");
+        click_at(&mut app, &context, &mut tick, position);
+        assert_eq!(app.workspace.time_range, None);
+        assert_eq!(app.workspace.pinned_t_s, Some(pin));
+        assert_linked_bounds(app.workspace.recording_range.unwrap());
+        assert_eq!(
+            app.workspace.data_revision, data_revision,
+            "inspection does not rerun the filter"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn comparison_menu_pins_applied_settings_and_remains_usable_in_a_short_viewport() -> Result<()> {
+    let (data, replay) = synthetic_result()?;
+    let (mut app, context) = workspace(data, replay, UiTheme::Dark, WorkspaceLayout::SideBySide);
+    let viewport = [1024, 640];
+    let mut tick = 0;
+    let mut output = settled_frame(&mut app, &context, viewport);
+    let applied = app.workspace.applied.as_ref().unwrap().settings.clone();
+    app.tuning_cfg.initialization.heading_prior_rad = Some(0.37);
+    app.update_settings_changed();
+    assert!(app.workspace.settings_changed);
+    let position = painted_label_center(&output, "Compare");
+    output = click_at_viewport(&mut app, &context, &mut tick, viewport, position);
+    let position = painted_label_center(&output, "Use current run as baseline");
+    output = click_at_viewport(&mut app, &context, &mut tick, viewport, position);
+    assert!(app.workspace.baseline_pinned);
+    assert!(app.workspace.show_baseline);
+    assert!(app.ghost_data.is_some());
+    assert_eq!(app.workspace.previous.as_ref().unwrap().settings, applied);
+    assert!(
+        egui::Popup::is_any_open(&context),
+        "comparison controls stay open for inspection"
+    );
+
+    for keep in [false, true] {
+        let position = painted_label_center(&output, "Keep baseline on rerun");
+        output = click_at_viewport(&mut app, &context, &mut tick, viewport, position);
+        assert_eq!(app.workspace.baseline_pinned, keep);
+        assert_eq!(app.workspace.previous.as_ref().unwrap().settings, applied);
+        assert!(app.ghost_data.is_some());
+        assert!(egui::Popup::is_any_open(&context));
+    }
+    let position = painted_label_center(&output, "Applied settings differences");
+    click_at_viewport(&mut app, &context, &mut tick, viewport, position);
+    for _ in 0..6 {
+        output = input_frame_for_viewport(
+            &mut app,
+            &context,
+            &mut tick,
+            viewport,
+            egui::Modifiers::NONE,
+            Vec::new(),
+        );
+    }
+    let screen = egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(viewport[0] as f32, viewport[1] as f32) / DEFAULT_UI_SCALE,
+    );
+    for label in [
+        "Use current run as baseline",
+        "Keep baseline on rerun",
+        "Applied settings match.",
+        "Comparison JSON",
+        "Samples CSV",
+    ] {
+        let mut visible = false;
+        for clipped in &output.shapes {
+            visit(&clipped.shape, &mut |shape| {
+                if let egui::Shape::Text(text) = shape
+                    && text.galley.text() == label
+                {
+                    let bounds = text.visual_bounding_rect();
+                    visible |=
+                        screen.contains_rect(bounds) && clipped.clip_rect.contains_rect(bounds);
+                }
+            });
+        }
+        assert!(
+            visible,
+            "comparison menu keeps {label:?} fully visible at {viewport:?}"
+        );
+    }
+    assert!(
+        app.workspace.settings_changed,
+        "comparison excludes pending edits"
+    );
     Ok(())
 }
 
@@ -1073,7 +1366,7 @@ fn first_geographic_frame_uses_the_requested_scaled_viewport_for_route_fit() -> 
     assert!(
         painted_label_position(
             &output,
-            "Hover a plot to inspect · Click to pin · Arrow keys step · Esc follows pointer"
+            "Hover to inspect · Click to pin · Shift-drag for interval · Esc follows pointer"
         )
         .is_some(),
         "the timeline's second row must be visible on the first frame"
@@ -1241,6 +1534,56 @@ fn render_workspace_screenshots() -> Result<()> {
                 ));
                 renderer.save(&context, output, viewport, &path)?;
                 println!("Rendered {}", path.display());
+                if viewport == WEB_VIEWPORT && layout == WorkspaceLayout::SideBySide {
+                    assert!(app.pin_current_as_baseline());
+                    app.workspace.select_range(Some([60.0, 120.0]));
+                    let mut tick = 0;
+                    let mut output = input_frame_for_viewport(
+                        &mut app,
+                        &context,
+                        &mut tick,
+                        viewport,
+                        egui::Modifiers::NONE,
+                        Vec::new(),
+                    );
+                    let position = painted_label_center(&output, "Compare");
+                    // Retain every font-atlas update as the popup adds glyphs,
+                    // just as a live renderer uploads textures on every frame.
+                    for pressed in [true, false] {
+                        output.append(input_frame_for_viewport(
+                            &mut app,
+                            &context,
+                            &mut tick,
+                            viewport,
+                            egui::Modifiers::NONE,
+                            vec![
+                                egui::Event::PointerMoved(position),
+                                egui::Event::PointerButton {
+                                    pos: position,
+                                    button: egui::PointerButton::Primary,
+                                    pressed,
+                                    modifiers: egui::Modifiers::NONE,
+                                },
+                            ],
+                        ));
+                    }
+                    for _ in 0..6 {
+                        output.append(input_frame_for_viewport(
+                            &mut app,
+                            &context,
+                            &mut tick,
+                            viewport,
+                            egui::Modifiers::NONE,
+                            Vec::new(),
+                        ));
+                    }
+                    let path = output_dir.join(format!(
+                        "workspace-comparison-{theme_name}-{}x{}.png",
+                        viewport[0], viewport[1]
+                    ));
+                    renderer.save(&context, output, viewport, &path)?;
+                    println!("Rendered {}", path.display());
+                }
             }
         }
     }

@@ -11,7 +11,7 @@ use crate::visualizer::model::{PlotData, Trace};
 use super::colors::{event_marker_color, shared_cursor_color, trace_color, uncertainty_fill};
 use super::orthogonal::{OrthogonalViewKind, draw_orthogonal_views_popup};
 use super::state::{TraceVisibility, display_filter_trace_name, is_reference_trace_name};
-use super::trace_query::trace_time_range;
+use super::trace_query::{circular_range, trace_time_range};
 use super::uncertainty::UncertaintyBand;
 
 const TIME_SERIES_PLOT_HEIGHT: f32 = 200.0;
@@ -33,6 +33,125 @@ const TIME_SERIES_PLOT_FRAME_PADDING: f32 = 26.0;
 pub(super) fn time_series_plot_id(title: &str) -> egui::Id {
     // Keep the same view bounds when a selected plot moves to another layout.
     egui::Id::new(("time_series_plot", title))
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct PlotResponse {
+    pub hovered_t_s: Option<f64>,
+    pub selected_range: Option<[f64; 2]>,
+}
+
+impl PlotResponse {
+    pub(super) fn merge(&mut self, other: Self) {
+        self.selected_range = other.selected_range.or(self.selected_range);
+        self.hovered_t_s = if self.selected_range.is_some() {
+            None
+        } else {
+            other.hovered_t_s.or(self.hovered_t_s)
+        };
+    }
+}
+
+#[derive(Clone, Copy)]
+struct IntervalDrag {
+    data_revision: u64,
+    cancelled: bool,
+    start_t_s: f64,
+    end_t_s: f64,
+    start_x: f32,
+}
+
+fn finish_interval_drag(
+    ui: &egui::Ui,
+    plot: egui_plot::PlotResponse<Option<f64>>,
+    drag_id: egui::Id,
+    data_range: Option<(f64, f64)>,
+    data_revision: u64,
+    selecting: bool,
+) -> PlotResponse {
+    let mut result = PlotResponse {
+        hovered_t_s: (!selecting).then_some(plot.inner).flatten(),
+        selected_range: None,
+    };
+    let Some((start, end)) = data_range.filter(|(start, end)| start < end) else {
+        return result;
+    };
+    let ctx = ui.ctx();
+    let mut drag = ctx.data(|data| data.get_temp::<IntervalDrag>(drag_id));
+    if ctx.input(|input| input.modifiers.shift)
+        && plot.response.drag_started_by(egui::PointerButton::Primary)
+        && let Some(origin) = ctx.input(|input| input.pointer.press_origin())
+    {
+        let time = plot
+            .transform
+            .value_from_position(origin)
+            .x
+            .clamp(start, end);
+        drag = Some(IntervalDrag {
+            data_revision,
+            cancelled: false,
+            start_t_s: time,
+            end_t_s: time,
+            start_x: origin.x,
+        });
+    }
+    let Some(mut drag) = drag else {
+        return result;
+    };
+    result.hovered_t_s = None;
+    let released = plot.response.drag_stopped_by(egui::PointerButton::Primary);
+    let primary_down = ctx.input(|input| input.pointer.primary_down());
+    drag.cancelled |= ctx.input(|input| input.key_pressed(egui::Key::Escape));
+    if drag.cancelled || (!released && !primary_down) {
+        ctx.data_mut(|data| {
+            if primary_down {
+                data.insert_temp(drag_id, drag);
+            } else {
+                data.remove::<IntervalDrag>(drag_id);
+            }
+        });
+        return result;
+    }
+    let Some(pointer) = ctx.input(|input| input.pointer.interact_pos()) else {
+        ctx.data_mut(|data| data.remove::<IntervalDrag>(drag_id));
+        return result;
+    };
+    drag.end_t_s = plot
+        .transform
+        .value_from_position(pointer)
+        .x
+        .clamp(start, end);
+    let range = [
+        drag.start_t_s.min(drag.end_t_s),
+        drag.start_t_s.max(drag.end_t_s),
+    ];
+    if released {
+        ctx.data_mut(|data| data.remove::<IntervalDrag>(drag_id));
+        if (pointer.x - drag.start_x).abs() >= 4.0 && range[1] - range[0] > 1.0e-6 {
+            result.selected_range = Some(range);
+        }
+    } else {
+        ctx.data_mut(|data| data.insert_temp(drag_id, drag));
+        let mut rect = *plot.transform.frame();
+        rect.min.x = plot.transform.position_from_point_x(range[0]);
+        rect.max.x = plot.transform.position_from_point_x(range[1]);
+        let color = ui.visuals().selection.stroke.color;
+        let painter = ui
+            .painter()
+            .with_clip_rect(plot.response.rect.intersect(ui.clip_rect()));
+        painter.rect_filled(
+            rect,
+            0.0,
+            egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 32),
+        );
+        painter.rect_stroke(
+            rect,
+            0.0,
+            egui::Stroke::new(1.0_f32, color),
+            egui::StrokeKind::Inside,
+        );
+    }
+    result
 }
 
 #[derive(Clone, Copy)]
@@ -188,7 +307,7 @@ pub(super) fn draw_plot_spec_with_cursor_time(
     cursor_t_s: Option<f64>,
     ghost_data: Option<&PlotData>,
     event_markers: &[PlotEventMarker],
-) -> Option<f64> {
+) -> PlotResponse {
     draw_plot_spec_with_title_label(
         ui,
         spec,
@@ -208,7 +327,7 @@ pub(super) fn draw_workspace_plot_spec(
     cursor_t_s: Option<f64>,
     ghost_data: Option<&PlotData>,
     event_markers: &[PlotEventMarker],
-) -> Option<f64> {
+) -> PlotResponse {
     draw_plot_spec_with_title_label(
         ui,
         spec,
@@ -236,11 +355,11 @@ pub(super) fn draw_analysis_sections_page(
     cursor_t_s: Option<f64>,
     ghost_data: Option<&PlotData>,
     event_markers: &[PlotEventMarker],
-) -> Option<f64> {
+) -> PlotResponse {
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            let mut hovered_t_s = None;
+            let mut response = PlotResponse::default();
             page_header(ui, title, subtitle);
             let sections: Vec<PlotSection<'_>> = sections
                 .into_iter()
@@ -253,7 +372,7 @@ pub(super) fn draw_analysis_sections_page(
                 ui.centered_and_justified(|ui| {
                     ui.label(egui::RichText::new("No data").weak());
                 });
-                return None;
+                return response;
             }
 
             for section in sections {
@@ -262,33 +381,31 @@ pub(super) fn draw_analysis_sections_page(
                         egui::CollapsingHeader::new(title)
                             .default_open(section.default_open)
                             .show(ui, |ui| {
-                                if let Some(t_s) = draw_plot_grid(
+                                let next = draw_plot_grid(
                                     ui,
                                     section.plots,
                                     render,
-                                    hovered_t_s.or(cursor_t_s),
+                                    response.hovered_t_s.or(cursor_t_s),
                                     ghost_data,
                                     event_markers,
-                                ) {
-                                    hovered_t_s = Some(t_s);
-                                }
+                                );
+                                response.merge(next);
                             });
                     }
                     None => {
-                        if let Some(t_s) = draw_plot_grid(
+                        let next = draw_plot_grid(
                             ui,
                             section.plots,
                             render,
-                            hovered_t_s.or(cursor_t_s),
+                            response.hovered_t_s.or(cursor_t_s),
                             ghost_data,
                             event_markers,
-                        ) {
-                            hovered_t_s = Some(t_s);
-                        }
+                        );
+                        response.merge(next);
                     }
                 }
             }
-            hovered_t_s
+            response
         })
         .inner
 }
@@ -301,9 +418,9 @@ fn draw_plot_spec_with_title_label(
     show_title_label: bool,
     ghost_data: Option<&PlotData>,
     event_markers: &[PlotEventMarker],
-) -> Option<f64> {
+) -> PlotResponse {
     let ghost_traces = spec_ghost_traces(spec, ghost_data);
-    let hovered_t_s = draw_plot_with_cursor_time(
+    let response = draw_plot_with_cursor_time(
         ui,
         spec.title,
         spec.traces.iter().copied(),
@@ -315,10 +432,10 @@ fn draw_plot_spec_with_title_label(
         cursor_t_s,
         event_markers,
     );
-    if let Some(t_s) = hovered_t_s {
+    if let Some(t_s) = response.hovered_t_s {
         draw_plot_interaction(ui, spec, t_s);
     }
-    hovered_t_s
+    response
 }
 
 fn draw_plot_interaction(ui: &mut egui::Ui, spec: &PlotSpec<'_>, t_s: f64) {
@@ -339,16 +456,16 @@ fn filter_visible_plots<'a>(
         .map(|mut plot| {
             plot.traces
                 .retain(|trace| visibility.allows_in_plot(plot.title, trace));
-            let active_names: Vec<&str> = plot
-                .traces
-                .iter()
-                .map(|trace| trace.name.as_str())
-                .collect();
             plot.ghost_traces
-                .retain(|trace| active_names.contains(&trace.name.as_str()));
+                .retain(|trace| visibility.allows_in_plot(plot.title, trace));
             plot
         })
-        .filter(|plot| plot.traces.iter().any(|trace| !trace.points.is_empty()))
+        .filter(|plot| {
+            plot.traces
+                .iter()
+                .chain(&plot.ghost_traces)
+                .any(|trace| !trace.points.is_empty())
+        })
         .collect()
 }
 
@@ -359,26 +476,25 @@ fn draw_plot_grid(
     cursor_t_s: Option<f64>,
     ghost_data: Option<&PlotData>,
     event_markers: &[PlotEventMarker],
-) -> Option<f64> {
-    let mut hovered_t_s = None;
+) -> PlotResponse {
+    let mut response = PlotResponse::default();
     let min_plot_width = 560.0;
     let column_count = ((ui.available_width() / min_plot_width).floor() as usize).clamp(1, 2);
     ui.columns(column_count, |cols| {
         for (idx, spec) in plots.into_iter().enumerate() {
             let column = idx % column_count;
-            if let Some(t_s) = draw_plot_spec_with_cursor_time(
+            let next = draw_plot_spec_with_cursor_time(
                 &mut cols[column],
                 &spec,
                 render,
-                hovered_t_s.or(cursor_t_s),
+                response.hovered_t_s.or(cursor_t_s),
                 ghost_data,
                 event_markers,
-            ) {
-                hovered_t_s = Some(t_s);
-            }
+            );
+            response.merge(next);
         }
     });
-    hovered_t_s
+    response
 }
 
 fn spec_ghost_traces<'a>(spec: &PlotSpec<'a>, ghost_data: Option<&'a PlotData>) -> Vec<&'a Trace> {
@@ -488,23 +604,50 @@ fn trace_value_range_for_axis<'a>(
 ) -> Option<(f64, f64)> {
     traces
         .into_iter()
-        .flat_map(|trace| trace.points.iter().filter_map(|p| display_y(p[1], y_axis)))
+        .flat_map(|trace| {
+            let circular = circular_range(&trace.name);
+            trace
+                .points
+                .iter()
+                .filter_map(move |p| display_trace_y(p[1], y_axis, circular))
+        })
         .fold(None, |range, value| match range {
             Some((min_y, max_y)) => Some((f64::min(min_y, value), f64::max(max_y, value))),
             None => Some((value, value)),
         })
 }
 
-fn transform_points_for_axis(points: Vec<[f64; 2]>, y_axis: PlotYAxis) -> Vec<[f64; 2]> {
+fn transform_points_for_axis(
+    points: Vec<[f64; 2]>,
+    y_axis: PlotYAxis,
+    name: &str,
+) -> Vec<[f64; 2]> {
+    let circular = circular_range(name);
     points
         .into_iter()
         .map(|p| {
             if !p[0].is_finite() {
                 return p;
             }
-            [p[0], display_y(p[1], y_axis).unwrap_or(f64::NAN)]
+            [
+                p[0],
+                display_trace_y(p[1], y_axis, circular).unwrap_or(f64::NAN),
+            ]
         })
         .collect()
+}
+
+fn display_trace_y(value: f64, y_axis: PlotYAxis, circular: Option<[f64; 2]>) -> Option<f64> {
+    let value = display_y(value, y_axis)?;
+    Some(
+        if matches!(y_axis, PlotYAxis::Linear)
+            && let Some([low, high]) = circular
+        {
+            low + (value - low).rem_euclid(high - low)
+        } else {
+            value
+        },
+    )
 }
 
 fn display_y(value: f64, y_axis: PlotYAxis) -> Option<f64> {
@@ -570,10 +713,6 @@ fn time_in_range(t_s: f64, range: Option<(f64, f64)>) -> bool {
     t_s.is_finite() && t_s >= min_t && t_s <= max_t
 }
 
-fn ghost_plot_color(color: egui::Color32) -> egui::Color32 {
-    egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 82)
-}
-
 fn plot_event_marker_color(marker: &PlotEventMarker, visuals: &egui::Visuals) -> egui::Color32 {
     let color = event_marker_color(marker.kind.as_str(), visuals);
     let alpha = match marker.edge {
@@ -614,6 +753,155 @@ fn draw_event_markers(
     }
 }
 
+fn finite_line_segments(
+    mut points: Vec<[f64; 2]>,
+    circular: Option<[f64; 2]>,
+) -> Vec<Vec<[f64; 2]>> {
+    if points.is_empty() {
+        return Vec::new();
+    }
+
+    let mut segments = Vec::new();
+    let mut segment: Vec<[f64; 2]> = Vec::new();
+    for point in points.drain(..) {
+        if point[0].is_finite() && point[1].is_finite() {
+            if let Some([low, high]) = circular
+                && segment
+                    .last()
+                    .is_some_and(|previous| (point[1] - previous[1]).abs() >= (high - low) * 0.5)
+            {
+                segments.push(clean_finite_line_segment(std::mem::take(&mut segment)));
+            }
+            segment.push(point);
+        } else if !segment.is_empty() {
+            segments.push(clean_finite_line_segment(segment));
+            segment = Vec::new();
+        }
+    }
+    if !segment.is_empty() {
+        segments.push(clean_finite_line_segment(segment));
+    }
+    segments
+        .into_iter()
+        .filter(|segment| !segment.is_empty())
+        .collect()
+}
+
+fn clean_finite_line_segment(mut points: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
+    points.sort_by(|a, b| a[0].partial_cmp(&b[0]).unwrap_or(std::cmp::Ordering::Equal));
+    let mut out: Vec<[f64; 2]> = Vec::with_capacity(points.len());
+    for point in points {
+        match out.last_mut() {
+            Some(last) if last[0] == point[0] => {
+                *last = point;
+            }
+            _ => out.push(point),
+        }
+    }
+    out
+}
+
+/// Clip display geometry before dashed strokes are tessellated. A very narrow
+/// interval must not create millions of offscreen dashes from adjacent samples.
+fn clipped_line_segments(
+    points: Vec<[f64; 2]>,
+    circular: Option<[f64; 2]>,
+    range: [f64; 2],
+) -> Vec<Vec<[f64; 2]>> {
+    finite_line_segments(points, circular)
+        .into_iter()
+        .flat_map(|segment| clip_polyline(&segment, [Some(range), None]))
+        .collect()
+}
+
+/// Liang–Barsky clipping of display geometry, preserving route order and gaps.
+/// An unconstrained axis remains available for automatic fitting of the plot.
+pub(super) fn clip_polyline(
+    points: &[[f64; 2]],
+    ranges: [Option<[f64; 2]>; 2],
+) -> Vec<Vec<[f64; 2]>> {
+    if ranges
+        .iter()
+        .flatten()
+        .any(|[low, high]| !low.is_finite() || !high.is_finite() || low > high)
+    {
+        return Vec::new();
+    }
+    let clip_edge = |a: [f64; 2], b: [f64; 2]| {
+        let mut first = 0.0_f64;
+        let mut last = 1.0_f64;
+        for (axis, range) in ranges.iter().enumerate() {
+            let Some([low, high]) = *range else { continue };
+            let delta = b[axis] - a[axis];
+            if !delta.is_finite() {
+                return None;
+            }
+            if delta == 0.0 {
+                if a[axis] < low || a[axis] > high {
+                    return None;
+                }
+                continue;
+            }
+            let enter = (low - a[axis]) / delta;
+            let leave = (high - a[axis]) / delta;
+            first = first.max(enter.min(leave));
+            last = last.min(enter.max(leave));
+            if first > last {
+                return None;
+            }
+        }
+        let point_at = |fraction: f64| {
+            let mut point = if fraction == 0.0 {
+                a
+            } else if fraction == 1.0 {
+                b
+            } else {
+                [0, 1].map(|axis| a[axis] * (1.0 - fraction) + b[axis] * fraction)
+            };
+            for (axis, range) in ranges.iter().enumerate() {
+                if let Some([low, high]) = *range {
+                    point[axis] = point[axis].clamp(low, high);
+                }
+            }
+            point
+        };
+        Some([point_at(first), point_at(last)])
+    };
+    let mut output = Vec::new();
+    let mut segment = Vec::new();
+    let mut previous = None;
+    for &point in points {
+        if !point.iter().all(|value| value.is_finite()) {
+            if !segment.is_empty() {
+                output.push(std::mem::take(&mut segment));
+            }
+            previous = None;
+            continue;
+        }
+        let edge = clip_edge(previous.unwrap_or(point), point);
+        match edge {
+            Some([start, end]) => {
+                if segment.last() != Some(&start) {
+                    if !segment.is_empty() {
+                        output.push(std::mem::take(&mut segment));
+                    }
+                    segment.push(start);
+                }
+                if segment.last() != Some(&end) {
+                    segment.push(end);
+                }
+            }
+            None if !segment.is_empty() => output.push(std::mem::take(&mut segment)),
+            None => {}
+        }
+        previous = Some(point);
+    }
+    if !segment.is_empty() {
+        output.push(segment);
+    }
+    output
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_plot_with_cursor_time<'a, I>(
     ui: &mut egui::Ui,
@@ -626,7 +914,7 @@ fn draw_plot_with_cursor_time<'a, I>(
     render: PlotRenderOptions<'_>,
     cursor_t_s: Option<f64>,
     event_markers: &[PlotEventMarker],
-) -> Option<f64>
+) -> PlotResponse
 where
     I: IntoIterator<Item = &'a Trace>,
 {
@@ -774,44 +1062,6 @@ where
         out
     }
 
-    fn finite_line_segments(mut points: Vec<[f64; 2]>) -> Vec<Vec<[f64; 2]>> {
-        if points.is_empty() {
-            return Vec::new();
-        }
-
-        let mut segments = Vec::new();
-        let mut segment = Vec::new();
-        for point in points.drain(..) {
-            if point[0].is_finite() && point[1].is_finite() {
-                segment.push(point);
-            } else if !segment.is_empty() {
-                segments.push(clean_finite_line_segment(segment));
-                segment = Vec::new();
-            }
-        }
-        if !segment.is_empty() {
-            segments.push(clean_finite_line_segment(segment));
-        }
-        segments
-            .into_iter()
-            .filter(|segment| !segment.is_empty())
-            .collect()
-    }
-
-    fn clean_finite_line_segment(mut points: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
-        points.sort_by(|a, b| a[0].partial_cmp(&b[0]).unwrap_or(std::cmp::Ordering::Equal));
-        let mut out: Vec<[f64; 2]> = Vec::with_capacity(points.len());
-        for point in points {
-            match out.last_mut() {
-                Some(last) if last[0] == point[0] => {
-                    *last = point;
-                }
-                _ => out.push(point),
-            }
-        }
-        out
-    }
-
     fn draw_trace_ghost_line(
         plot_ui: &mut egui_plot::PlotUi<'_>,
         trace: &Trace,
@@ -823,15 +1073,15 @@ where
     ) {
         let [xmin, xmax] = visible;
         let points = visible_decimated(&trace.points, xmin, xmax, render.max_points_per_trace);
-        let points = transform_points_for_axis(points, y_axis);
-        for segment in finite_line_segments(points) {
+        let points = transform_points_for_axis(points, y_axis, &trace.name);
+        for segment in clipped_line_segments(points, circular_range(&trace.name), visible) {
             let points: PlotPoints<'_> = segment.into();
             let display_name = display_filter_trace_name(&trace.name);
             plot_ui.line(
                 Line::new(display_name.clone(), points)
                     .id(display_name)
                     .name(label)
-                    .color(ghost_plot_color(color))
+                    .color(super::colors::baseline_color(color))
                     .width(1.2_f32)
                     .style(LineStyle::Dashed { length: 8.0 })
                     .allow_hover(false),
@@ -856,7 +1106,7 @@ where
         );
         let (rect, _) = ui.allocate_exact_size(desired_size, egui::Sense::hover());
         if !ui.is_rect_visible(rect) {
-            return None;
+            return PlotResponse::default();
         }
         return ui
             .scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
@@ -914,19 +1164,32 @@ where
         plot_height: f32,
         cursor_t_s: Option<f64>,
         event_markers: &[PlotEventMarker],
-    ) -> Option<f64>
+    ) -> PlotResponse
     where
         I: IntoIterator<Item = &'a Trace>,
     {
         let traces: Vec<&Trace> = traces.into_iter().collect();
         let ghost_traces: Vec<&Trace> = ghost_traces.into_iter().collect();
-        let labels = if show_title_label {
-            traces
+        let mut label_traces = traces.clone();
+        for ghost in &ghost_traces {
+            if !label_traces.iter().any(|trace| trace.name == ghost.name) {
+                label_traces.push(ghost);
+            }
+        }
+        let labels: Vec<String> = if show_title_label {
+            label_traces
                 .iter()
                 .map(|trace| display_filter_trace_name(&trace.name))
                 .collect()
         } else {
-            workspace_trace_labels(&traces)
+            workspace_trace_labels(&label_traces)
+        };
+        let label_for = |trace: &Trace| {
+            let index = label_traces
+                .iter()
+                .position(|candidate| candidate.name == trace.name)
+                .expect("every rendered trace has a label");
+            labels[index].as_str()
         };
         let frame = if show_title_label {
             egui::Frame::group(ui.style())
@@ -941,13 +1204,13 @@ where
                 if show_title_label {
                     ui.label(egui::RichText::new(title).strong());
                 }
-                if traces.is_empty() {
+                if traces.is_empty() && ghost_traces.is_empty() {
                     ui.allocate_ui(egui::vec2(ui.available_width(), plot_height), |ui| {
                         ui.centered_and_justified(|ui| {
                             ui.label(egui::RichText::new("No data").weak());
                         });
                     });
-                    return None;
+                    return PlotResponse::default();
                 }
                 let data_time_range =
                     trace_time_range(traces.iter().chain(ghost_traces.iter()).copied());
@@ -956,6 +1219,19 @@ where
                     y_axis,
                 );
 
+                let drag_id = time_series_plot_id(title).with("interval-drag");
+                let dragging_interval = ui.ctx().data_mut(|data| {
+                    let mut drag = data.get_temp::<IntervalDrag>(drag_id);
+                    if let Some(drag) = drag.as_mut()
+                        && drag.data_revision != render.data_revision
+                    {
+                        drag.cancelled = true;
+                        drag.data_revision = render.data_revision;
+                        data.insert_temp(drag_id, *drag);
+                    }
+                    drag.is_some()
+                });
+                let selecting = dragging_interval || ui.input(|input| input.modifiers.shift);
                 let mut plot = Plot::new(title)
                     .id(time_series_plot_id(title))
                     .height(plot_height)
@@ -977,13 +1253,13 @@ where
                             .label_spacing(PLOT_Y_LABEL_SPACING)
                             .formatter(|mark, _| format_linear_axis_tick(mark)),
                     ])
-                    .allow_drag(true)
-                    .allow_zoom(true)
+                    .allow_drag(!selecting)
+                    .allow_zoom(!dragging_interval)
                     // The surrounding dock owns ordinary wheel/trackpad scrolling.
                     // Modifier-wheel and pinch still zoom; dragging still pans.
                     .allow_scroll(false)
-                    .allow_boxed_zoom(true)
-                    .allow_axis_zoom_drag(true);
+                    .allow_boxed_zoom(!selecting)
+                    .allow_axis_zoom_drag(!selecting);
                 if let PlotYAxis::Log10 { unit, .. } = y_axis {
                     plot = plot.y_axis_formatter(move |mark, _range| {
                         format_log_axis_value(mark.value, unit)
@@ -1007,7 +1283,7 @@ where
                 }
                 let visuals = ui.visuals().clone();
                 let shared_cursor_color = shared_cursor_color(&visuals);
-                plot.show(ui, |plot_ui| {
+                let response = plot.show(ui, |plot_ui| {
                     let bounds = plot_ui.plot_bounds();
                     let selection_id = time_series_plot_id(title).with("selected-time-range");
                     let old_revision = plot_ui
@@ -1046,7 +1322,7 @@ where
                     if matches!(y_axis, PlotYAxis::Linear)
                         && let Some(data) = render.uncertainty_data
                     {
-                        for (t, label) in traces.iter().zip(&labels) {
+                        for t in &traces {
                             if let Some(band) = UncertaintyBand::for_trace(
                                 plot_ui.ctx(),
                                 t,
@@ -1054,33 +1330,35 @@ where
                                 [xmin, xmax],
                                 render.max_points_per_trace,
                                 render.data_revision,
-                                label.clone(),
+                                label_for(t).to_owned(),
                                 uncertainty_fill(trace_color(&t.name, &visuals), &visuals),
                             ) {
                                 plot_ui.add(band);
                             }
                         }
                     }
-                    for (t, label) in traces.iter().zip(&labels) {
+                    // A baseline remains inspectable when the current result
+                    // has no samples for the same state (for example, no fix).
+                    for ghost in &ghost_traces {
+                        draw_trace_ghost_line(
+                            plot_ui,
+                            ghost,
+                            label_for(ghost),
+                            trace_color(&ghost.name, &visuals),
+                            y_axis,
+                            [xmin, xmax],
+                            render,
+                        );
+                    }
+                    for t in &traces {
                         if t.points.is_empty() {
                             continue;
                         }
+                        let label = label_for(t);
                         let line_color = trace_color(&t.name, &visuals);
-                        if let Some(ghost) = ghost_traces.iter().find(|ghost| ghost.name == t.name)
-                        {
-                            draw_trace_ghost_line(
-                                plot_ui,
-                                ghost,
-                                label,
-                                line_color,
-                                y_axis,
-                                [xmin, xmax],
-                                render,
-                            );
-                        }
                         let navigation =
                             visible_decimated(&t.points, xmin, xmax, render.max_points_per_trace);
-                        let navigation = transform_points_for_axis(navigation, y_axis);
+                        let navigation = transform_points_for_axis(navigation, y_axis, &t.name);
                         if navigation.is_empty() {
                             continue;
                         }
@@ -1111,7 +1389,11 @@ where
                                     .color(line_color),
                             );
                         } else {
-                            for segment in finite_line_segments(navigation) {
+                            for segment in clipped_line_segments(
+                                navigation,
+                                circular_range(&t.name),
+                                [xmin, xmax],
+                            ) {
                                 let points: PlotPoints<'_> = segment.into();
                                 let mut line =
                                     Line::new(display_filter_trace_name(&t.name), points)
@@ -1151,7 +1433,7 @@ where
                         .hovered()
                         .then(|| plot_ui.pointer_coordinate().map(|p| p.x))
                         .flatten()
-                        .filter(|t| time_in_range(*t, data_time_range));
+                        .filter(|t| !selecting && time_in_range(*t, data_time_range));
                     if let Some(cursor_t_s) = render
                         .pinned_cursor_t_s
                         .or(hover_t_s)
@@ -1167,8 +1449,15 @@ where
                         );
                     }
                     hover_t_s
-                })
-                .inner
+                });
+                finish_interval_drag(
+                    ui,
+                    response,
+                    drag_id,
+                    data_time_range,
+                    render.data_revision,
+                    selecting,
+                )
             })
             .inner
     }
@@ -1176,12 +1465,302 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        PLOT_GRID_MIN_SPACING_PX, PLOT_X_LABEL_SPACING, PLOT_Y_LABEL_SPACING,
-        format_linear_axis_tick, subdued_plot_grid_marks, workspace_trace_labels,
-    };
+    use super::*;
     use crate::visualizer::model::Trace;
     use egui_plot::{GridInput, GridMark};
+
+    #[test]
+    fn trajectory_clipping_bounds_long_edges_in_two_dimensions_and_keeps_gaps_and_direction() {
+        let points = [
+            [-1.0e6, 0.0],
+            [1.0e6, 0.0],
+            [f64::NAN; 2],
+            [0.0, 1.0e6],
+            [0.0, -1.0e6],
+            [f64::NAN; 2],
+            [1.0e6, 1.0e-7],
+            [-1.0e6, 1.0e-7],
+        ];
+        let bounds = [-1.0e-6, 1.0e-6];
+        let clipped = clip_polyline(&points, [Some(bounds), Some(bounds)]);
+        assert_eq!(clipped.iter().map(Vec::len).collect::<Vec<_>>(), [2, 2, 2]);
+        assert!(
+            clipped
+                .iter()
+                .flatten()
+                .flatten()
+                .all(|value| bounds[0] <= *value && *value <= bounds[1])
+        );
+        assert!(
+            clipped[0][0][0] < clipped[0][1][0],
+            "the first crossing travels east"
+        );
+        assert!(
+            clipped[1][0][1] > clipped[1][1][1],
+            "the second crossing travels south"
+        );
+        assert!(
+            clipped[2][0][0] > clipped[2][1][0],
+            "the return crossing keeps its reverse order"
+        );
+    }
+
+    #[test]
+    fn narrow_interval_clips_long_dashed_segments_without_bridging_gaps_or_angle_wraps() {
+        let range = [100.0, 100.000002];
+        let source = vec![[0.0, 5.0], [300.0, 5.0]];
+        assert_eq!(
+            clipped_line_segments(source.clone(), None, range),
+            vec![vec![[range[0], 5.0], [range[1], 5.0]]]
+        );
+        assert_eq!(
+            source,
+            [[0.0, 5.0], [300.0, 5.0]],
+            "retained/exported samples stay unchanged"
+        );
+        assert_eq!(
+            clipped_line_segments(
+                vec![
+                    [0.0, 0.0],
+                    [50.0, 50.0],
+                    [f64::NAN; 2],
+                    [150.0, 150.0],
+                    [300.0, 300.0]
+                ],
+                None,
+                [40.0, 160.0],
+            ),
+            vec![
+                vec![[40.0, 40.0], [50.0, 50.0]],
+                vec![[150.0, 150.0], [160.0, 160.0]]
+            ]
+        );
+        assert!(
+            clipped_line_segments(
+                vec![[0.0, 359.0], [1.0, 0.0]],
+                Some([0.0, 360.0]),
+                [0.4, 0.6],
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn baseline_only_specs_follow_layer_visibility_without_requiring_current_samples() {
+        let current = Trace {
+            name: "Synthetic truth posN [m]".into(),
+            points: vec![[0.0, 0.0], [1.0, 1.0]],
+        };
+        let baseline = Trace {
+            name: "Navigation posN [m]".into(),
+            points: vec![[0.0, 10.0], [1.0, 11.0]],
+        };
+        let spec =
+            || plot_spec("North Position", vec![&current], true).with_ghost_traces(vec![&baseline]);
+        let visible = filter_visible_plots(
+            vec![spec()],
+            TraceVisibility {
+                show_reference: false,
+                show_navigation: true,
+            },
+        );
+        assert_eq!(visible.len(), 1);
+        assert!(visible[0].traces.is_empty());
+        assert_eq!(visible[0].ghost_traces[0].name, baseline.name);
+        assert!(
+            filter_visible_plots(
+                vec![spec()],
+                TraceVisibility {
+                    show_reference: false,
+                    show_navigation: false
+                }
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn periodic_curves_split_at_the_display_boundary_without_changing_pitch_or_errors() {
+        for (name, values, expected) in [
+            (
+                "Navigation yaw [deg]",
+                [358.0, 359.0, 360.0, 361.0],
+                [358.0, 359.0, 0.0, 1.0],
+            ),
+            (
+                "Reference yaw [deg]",
+                [1.0, 0.0, -1.0, -2.0],
+                [1.0, 0.0, 359.0, 358.0],
+            ),
+            (
+                "Navigation mount yaw [deg]",
+                [178.0, 179.0, 180.0, 181.0],
+                [178.0, 179.0, -180.0, -179.0],
+            ),
+        ] {
+            let points = values
+                .into_iter()
+                .enumerate()
+                .map(|(i, value)| [i as f64, value])
+                .collect();
+            let display = transform_points_for_axis(points, PlotYAxis::Linear, name);
+            assert_eq!(
+                display.iter().map(|point| point[1]).collect::<Vec<_>>(),
+                expected
+            );
+            let segments = finite_line_segments(display.clone(), circular_range(name));
+            assert_eq!(segments.iter().map(Vec::len).collect::<Vec<_>>(), [2, 2]);
+            let point = PlotPoint::new(display[2][0], display[2][1]);
+            assert!(
+                format_plot_hover_label(name, &point, PlotYAxis::Linear)
+                    .ends_with(&format!("y = {}", format_physical_value(expected[2])))
+            );
+        }
+        for name in ["Navigation pitch [deg]", "Navigation yaw error [deg]"] {
+            let points = vec![[0.0, 179.0], [1.0, -179.0]];
+            assert_eq!(
+                transform_points_for_axis(points.clone(), PlotYAxis::Linear, name),
+                points
+            );
+            assert_eq!(finite_line_segments(points, circular_range(name)).len(), 1);
+        }
+    }
+
+    fn interval_input(
+        context: &egui::Context,
+        tick: &mut u32,
+        modifiers: egui::Modifiers,
+        events: Vec<egui::Event>,
+        revision: u64,
+    ) -> PlotResponse {
+        *tick += 1;
+        let trace = Trace {
+            name: "Test scalar".to_owned(),
+            points: vec![[0.0, 0.0], [10.0, 1.0]],
+        };
+        let spec = plot_spec("interval-input", vec![&trace], false);
+        let mut response = PlotResponse::default();
+        let _ = context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(500.0, 240.0),
+                )),
+                time: Some(f64::from(*tick) / 30.0),
+                modifiers,
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    response = draw_workspace_plot_spec(
+                        ui,
+                        &spec,
+                        PlotRenderOptions {
+                            max_points_per_trace: 100,
+                            data_revision: revision,
+                            pinned_cursor_t_s: None,
+                            uncertainty_data: None,
+                            time_range: None,
+                            time_range_revision: 0,
+                            plot_height: Some(180.0),
+                        },
+                        None,
+                        None,
+                        &[],
+                    );
+                });
+            },
+        );
+        response
+    }
+
+    #[test]
+    fn shift_drag_selects_an_interval_without_pan_or_pin_and_cancels_on_escape_or_new_data() {
+        let context = egui::Context::default();
+        let mut tick = 0;
+        let shift = egui::Modifiers {
+            shift: true,
+            ..egui::Modifiers::NONE
+        };
+        for _ in 0..4 {
+            interval_input(&context, &mut tick, shift, vec![], 0);
+        }
+        let memory =
+            egui_plot::PlotMemory::load(&context, time_series_plot_id("interval-input")).unwrap();
+        let transform = memory.transform();
+        let at = |time| {
+            egui::pos2(
+                transform.position_from_point_x(time),
+                transform.frame().center().y,
+            )
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: shift,
+        };
+        for (cancel, revision) in [(false, 0), (true, 0), (false, 1)] {
+            interval_input(
+                &context,
+                &mut tick,
+                shift,
+                vec![egui::Event::PointerMoved(at(8.0)), button(at(8.0), true)],
+                0,
+            );
+            let dragging = interval_input(
+                &context,
+                &mut tick,
+                shift,
+                vec![egui::Event::PointerMoved(at(2.0))],
+                0,
+            );
+            assert_eq!(
+                dragging.hovered_t_s, None,
+                "selecting must not accidentally pin the release"
+            );
+            assert_eq!(dragging.selected_range, None, "commit only after releasing");
+            if cancel {
+                interval_input(
+                    &context,
+                    &mut tick,
+                    shift,
+                    vec![egui::Event::Key {
+                        key: egui::Key::Escape,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: shift,
+                    }],
+                    revision,
+                );
+            }
+            let response = interval_input(
+                &context,
+                &mut tick,
+                shift,
+                vec![button(at(2.0), false)],
+                revision,
+            );
+            assert_eq!(response.hovered_t_s, None);
+            if cancel || revision != 0 {
+                assert_eq!(response.selected_range, None);
+            } else {
+                let selected = response
+                    .selected_range
+                    .expect("Shift-drag selected a range");
+                assert!((selected[0] - 2.0).abs() < 1.0e-6 && (selected[1] - 8.0).abs() < 1.0e-6);
+            }
+            assert_eq!(
+                egui_plot::PlotMemory::load(&context, time_series_plot_id("interval-input"))
+                    .unwrap()
+                    .bounds(),
+                memory.bounds(),
+                "range selection does not pan or zoom before the app applies the interval"
+            );
+        }
+    }
 
     fn labels(names: &[&str]) -> Vec<String> {
         let traces: Vec<Trace> = names

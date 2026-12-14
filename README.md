@@ -33,7 +33,9 @@ covariance. The full joint gain propagates accepted observation information to
 all correlated estimated states; gyro-turn's ideal direct mounting sensitivity
 is to tilt.
 
-The runtime is `no_std`, allocation-free and uses fixed-size storage. Global
+The runtime is allocation-free and uses fixed-size storage. Its default `std`
+feature selects the standard target math implementation. A `no_std` build must
+explicitly enable `portable-math`; see [math selection](docs/development/embedded-performance.md#explicit-math-selection). Global
 position and epochs retain double precision; local state and covariance use
 single precision. Construction supplies one hierarchical profile. Example
 parameters are not characterized production tuning.
@@ -78,7 +80,7 @@ cargo run --release -p fusion_tools --bin visualizer -- \
 Build and serve the browser visualizer locally:
 
 ```bash
-cargo build -p fusion_tools --bin visualizer --release --target wasm32-unknown-unknown --locked
+cargo build -p fusion_tools --bin visualizer --release --features portable-math --target wasm32-unknown-unknown --locked
 wasm-bindgen --target web --out-dir web/pkg \
   target/wasm32-unknown-unknown/release/visualizer.wasm
 python3 -m http.server --directory web 8080

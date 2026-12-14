@@ -1,6 +1,9 @@
 # Embedded resource qualification
 
-The production navigation crate defaults to `no_std` and uses fixed-size storage.
+The production navigation crate uses fixed-size storage and defaults to the
+standard target math implementation through its `std` feature. NXRS/NuttX can
+use this same path. Builds without `std` must explicitly enable `portable-math`;
+there is no automatic switch to the portable Rust `libm` crate.
 SymPy, Python, high-accuracy integration and scenario generation remain in host
 tools. They add no runtime dependency.
 
@@ -83,8 +86,10 @@ disabled incremental compilation. The published baseline is
 `97a82901187b2be75c3025cdab1dcc155522e341`. The frozen standalone baseline
 harness and final component example use the same numerical fixtures and loop
 counts, with type-level adapters for the shared matrix API. Both use
-`--edition=2024 -C opt-level=3 -C debuginfo=0` and the default math backend, with
-`std` disabled. No target-CPU, LTO or fast-math flags were supplied. Values are medians of five runs of 5,000 calls
+`--edition=2024 -C opt-level=3 -C debuginfo=0` and the then-default portable math
+backend, with `std` disabled. Current builds select that backend explicitly with
+`--no-default-features --features portable-math`. No target-CPU, LTO or fast-math
+flags were supplied. Values are medians of five runs of 5,000 calls
 after warmup, in microseconds per call.
 
 | Operation | Baseline | Updated | Speedup |
@@ -128,10 +133,38 @@ algebra revision. Nominal values and physical inputs match the frozen baseline;
 only the type-level API adapters differ. Startup acquisition is outside this
 fixture.
 
-Host, browser and mobile callers already link `std`; enabling the core's optional
-`std` feature selects standard square-root intrinsics. Default embedded builds keep
-portable `libm::sqrtf`; stable portable `no_std` Rust does not expose the same
-standard square-root intrinsic. No unqualified FPU assembly path is installed.
+These historical measurements predate the default math selection change and
+combine several algorithm changes with the square-root backend change. They do
+not measure the effect of math selection alone.
+
+### Explicit math selection
+
+The default `std` feature selects standard target square-root and trigonometric
+operations in navigation and `stack-algebra`. The scaled single-precision norm
+uses those operations inside its existing algorithm. There are no direct `libm`
+calls in the navigation crate. Host, mobile and NXRS/NuttX consumers
+can use this default or request `features = ["std"]` explicitly.
+
+A runtime without `std` uses the explicit fallback:
+
+```toml
+sensor_fusion = { path = "../sensor_fusion", default-features = false, features = ["portable-math"] }
+```
+
+Disabling the defaults without selecting a backend is a build error. When Cargo
+unifies `std` and `portable-math`, standard target math takes precedence. Bare
+WebAssembly also requires `portable-math`: that runtime has no system C math
+library. With both features enabled it retains standard square-root instructions
+while explicitly permitting software transcendentals. Browser build commands
+therefore enable the tools' `portable-math` feature; host and mobile builds do not.
+
+Standard target math can use compiler intrinsics and the platform's C math
+library. This does not guarantee that every operation is one hardware instruction:
+transcendental functions and `f64` operations on a single-precision FPU may still
+require library routines. Check the final target instructions, linked symbols,
+resource use and recorded-data accuracy before making performance claims. The
+estimator retains its fixed storage when `std` is enabled; the selected platform
+math library's resource behavior must be verified with the firmware build.
 
 The startup Givens norm uses an exponent-scaled `f32` calculation. It replaces
 `libm::hypotf`'s internal double arithmetic while handling zero, subnormal,
@@ -159,7 +192,7 @@ object does not establish peak stack use.
 ## ARM compiler frame evidence
 
 Release assembly for `thumbv7em-none-eabihf`, with the same Rust compiler,
-optimization level 3, 16 codegen units and no LTO, reserves the following space
+optimization level 3, 16 codegen units and no cross-crate LTO, reserves the following space
 in individual functions. Both columns were rebuilt with these explicit matched
 settings, and all emitted assembly fragments were inspected. The updated column
 includes the typed algebra integration and final startup return-buffer cleanup.
@@ -169,6 +202,7 @@ includes the typed algebra integration and final startup return-buffer cleanup.
 | `Prediction::new` | 6,620 | 6,252 |
 | `Prediction::dense` | 5,684 | 2,532 |
 | `NavigationFilter::step_with_aperture` | 15,972 | 10,388 |
+| Private `NavigationFilter::condition` | 22,364 | 18,908 |
 | `SensorFusion::try_initialize` | 32,836 | 10,804 |
 | `MotionAlignment::advance` | 18,564 | 7,476 |
 | `MotionAlignment::finish` | 26,044 | 11,252 |
@@ -182,10 +216,34 @@ from 58,880 to 22,056 bytes, a 62.54% reduction. The separate manual initializer
 has a 29,772-byte reservation. Startup still requires substantially more than
 an 8 KB task stack in this build; no target stack budget has been assumed.
 
-The public gain-reporting condition function has an 18,908-byte reservation.
-The runtime uses the compact private path inlined into `step_with_aperture`,
-so the streaming measurement in the table is the relevant one for ordinary
-updates. Keeping a public inspection API does not add its stack to every update.
+The 18,908-byte condition frame belongs to the private runtime function. It is
+called out of line by `step_with_aperture`; both frames remain live while gates
+and conditioning execute. An earlier version of this report incorrectly
+attributed it to the public gain-reporting API.
+
+The saved assembly for the updated implementation contains this nested gate
+path, with ordinary calls between each pair of functions:
+
+| Function | Explicit reservation | Saved registers | Total |
+| --- | ---: | ---: | ---: |
+| `NavigationFilter::step_with_aperture` | 10,388 | 68 | 10,456 |
+| Private `NavigationFilter::condition` | 18,908 | 100 | 19,008 |
+| `estimation::condition_navigation<65>` | 4,652 | 36 | 4,688 |
+| `covariance::marginal<10,65>` | 3,196 | 44 | 3,240 |
+| `covariance::compensated_dot` | 48 | 32 | 80 |
+| **Observed chain, bytes** | **37,192** | **280** | **37,472** |
+
+This is a partial call-chain measurement for navigation revision `fbd47af` and
+shared-library revision `e667e0b`, not a complete worst-case bound. It excludes
+outer facade frames, interrupt storage and other callees. The table establishes
+that ordinary updates also need substantially more than an 8 KB task stack in
+this build. Later source revisions and compiler profiles require fresh
+measurements.
+
+Cargo's [LTO settings](https://doc.rust-lang.org/cargo/reference/profiles.html#lto)
+specify that `lto = false` disables cross-crate LTO but can retain local ThinLTO
+between codegen units. It differs from `lto = "off"`; the commands below preserve
+the original measured profile.
 
 The assembly can be regenerated with:
 
@@ -196,6 +254,7 @@ CARGO_PROFILE_RELEASE_PANIC=abort CARGO_PROFILE_RELEASE_DEBUG=0 \
 CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=false \
 CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=false RUSTFLAGS='' \
 CARGO_ENCODED_RUSTFLAGS='' cargo rustc -p sensor_fusion --lib --release \
+  --no-default-features --features portable-math \
   --target thumbv7em-none-eabihf --locked -- --emit=asm
 ```
 
@@ -204,11 +263,95 @@ interrupt use and startup, with the actual firmware compiler and task layout.
 These compiler reservations are memory evidence; they make no claim about
 on-device execution time.
 
+## Further transport and stack reductions
+
+A subsequent comparison uses navigation baseline `4b87830` and shared-library
+revision `3f7ab1b`. The deterministic transition evolves nine error coordinates;
+the remaining twelve rows are the identity. The factor transport multiplies
+only those nine rows and copies the twelve unchanged prior rows. Every prior
+column is retained, including correlations with calibration coordinates. IMU
+input noise also acts only on the first nine rows; independent bias and clock
+driving factors are appended afterward.
+
+Using the existing typed block APIs reduces the multiplication terms in the two
+triangular products from 5,292 to 2,268. On the same native
+host and compiler, five batches of 30,000 calls measure a median of
+2.223 microseconds for the original products and 0.803 microseconds for the
+restricted products. Eighteen correlated, mixed-scale and partly singular
+input-factor fixtures produce equal factor values and agree with an independent
+double-precision covariance calculation. These are isolated product timings,
+not complete filter or MCU speedups. Raw samples, including smaller gate
+workspace experiments that were not adopted, are retained in
+{download}`the follow-up measurements <../../tools/navigation_validation/performance/native-followup.csv>`.
+
+Borrowing successful prediction and correction payloads from their `Result`
+storage avoids additional large locals. A fresh matched ARM build of both
+changes reduces the step's explicit reservation from 10,388 to 5,380 bytes.
+The private condition reservation remains 18,908 bytes. The observed nested
+gate chain decreases from 37,472 to 32,464 bytes including saved registers,
+a reduction of 5,008 bytes (13.36%). These measurements retain the same
+limitations as the preceding call-chain analysis.
+
+A separate prototype split factor construction into another function. Its gate
+branch used less stack, but its largest resolved path through construction and
+dense prediction required 32,480 bytes. That extra function boundary was not
+adopted because it did not improve the largest observed chain.
+
+## Integrated follow-up and covariance correctness
+
+The follow-up measurements below used shared-library revision
+`19e57b12ede3e6ad001f14dad9428d2ec484e6d0`. Its factorization uses a complete
+second modified Gram–Schmidt sweep and exact trailing source-support bounds.
+A power-of-two amplitude normalization handles subnormal squared norms without
+using a rounded tiny variance as a projection denominator. Scalar conditioning
+converts normalized coefficients back to physical measurement units. These
+changes retain single-precision arithmetic and introduce no covariance floor
+or numerical rank cutoff.
+
+The library also rejects certified proportional observation pairs. Its generic
+conditioning API requires full row rank; these bounded checks do not constitute
+a general exact-rank test for arbitrary dense dependencies involving three or
+more observations. Positive independent measurement-noise blocks provide the
+required rank in ordinary navigation configurations. Custom PSD/noiseless noise
+models must still supply independent selected observation rows.
+
+The correctness changes have a measurable cost in isolated numerical kernels.
+Five matched native batches of 10,000 calls, using the then-default `no_std` math
+backend, change the 21 by 41 factorization median from 27.944 to 29.159
+microseconds and the 21-state, 10-observation conditioner without gain reporting
+from 45.557 to 48.394 microseconds. All samples are retained in
+{download}`the covariance comparison <../../tools/navigation_validation/performance/covariance-fix-native.csv>`.
+
+A separate matched comparison runs the existing public navigation profile with
+both the transport optimizations and corrected library. The baseline is
+navigation `4b87830` with library `3f7ab1b`; both variants enable `std`, use
+Rust 1.100.1 and the same native release profile. After one warmup per variant,
+five alternating pairs each run 2,000 physical intervals per workload.
+
+| Public navigation workload | Baseline median, µs/step | Updated median, µs/step |
+| --- | ---: | ---: |
+| Prediction only | 22.620 | 21.602 |
+| Constraints and 10 Hz GNSS | 35.166 | 34.740 |
+
+Prediction time decreases by 4.5% in this fixture. The aided median differs by
+only 1.2%, with overlapping run ranges; treat that result as approximately
+unchanged rather than evidence of a reliable aided-navigation speedup. These
+are complete core-step timings on a shared native host, not recorded-replay,
+browser or MCU timings. The previous product-only speedup must not be applied
+to the complete filter. Raw samples are available in
+{download}`the integrated profile <../../tools/navigation_validation/performance/native-followup-integrated.csv>`.
+
+The preceding 32,464-byte gate-chain measurement uses library `3f7ab1b`.
+A build with the corrected library preserves the step and private condition
+reservations, but changes the gate marginal's explicit reservation from 3,196
+to 3,332 bytes and saved registers from 44 to 60 bytes. Do not treat the earlier
+chain total as a complete stack bound for the corrected library or firmware.
+
 ## Linked Cortex-M footprint
 
 The committed link-only probes exercise construction, supplied-prior startup,
 IMU/GNSS processing, solution and mounting health. They use the same
-`thumbv7em-none-eabihf` compiler, optimization level 3, 16 codegen units, no LTO,
+`thumbv7em-none-eabihf` compiler, optimization level 3, 16 codegen units, no cross-crate LTO,
 panic abort, and disabled debug assertions and overflow checks for both versions.
 The probes link the original `97a8290` core and the final typed implementation;
 they are not flashable firmware images.

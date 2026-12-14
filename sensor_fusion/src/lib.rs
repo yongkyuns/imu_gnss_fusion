@@ -4,11 +4,16 @@
 //! `SensorFusion` adds bounded timestamp buffering, one initialization prior and
 //! geodetic input/output adapters. Configuration is injected at construction.
 //! Rotations use OAN C_ab (b to a), sensor s and car c (forward/right/down).
+//! Standard target math is enabled by default. Bare-metal consumers must select
+//! `portable-math` explicitly when disabling the default `std` feature.
 #![no_std]
 #![allow(clippy::needless_range_loop)]
 
 #[cfg(feature = "std")]
 extern crate std;
+
+#[cfg(not(any(feature = "std", feature = "portable-math")))]
+compile_error!("select the default `std` math backend or explicitly enable `portable-math`");
 
 pub mod diagnostics;
 mod float;

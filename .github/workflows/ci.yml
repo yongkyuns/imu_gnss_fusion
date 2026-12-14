@@ -235,7 +235,7 @@ jobs:
             --exclude pkg/ \
             --exclude docs/ \
             web/ target/pages-site/
-          cargo build -p fusion_tools --bin visualizer --release --target wasm32-unknown-unknown --locked
+          cargo build -p fusion_tools --bin visualizer --release --features portable-math --target wasm32-unknown-unknown --locked
           wasm-bindgen \
             --target web \
             --out-dir target/pages-site/pkg \

@@ -429,6 +429,7 @@ pub(super) fn fitted_route_view(
 pub(super) struct TrackOverlay<'a> {
     pub(super) palette: MapPalette,
     pub(super) traces: Vec<&'a Trace>,
+    pub(super) baseline_traces: Vec<&'a Trace>,
     pub(super) headings: Vec<&'a HeadingSample>,
     pub(super) cursor_samples: Vec<&'a MapCursorSample>,
     pub(super) road_events: Vec<&'a RoadEventSample>,
@@ -456,11 +457,17 @@ impl Plugin for TrackOverlay<'_> {
         let min_step = map_trace_min_pixel_step(map_memory.zoom());
         let min_step_sq = min_step * min_step;
         let mut metric_sources = Vec::with_capacity(2);
-        for tr in &self.traces {
+        for (tr, baseline) in self
+            .baseline_traces
+            .iter()
+            .map(|trace| (trace, true))
+            .chain(self.traces.iter().map(|trace| (trace, false)))
+        {
             if tr.points.len() < 2 {
                 continue;
             }
-            if let Some(color_scale) = self.map_color.as_ref()
+            if !baseline
+                && let Some(color_scale) = self.map_color.as_ref()
                 && draw_colorized_map_trace(
                     &painter,
                     projection,
@@ -491,7 +498,14 @@ impl Plugin for TrackOverlay<'_> {
                 let lat = p[1];
                 if !lon.is_finite() || !lat.is_finite() || !projection.contains(lon, lat) {
                     if segment.len() >= 2 {
-                        draw_map_trace_segment(&painter, segment, &tr.name, self.palette, width);
+                        draw_map_trace_segment(
+                            &painter,
+                            segment,
+                            &tr.name,
+                            self.palette,
+                            width,
+                            baseline,
+                        );
                     }
                     segment = Vec::new();
                     last_drawn = None;
@@ -525,7 +539,7 @@ impl Plugin for TrackOverlay<'_> {
                 segment.push(pending);
             }
             if segment.len() >= 2 {
-                draw_map_trace_segment(&painter, segment, &tr.name, self.palette, width);
+                draw_map_trace_segment(&painter, segment, &tr.name, self.palette, width, baseline);
             }
         }
         if let Some(range) = self.selected_range {
@@ -634,15 +648,7 @@ impl Plugin for TrackOverlay<'_> {
                 );
             }
         }
-        draw_map_source_legend(
-            &painter,
-            map_rect,
-            &self.traces,
-            self.map_color.as_ref().map(|series| series.scale),
-            &metric_sources,
-            &visuals,
-            self.palette,
-        );
+        draw_map_source_legend(&painter, map_rect, &self, &metric_sources, &visuals);
     }
 }
 
@@ -653,14 +659,23 @@ fn draw_map_trace_segment(
     name: &str,
     palette: MapPalette,
     width: f32,
+    baseline: bool,
 ) {
     points.dedup();
     if points.len() < 2 {
         return;
     }
-    let stroke = egui::Stroke::new(width, palette.trace_color(name));
+    let color = palette.trace_color(name);
+    let stroke = egui::Stroke::new(
+        width,
+        if baseline {
+            super::colors::baseline_color(color)
+        } else {
+            color
+        },
+    );
     let casing = egui::Stroke::new(width + 1.6, palette.halo());
-    if is_reference_trace_name(name) {
+    if baseline || is_reference_trace_name(name) {
         painter.extend(egui::Shape::dashed_line(&points, casing, 7.0, 5.0));
         painter.extend(egui::Shape::dashed_line(&points, stroke, 7.0, 5.0));
     } else {
@@ -692,6 +707,7 @@ fn draw_selected_interval(
                     &trace.name,
                     overlay.palette,
                     3.8,
+                    false,
                 );
             }
             segment.clear();
@@ -936,12 +952,13 @@ fn lerp_color(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
 fn draw_map_source_legend(
     painter: &egui::Painter,
     map_rect: egui::Rect,
-    traces: &[&Trace],
-    color_scale: Option<MapColorScale>,
+    overlay: &TrackOverlay<'_>,
     metric_sources: &[SeriesColor],
     visuals: &egui::Visuals,
-    palette: MapPalette,
 ) {
+    let traces = &overlay.traces;
+    let color_scale = overlay.map_color.as_ref().map(|series| series.scale);
+    let palette = overlay.palette;
     let reference_label = if traces
         .iter()
         .any(|trace| trace.name.starts_with("Synthetic truth"))
@@ -956,14 +973,22 @@ fn draw_map_source_legend(
         (SeriesColor::Reference, reference_label),
         (SeriesColor::Outage, "GNSS outage"),
     ];
-    let visible: Vec<_> = sources
+    let mut visible: Vec<_> = sources
         .into_iter()
         .filter(|(source, _)| {
             traces
                 .iter()
                 .any(|trace| trace.points.len() >= 2 && series_source(&trace.name) == Some(*source))
         })
+        .map(|(source, label)| (source, label, false))
         .collect();
+    if overlay
+        .baseline_traces
+        .iter()
+        .any(|trace| trace.points.len() >= 2)
+    {
+        visible.push((SeriesColor::Navigation, "Baseline", true));
+    }
     if visible.is_empty() {
         return;
     }
@@ -981,12 +1006,17 @@ fn draw_map_source_legend(
         egui::vec2(136.0, height),
     );
     painter.rect_filled(rect, 5.0, tooltip_fill(visuals).gamma_multiply(0.96));
-    for (row, (source, label)) in visible.into_iter().enumerate() {
+    for (row, (source, label, baseline)) in visible.into_iter().enumerate() {
         let y = rect.top() + 6.0 + (row as f32 + 0.5) * row_height;
         let a = egui::pos2(rect.left() + 9.0, y);
         let b = a + egui::vec2(23.0, 0.0);
         let color = palette.source_color(source);
-        if source == SeriesColor::Reference {
+        let color = if baseline {
+            super::colors::baseline_color(color)
+        } else {
+            color
+        };
+        if baseline || source == SeriesColor::Reference {
             painter.extend(egui::Shape::dashed_line(
                 &[a, b],
                 egui::Stroke::new(3.6_f32, palette.halo()),

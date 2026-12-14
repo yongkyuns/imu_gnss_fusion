@@ -39,7 +39,7 @@ use fusion_tools::visualizer::stats::{
     trace_value_bounds,
 };
 #[cfg(not(target_arch = "wasm32"))]
-use fusion_tools::visualizer::ui::{ReplayState, run_visualizer};
+use fusion_tools::visualizer::ui::{LaunchSettings, ReplayState, run_visualizer};
 
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Parser, Debug)]
@@ -437,7 +437,17 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    run_visualizer(data, has_itow, replay_state)
+    run_visualizer(
+        data,
+        has_itow,
+        replay_state,
+        Some(LaunchSettings {
+            input_description: input_label,
+            misalignment: args.misalignment,
+            filter_cfg,
+            gnss_outages,
+        }),
+    )
 }
 
 #[cfg(target_arch = "wasm32")]

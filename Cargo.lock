@@ -3205,7 +3205,6 @@ checksum = "d767eb0aabc880b29956c35734170f26ed551a859dbd361d140cdbeca61ab1e2"
 name = "sensor_fusion"
 version = "0.1.0"
 dependencies = [
- "libm",
  "stack-algebra",
 ]
 
@@ -3473,7 +3472,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 [[package]]
 name = "stack-algebra"
 version = "0.4.0"
-source = "git+https://github.com/yongkyuns/stack-algebra?rev=f9de2ffaa8f671121fa08add58fd27c27222a109#f9de2ffaa8f671121fa08add58fd27c27222a109"
+source = "git+https://github.com/yongkyuns/stack-algebra?rev=d8df22833234be42222c100cb384ccf65dba1ae3#d8df22833234be42222c100cb384ccf65dba1ae3"
 dependencies = [
  "approx",
  "num-traits",

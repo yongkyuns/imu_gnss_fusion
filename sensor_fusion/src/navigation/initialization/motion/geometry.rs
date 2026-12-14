@@ -138,8 +138,8 @@ impl<'a> Problem<'a> {
                 .iter()
                 .map(|value| value.abs())
                 .fold(0., f32::max);
-            let (course_sine, course_cosine) = libm::sincosf(next_course - course);
-            let course_change = libm::atan2f(course_sine, course_cosine).abs();
+            let (course_sine, course_cosine) = crate::float::sincosf(next_course - course);
+            let course_change = crate::float::atan2f(course_sine, course_cosine).abs();
             rotation = next_rotation;
             course = next_course;
             if rotation_change <= 64. * f32::EPSILON && course_change <= 64. * f32::EPSILON {
@@ -393,7 +393,7 @@ impl<'a> Problem<'a> {
             return None;
         }
         Some(
-            libm::atan2f(velocity_n.y, velocity_n.x)
+            crate::float::atan2f(velocity_n.y, velocity_n.x)
                 + match self
                     .alignment
                     .config

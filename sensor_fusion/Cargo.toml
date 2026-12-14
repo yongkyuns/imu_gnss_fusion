@@ -9,14 +9,15 @@ name = "sensor_fusion"
 path = "src/lib.rs"
 
 [features]
-default = []
-# Host/browser callers already link std and can use its target math intrinsics.
+default = ["std"]
+# Use the standard target math implementation, including on NXRS/NuttX.
 std = ["stack-algebra/std"]
+# Explicit fallback for targets whose runtime does not provide standard math.
+portable-math = ["stack-algebra/portable-math"]
 
 [[example]]
 name = "navigation_wasm_profile"
 crate-type = ["cdylib"]
 
 [dependencies]
-libm = "0.2"
-stack-algebra = { git = "https://github.com/yongkyuns/stack-algebra", rev = "f9de2ffaa8f671121fa08add58fd27c27222a109", default-features = false, features = ["robotics"] }
+stack-algebra = { git = "https://github.com/yongkyuns/stack-algebra", rev = "d8df22833234be42222c100cb384ccf65dba1ae3", default-features = false, features = ["robotics"] }

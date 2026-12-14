@@ -1,5 +1,6 @@
 //! Matched WebAssembly arithmetic timing without the UI or input parsing.
-//! Build the example for wasm32-unknown-unknown, then run profile_wasm.mjs.
+//! Build with `--features std,portable-math --target wasm32-unknown-unknown`,
+//! then run profile_wasm.mjs.
 use sensor_fusion::navigation::covariance::Udu;
 use sensor_fusion::navigation::math::{self, Car, Ned, Rotation, Sensor, Vector, Vector3};
 use sensor_fusion::navigation::prediction::{self, ImuInput};

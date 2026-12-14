@@ -2374,7 +2374,22 @@ fn covariance_mount_correlations<const N: usize>(
     states: &[(&str, &str, usize, f64)],
     mount_axes: &[(usize, &str, f64)],
 ) -> Vec<StateCorrelation> {
-    let mut correlations = Vec::new();
+    #[derive(Clone, Copy)]
+    struct Candidate<'a> {
+        state: &'a str,
+        group: &'a str,
+        mount_axis: &'a str,
+        value: f64,
+    }
+    fn compare(a: &Candidate<'_>, b: &Candidate<'_>) -> std::cmp::Ordering {
+        b.value
+            .abs()
+            .total_cmp(&a.value.abs())
+            .then_with(|| a.mount_axis.cmp(b.mount_axis))
+            .then_with(|| a.state.cmp(b.state))
+    }
+    let mut selected: [Option<Candidate<'_>>; 6] = [None; 6];
+    let mut len = 0usize;
     for &(mount_idx, mount_axis, mount_sign) in mount_axes {
         for &(state, group, idx, state_sign) in states {
             if idx == mount_idx {
@@ -2384,23 +2399,37 @@ fn covariance_mount_correlations<const N: usize>(
             if !value.is_finite() {
                 continue;
             }
-            correlations.push(StateCorrelation {
-                state: state.to_string(),
-                group: group.to_string(),
-                mount_axis: mount_axis.to_string(),
+            let candidate = Candidate {
+                state,
+                group,
+                mount_axis,
                 value,
-            });
+            };
+            let at = selected[..len]
+                .iter()
+                .position(|saved| compare(&candidate, saved.as_ref().unwrap()).is_lt())
+                .unwrap_or(len);
+            // A tied candidate follows existing entries, matching stable sort.
+            if at < selected.len() {
+                let end = len.min(selected.len() - 1);
+                for index in (at + 1..=end).rev() {
+                    selected[index] = selected[index - 1];
+                }
+                selected[at] = Some(candidate);
+                len = (len + 1).min(selected.len());
+            }
         }
     }
-    correlations.sort_by(|a, b| {
-        b.value
-            .abs()
-            .total_cmp(&a.value.abs())
-            .then_with(|| a.mount_axis.cmp(&b.mount_axis))
-            .then_with(|| a.state.cmp(&b.state))
-    });
-    correlations.truncate(6);
-    correlations
+    let mut output = Vec::with_capacity(len);
+    for candidate in selected.into_iter().take(len).flatten() {
+        output.push(StateCorrelation {
+            state: candidate.state.to_owned(),
+            group: candidate.group.to_owned(),
+            mount_axis: candidate.mount_axis.to_owned(),
+            value: candidate.value,
+        });
+    }
+    output
 }
 
 fn covariance_correlation<const N: usize>(p: &Matrix<N, N>, i: usize, j: usize) -> f64 {
@@ -2689,6 +2718,56 @@ impl Lcg64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn correlation_ranking_preserves_truncation_ties_and_skips_invalid_entries() {
+        let mut covariance = Matrix::<11, 11>::eye();
+        for state in 0..7 {
+            covariance[(state, 10)] = 0.25;
+            covariance[(10, state)] = 0.25;
+        }
+        covariance[(7, 7)] = 0.0;
+        covariance[(8, 10)] = f32::NAN;
+        covariance[(10, 8)] = f32::NAN;
+        covariance[(9, 10)] = 0.5;
+        covariance[(10, 9)] = 0.5;
+        let states = [
+            ("tied", "zero variance", 7, 1.0),
+            ("tied", "first", 0, 1.0),
+            ("tied", "not finite", 8, 1.0),
+            ("tied", "second", 1, -1.0),
+            ("tied", "third", 2, 1.0),
+            ("tied", "fourth", 3, -1.0),
+            ("tied", "fifth", 4, 1.0),
+            ("tied", "sixth", 5, -1.0),
+            ("tied", "seventh", 6, 1.0),
+            ("strong", "last arrival", 9, -1.0),
+            ("mount", "self", 10, 1.0),
+        ];
+        let ranked = covariance_mount_correlations(&covariance, &states, &[(10, "roll", 1.0)]);
+        let actual: Vec<_> = ranked
+            .iter()
+            .map(|entry| {
+                (
+                    entry.state.as_str(),
+                    entry.group.as_str(),
+                    entry.mount_axis.as_str(),
+                    entry.value.to_bits(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            actual,
+            [
+                ("strong", "last arrival", "roll", (-0.5_f64).to_bits()),
+                ("tied", "first", "roll", 0.25_f64.to_bits()),
+                ("tied", "second", "roll", (-0.25_f64).to_bits()),
+                ("tied", "third", "roll", 0.25_f64.to_bits()),
+                ("tied", "fourth", "roll", (-0.25_f64).to_bits()),
+                ("tied", "fifth", "roll", 0.25_f64.to_bits()),
+            ]
+        );
+    }
 
     #[test]
     fn wasm_output_sampling_preserves_original_imu_holes_before_transport() {

@@ -1233,13 +1233,15 @@ mod tests {
             let q_es = q_ec * truth.q_cs;
             let rate_c = Vector3::<Car>::new(
                 roll_rate,
-                yaw_rate * libm::sinf(roll),
-                yaw_rate * libm::cosf(roll),
+                yaw_rate * <f32 as stack_algebra::Float>::sin(roll),
+                yaw_rate * <f32 as stack_algebra::Float>::cos(roll),
             );
             let rate_derivative = Vector3::<Car>::new(
                 roll_acceleration,
-                0.12 * libm::sinf(roll) + yaw_rate * libm::cosf(roll) * roll_rate,
-                0.12 * libm::cosf(roll) - yaw_rate * libm::sinf(roll) * roll_rate,
+                0.12 * <f32 as stack_algebra::Float>::sin(roll)
+                    + yaw_rate * <f32 as stack_algebra::Float>::cos(roll) * roll_rate,
+                0.12 * <f32 as stack_algebra::Float>::cos(roll)
+                    - yaw_rate * <f32 as stack_algebra::Float>::sin(roll) * roll_rate,
             );
             let velocity_c = Vector3::new(2. * t, 0., 0.) - rate_c.cross(&rear);
             let acceleration_c =

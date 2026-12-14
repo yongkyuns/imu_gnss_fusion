@@ -211,6 +211,7 @@ pub(super) struct WorkspaceState {
     pub map_fraction: f32,
     pub show_experiment: bool,
     pub show_baseline: bool,
+    pub baseline_pinned: bool,
     pub plot_search: String,
     #[cfg(target_arch = "wasm32")]
     pub dataset_search: String,
@@ -238,6 +239,7 @@ impl Default for WorkspaceState {
             map_fraction: 0.63,
             show_experiment: false,
             show_baseline: false,
+            baseline_pinned: false,
             plot_search: String::new(),
             #[cfg(target_arch = "wasm32")]
             dataset_search: String::new(),
@@ -332,6 +334,7 @@ impl WorkspaceState {
             self.range_revision = self.range_revision.wrapping_add(1);
             self.previous = None;
             self.show_baseline = false;
+            self.baseline_pinned = false;
         }
     }
 }

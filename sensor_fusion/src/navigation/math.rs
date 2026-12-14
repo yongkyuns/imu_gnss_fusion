@@ -45,8 +45,14 @@ pub fn geodetic_to_ecef(
     {
         return None;
     }
-    let (slat, clat) = (libm::sin(latitude_rad), libm::cos(latitude_rad));
-    let (slon, clon) = (libm::sin(longitude_rad), libm::cos(longitude_rad));
+    let (slat, clat) = (
+        crate::float::sin(latitude_rad),
+        crate::float::cos(latitude_rad),
+    );
+    let (slon, clon) = (
+        crate::float::sin(longitude_rad),
+        crate::float::cos(longitude_rad),
+    );
     let n = WGS84_A / crate::float::sqrt(1. - WGS84_E2 * slat * slat);
     let p = Position::from_array([
         (n + height_m) * clat * clon,
@@ -74,19 +80,19 @@ pub fn ecef_to_geodetic(position: Position<Ecef>) -> Option<[f64; 3]> {
             z.abs() - WGS84_A * (1. - WGS84_F),
         ]);
     }
-    let mut latitude = libm::atan2(z, p * (1. - WGS84_E2));
+    let mut latitude = crate::float::atan2(z, p * (1. - WGS84_E2));
     // Fixed work and a bounded error for the terrestrial navigation domain.
     // Latitude iteration has contraction approximately e^2 near the surface.
     for _ in 0..8 {
-        let sin_latitude = libm::sin(latitude);
+        let sin_latitude = crate::float::sin(latitude);
         let n = WGS84_A / crate::float::sqrt(1. - WGS84_E2 * sin_latitude * sin_latitude);
-        latitude = libm::atan2(z + WGS84_E2 * n * sin_latitude, p);
+        latitude = crate::float::atan2(z + WGS84_E2 * n * sin_latitude, p);
     }
-    let (s, c) = (libm::sin(latitude), libm::cos(latitude));
+    let (s, c) = (crate::float::sin(latitude), crate::float::cos(latitude));
     let n = WGS84_A / crate::float::sqrt(1. - WGS84_E2 * s * s);
     // Projection along the ellipsoid normal remains well behaved at the poles.
     let height = p * c + z * s - n * (1. - WGS84_E2 * s * s);
-    let result = [latitude, libm::atan2(y, x), height];
+    let result = [latitude, crate::float::atan2(y, x), height];
     result.iter().all(|x| x.is_finite()).then_some(result)
 }
 
@@ -99,12 +105,12 @@ pub fn ned_to_ecef(latitude_rad: f64, longitude_rad: f64) -> Option<Rotation<Ece
         return None;
     }
     let (slat, clat) = (
-        libm::sin(latitude_rad) as f32,
-        libm::cos(latitude_rad) as f32,
+        crate::float::sin(latitude_rad) as f32,
+        crate::float::cos(latitude_rad) as f32,
     );
     let (slon, clon) = (
-        libm::sin(longitude_rad) as f32,
-        libm::cos(longitude_rad) as f32,
+        crate::float::sin(longitude_rad) as f32,
+        crate::float::cos(longitude_rad) as f32,
     );
     Rotation::from_matrix(Matrix::from_rows([
         [-slat * clon, -slon, -clat * clon],
@@ -124,8 +130,8 @@ pub fn gravity_alignment(
         return None;
     }
     let down = -specific_force.normalized()?;
-    let roll = libm::atan2f(down.y, down.z);
-    let pitch = libm::atan2f(-down.x, crate::float::hypotf(down.y, down.z));
+    let roll = crate::float::atan2f(down.y, down.z);
+    let pitch = crate::float::atan2f(-down.x, crate::float::hypotf(down.y, down.z));
     let qz = rotation_vector_quaternion(&Vector::from_array([0., 0., sensor_yaw_rad]));
     let qy = rotation_vector_quaternion(&Vector::from_array([0., pitch, 0.]));
     let qx = rotation_vector_quaternion(&Vector::from_array([roll, 0., 0.]));

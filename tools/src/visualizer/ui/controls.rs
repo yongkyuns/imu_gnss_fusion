@@ -75,9 +75,7 @@ impl App {
                     self.draw_layout_picker(ui);
                     ui.checkbox(&mut self.show_uncertainty, "±3σ").on_hover_text("Show modeled marginal ±3σ uncertainty around compatible estimated states. These bands describe the filter covariance, not guaranteed accuracy. States without a valid propagated covariance have no band.");
                     self.draw_layer_picker(ui);
-                    ui.add_enabled_ui(self.ghost_data.is_some(), |ui| {
-                        ui.checkbox(&mut self.workspace.show_baseline, "Previous run").on_hover_text("Overlay the previous completed run of this recording. Dashed traces use its applied configuration.");
-                    });
+                    self.draw_comparison_menu(ui);
                     ui.toggle_value(&mut self.show_update_inspector, "Inspect update");
                 });
             });
@@ -189,8 +187,9 @@ impl App {
                     ui.collapsing("Applied configuration", |ui| { ui.add(egui::Label::new(egui::RichText::new(&run.settings).monospace()).wrap()); });
                 }
                 if let Some(run) = &self.workspace.previous {
-                    ui.separator(); ui.strong("Previous result"); ui.label(&run.label);
-                    ui.collapsing("Previous configuration", |ui| { ui.add(egui::Label::new(egui::RichText::new(&run.settings).monospace()).wrap()); });
+                    ui.separator(); ui.strong("Baseline"); ui.label(&run.label);
+                    ui.weak(if self.workspace.baseline_pinned { "Kept fixed across reruns of this recording." } else { "The next successful rerun replaces this baseline with the outgoing result." });
+                    ui.collapsing("Baseline configuration", |ui| { ui.add(egui::Label::new(egui::RichText::new(&run.settings).monospace()).wrap()); });
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 if let Some(status) = &self.replay_status { ui.separator(); ui.label(status); }

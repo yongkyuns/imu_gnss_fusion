@@ -17,7 +17,8 @@ python -m pip install -r tools/navigation_validation/requirements.txt
 python tools/navigation_validation/verify.py --check --report target/navigation-validation.json
 cargo test -p sensor_fusion --test navigation_theory --locked
 cargo test -p sensor_fusion --locked
-cargo test -p sensor_fusion --features std --locked
+cargo test -p sensor_fusion --no-default-features --features portable-math --locked
+cargo test -p sensor_fusion --all-features --locked
 ```
 
 The independent reference differentiates the equations with SymPy. Rust tests
@@ -69,13 +70,16 @@ Component, output and WebAssembly profiles are also reproducible:
 ```bash
 cargo run -p sensor_fusion --release --features std --example navigation_kernel_profile
 cargo run -p sensor_fusion --release --features std --example navigation_output_profile
-cargo build -p sensor_fusion --release --features std --example navigation_wasm_profile \
+cargo build -p sensor_fusion --release --features std,portable-math --example navigation_wasm_profile \
   --target wasm32-unknown-unknown
 node tools/navigation_validation/profile_wasm.mjs \
   target/wasm32-unknown-unknown/release/examples/navigation_wasm_profile.wasm
 ```
 
-Navigation CI runs both math backends, builds the Cortex-M core, and retains
+Navigation CI runs both math backends and their additive feature combination,
+rejects a build without a selected backend, and checks that the default core
+dependency graph contains no portable `libm` crate. It builds the explicit
+`portable-math` fallback on Cortex-M and retains
 these release profiles with the independent mathematical report. Timing on a
 shared runner is an observation, not a fixed pass/fail latency budget. Numerical
 parity, recording accuracy and finite-result checks remain required gates.
@@ -108,7 +112,7 @@ rsync -a \
   --exclude docs/ \
   web/ target/pages-site/
 
-cargo build -p fusion_tools --bin visualizer --release --target wasm32-unknown-unknown --locked
+cargo build -p fusion_tools --bin visualizer --release --features portable-math --target wasm32-unknown-unknown --locked
 wasm-bindgen --target web --out-dir target/pages-site/pkg \
   target/wasm32-unknown-unknown/release/visualizer.wasm
 
