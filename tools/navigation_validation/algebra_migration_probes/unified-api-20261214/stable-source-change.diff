@@ -1,0 +1,55 @@
+--- measured/sensor_fusion/Cargo.toml
++++ alias/sensor_fusion/Cargo.toml
+@@ -20,4 +20,4 @@
+ crate-type = ["cdylib"]
+ 
+ [dependencies]
+-stack-algebra = { git = "https://github.com/yongkyuns/stack-algebra", rev = "49a58235b972fd2e2e168e8d41130f5b968b5d48", default-features = false, features = ["robotics"] }
++stack-algebra = { git = "https://github.com/yongkyuns/stack-algebra", rev = "2d3feb39a7fce30ee92b1bacf58b431aa3217ac6", default-features = false, features = ["robotics"] }
+--- measured/sensor_fusion/src/navigation/estimation.rs
++++ alias/sensor_fusion/src/navigation/estimation.rs
+@@ -16,8 +16,6 @@
+ pub const MAX_BLOCK_ROWS: usize = 3;
+ /// Joint scalar rows sharing one physical aperture: 3 + 3 + 2 + 2.
+ pub const MAX_JOINT_ROWS: usize = 10;
+-/// Compatibility name for the full joint observation capacity.
+-pub const MAX_OBSERVATIONS: usize = MAX_JOINT_ROWS;
+ 
+ /// Original physical observation block, independent of row ordering.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+@@ -115,7 +113,7 @@
+ 
+ /// Correction before nominal-state injection and the rotation-error reset.
+ #[derive(Clone, Copy, Debug)]
+-pub struct Correction<const GAIN_COLUMNS: usize = MAX_OBSERVATIONS> {
++pub struct Correction<const GAIN_COLUMNS: usize = MAX_JOINT_ROWS> {
+     /// Numerical result written directly into its final storage.
+     pub estimate: Conditioned<ERROR_DIM, GAIN_COLUMNS>,
+     pub diagnostics: UpdateDiagnostics,
+@@ -147,7 +145,7 @@
+     gate_limits: [Option<f32>; 4],
+     considered: &[bool; ERROR_DIM],
+ ) -> Result<Correction, ConditionError> {
+-    condition_impl::<C, MAX_JOINT_ROWS, MAX_OBSERVATIONS, MAX_JOINT_ROWS>(
++    condition_impl::<C, MAX_JOINT_ROWS, MAX_JOINT_ROWS, MAX_JOINT_ROWS>(
+         joint,
+         gate_limits,
+         considered,
+@@ -583,7 +581,7 @@
+         let posterior = result.estimate.covariance.to_covariance();
+         for state in 0..ERROR_DIM {
+             if ![0, 12, 15].contains(&state) {
+-                for column in 0..MAX_OBSERVATIONS {
++                for column in 0..MAX_JOINT_ROWS {
+                     assert_eq!(result.estimate.gain[(state, column)], 0.0);
+                 }
+                 assert_eq!(result.estimate.delta[state], 0.0);
+@@ -696,7 +694,7 @@
+             let mut considered = [false; ERROR_DIM];
+             considered[state] = true;
+             let result = condition(&mut example(), [None; 4], &considered).unwrap();
+-            for column in 0..MAX_OBSERVATIONS {
++            for column in 0..MAX_JOINT_ROWS {
+                 assert_eq!(result.estimate.gain[(state, column)], 0.0);
+             }
+             assert_eq!(result.estimate.delta[state], 0.0);

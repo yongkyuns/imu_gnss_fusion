@@ -1,0 +1,104 @@
+{
+  "host_summary": [
+    {
+      "operation": "motion",
+      "final_us": 0.0270055,
+      "staging_us": 0.0277195,
+      "percent": 2.6439058710262753,
+      "samples": {
+        "final": [
+          0.025273,
+          0.034197,
+          0.030423,
+          0.02448,
+          0.024524,
+          0.028738
+        ],
+        "staging": [
+          0.028268,
+          0.050442,
+          0.029906,
+          0.025013,
+          0.027171,
+          0.026151
+        ]
+      }
+    },
+    {
+      "operation": "full_solution",
+      "final_us": 4.837956,
+      "staging_us": 4.9441495,
+      "percent": 2.195007561044382,
+      "samples": {
+        "final": [
+          4.828227,
+          4.851157,
+          4.750189,
+          4.674843,
+          4.847685,
+          5.055952
+        ],
+        "staging": [
+          5.13705,
+          5.344831,
+          4.717745,
+          4.817892,
+          5.070407,
+          4.787449
+        ]
+      }
+    },
+    {
+      "operation": "health",
+      "final_us": 0.93962,
+      "staging_us": 0.947021,
+      "percent": 0.787658840807981,
+      "samples": {
+        "final": [
+          0.978008,
+          0.87876,
+          0.877953,
+          0.938337,
+          0.940903,
+          1.093912
+        ],
+        "staging": [
+          0.971776,
+          1.084028,
+          0.927498,
+          0.966544,
+          0.892769,
+          0.905316
+        ]
+      }
+    }
+  ],
+  "sections": "/workspace/scratch/eee170e46df8/checks/unified-library-codegen/reports/solution-staging/thumb.elf  :\nsection             size     addr\n.ARM.exidx            16    65748\n.rodata              792    65768\n.text             216562   132096\n.comment             140        0\n.ARM.attributes       58        0\nTotal             217568\n\n\n",
+  "baseline_instructions": {
+    "binary": "/tmp/stack-api-qualification-20261214/artifacts/baseline/navigation_output_profile",
+    "function": "SensorFusion>::solution",
+    "address": 183488,
+    "bytes": 11687,
+    "instruction_count": 2290,
+    "normalized_sha256": "fe75d0aea9f884c20ba7360310801f421e29c61175aa6204a6163f7666b409a2",
+    "note": "bytes16 is a lookahead; compare actual instruction access width if adjacent constant bytes differ."
+  },
+  "final_instructions": {
+    "binary": "/tmp/stack-api-qualification-20261214/artifacts/final/navigation_output_profile",
+    "function": "SensorFusion>::solution",
+    "address": 183504,
+    "bytes": 11511,
+    "instruction_count": 2233,
+    "normalized_sha256": "3a9a1fb65edab77df5b6061d198ed16f1b93565725f81ab96fce303ad03a4490",
+    "note": "bytes16 is a lookahead; compare actual instruction access width if adjacent constant bytes differ."
+  },
+  "solution_instructions": {
+    "binary": "checks/unified-library-codegen/reports/solution-staging/navigation_output_profile",
+    "function": "SensorFusion>::solution",
+    "address": 183520,
+    "bytes": 11687,
+    "instruction_count": 2290,
+    "normalized_sha256": "fe75d0aea9f884c20ba7360310801f421e29c61175aa6204a6163f7666b409a2",
+    "note": "bytes16 is a lookahead; compare actual instruction access width if adjacent constant bytes differ."
+  }
+}

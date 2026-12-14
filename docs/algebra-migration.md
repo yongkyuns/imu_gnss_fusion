@@ -63,7 +63,10 @@ covariance and Jacobians use fixed `Matrix` values. Typical code uses `.x`,
 `.y`, `.z`, `a * b`, `a + b`, `a.T()`, and borrowed constant-size blocks.
 Large factor products write into destination blocks to control temporary
 storage. Raw arrays remain at explicit CSV, configuration, state serialization,
-LLA and C ABI boundaries. The iOS C ABI layout is unchanged.
+LLA and C ABI boundaries. The algebra cleanup preserves the mathematical value
+fields in the iOS C ABI. The separately integrated coarse-alignment readiness
+update adds `tilt_ready` and `yaw_ready` to alignment progress, with matching
+Rust, C, and Swift definitions.
 
 ## Quaternion work and validation
 
@@ -137,14 +140,15 @@ input boundaries. Output adapters use `into_array`, `to_rows`, or
 a validated `Rotation<Car, Sensor>`.
 
 The source change deliberately consumes the library's `0.4` API, including the
-optional geometry feature. The dependency revision and lockfiles identify the
+optional `robotics` feature. The dependency revision and lockfiles identify the
 exact implementation. The symbolic references, test tolerances, recorded-data
 expectations and independent dense covariance calculations are retained.
 
-See [the measured migration results](algebra-migration-performance.md) for
-object sizes, linked Cortex-M code, compiler stack frames, host timing, and the
-limits of those measurements. Fixed storage and zero-cost field access do not
-by themselves establish whole-application execution time or peak stack usage.
+See the [current algebra cleanup measurements](algebra-api-performance.md) for
+linked Cortex-M code, compiler stack frames, host timing, and the limits of
+those measurements. The [earlier typed migration results](algebra-migration-performance.md)
+document the preceding migration. Fixed storage and zero-cost field access do
+not by themselves establish whole-application execution time or peak stack usage.
 
 ## Compact prediction and observation work
 
@@ -180,6 +184,10 @@ implementation avoids duplicate conditioning code in the linked binary.
 Each physical gate uses three-row bounded marginal storage independently of
 the joint workspace. All accepted observations retain their shared source
 columns.
+
+Consumers use `estimation::MAX_JOINT_ROWS` in place of the former
+`MAX_OBSERVATIONS` constant. `MAX_BLOCK_ROWS` names the separate per-gate
+capacity.
 
 GNSS observation transport uses one product for both the dynamic error and
 shared sample-noise derivatives. Process-noise quadrature retains one source

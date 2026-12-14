@@ -1,0 +1,9 @@
+variant,section,bytes
+readiness-baseline,.ARM.exidx,16
+readiness-baseline,.rodata,828
+readiness-baseline,.text,218946
+readiness-baseline,total,219790
+readiness-final,.ARM.exidx,16
+readiness-final,.rodata,792
+readiness-final,.text,216090
+readiness-final,total,216898

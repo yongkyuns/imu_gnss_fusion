@@ -1,0 +1,103 @@
+{
+  "baseline": {
+    "fusion": {
+      "revision": "1e168337d8c7dd6dd159ec31a7646acde11a01c7",
+      "tree": "9b948f2f26a1df16cb822a63c5be3c88612cfc73"
+    },
+    "algebra": {
+      "revision": "f8503bb92bcd99670396371236dfc9f3551a9469",
+      "tree": "320aa7b59b82cf6d0a001bcf94d67e2bf4c18a54"
+    },
+    "frozen_source_manifest_sha256": "2971e2f0d75f5c8d163a30c407b12333006e115a7d343bfb0e90beff0fa4a351"
+  },
+  "final": {
+    "fusion": {
+      "revision": "6b56311693e837c5ff9c08c7459ecf46ab5afb09",
+      "tree": "83c5b8818ed5ebc7fa8a0c4d4705915e0e7324c9"
+    },
+    "algebra": {
+      "revision": "582db247b4f917360dbf3dc2e804582c32e396d9",
+      "tree": "dd9031e746642c3ca0e7016b2e8a72aed7ecb4d5"
+    },
+    "frozen_source_manifest_sha256": "9650596c97621dc2823dc5d1a95e3d82dca2a1c685cbb7cce06aca15a7b42ee3"
+  },
+  "baseline_algebra_source_tree": {
+    "f8503bb92bcd99670396371236dfc9f3551a9469": "5a61a60f623b71312435f0b83bfb71df897d8f5a",
+    "d8df22833234be42222c100cb384ccf65dba1ae3": "5a61a60f623b71312435f0b83bfb71df897d8f5a"
+  },
+  "reviewed_stable_source": {
+    "fusion": {
+      "revision": "c0b38cdf8a97928603c134bed91085c967ff9232",
+      "tree": "e89c28b0ddac3fc76f83aeecb1b90fff0aec3fe8"
+    },
+    "algebra": {
+      "revision": "2d3feb39a7fce30ee92b1bacf58b431aa3217ac6",
+      "tree": "dd9031e746642c3ca0e7016b2e8a72aed7ecb4d5"
+    },
+    "same_source_as_allocated_code_equivalence_probe": true
+  },
+  "compiler": "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.0\nLLVM version: 23.1.5\n",
+  "build_environment": {
+    "RUSTUP_HOME": "/workspace/scratch/d54c5d78d54f/rust-tools/rustup",
+    "CARGO_HOME": "/workspace/scratch/d54c5d78d54f/rust-tools/cargo",
+    "CARGO_TARGET_DIR": "/tmp/stack-api-qualification-20261214/target",
+    "CARGO_BUILD_JOBS": "1",
+    "CARGO_INCREMENTAL": "0",
+    "CARGO_PROFILE_RELEASE_OPT_LEVEL": "3",
+    "CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "1",
+    "CARGO_PROFILE_RELEASE_LTO": "fat",
+    "CARGO_PROFILE_RELEASE_PANIC": "abort",
+    "CARGO_PROFILE_RELEASE_DEBUG": "0",
+    "CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS": "false",
+    "CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS": "false",
+    "RUSTFLAGS": "",
+    "CARGO_ENCODED_RUSTFLAGS": ""
+  },
+  "pinned_registry_versions": {
+    "approx": "0.5.1",
+    "autocfg": "1.5.0",
+    "libm": "0.2.16",
+    "num-traits": "0.2.19",
+    "proc-macro2": "1.0.106",
+    "quote": "1.0.40",
+    "stride": "0.3.0",
+    "syn": "1.0.109",
+    "unicode-ident": "1.0.24",
+    "vectrix-macro": "0.3.0"
+  },
+  "host_profile_metadata": {
+    "cpu": 8,
+    "available_affinity": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8
+    ],
+    "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+    "rounds": 6,
+    "kernel_samples_per_internal_repeat": 5000,
+    "runtime_samples_per_internal_repeat": 2000,
+    "internal_repeats": 5,
+    "output_samples_per_internal_repeat": 20000,
+    "order": "AB, BA alternating; same pinned logical CPU; warmup in each supplied profile",
+    "binary_sha256": {
+      "baseline": {
+        "kernel": "6789c91d50d2084234337d8681526fd0a68c5764f324caa8b347ea1389171d3b",
+        "runtime": "1d19c8aab3df0e3ce00fe6ad8cb93ae0e1d3e0f29ca0b9d55a03e094fa41b92f",
+        "output": "a0263b4070829912b6734d8d0ffd696f624756d2fcdef5f6822a92d6a59893fa"
+      },
+      "final": {
+        "kernel": "d58e3b2475fa843a91f1c679fadb78e3b54e5ac595e3bcef4c3bb7257f376e8e",
+        "runtime": "6a55c0660e05b5326213866e87224f1e8e79f7e6bb26ccf7cb5fa834bb90e1b9",
+        "output": "a62472cb9b742a3c763b99fc12a89ba877993a13078d6bb566f445480e45da8f"
+      }
+    },
+    "limitation": "Shared-host timings; not MCU timing or a worst-case execution-time bound."
+  },
+  "scope": "Isolated cleanup before readiness integration from fusion main19772bbb; no subsequent facade size/timing claim."
+}

@@ -1,0 +1,173 @@
+{
+  "scope": "Matched Thumb sections and object sizes after readiness integration; no new host timing or function-frame measurement.",
+  "inputs": {
+    "readiness-baseline": {
+      "fusion_revision": "19772bbb3e0547c830d87f35cf66fd881fd934de",
+      "algebra_revision": "f8503bb92bcd99670396371236dfc9f3551a9469",
+      "allocated_sections": {
+        ".ARM.exidx": {
+          "addr": 65748,
+          "size": 16,
+          "type": 1879048193,
+          "sha256": "8c6c3e624e4ae46d954d5bc9af7881672e86bff6a6b32c78429e67dcc30e6dbe"
+        },
+        ".rodata": {
+          "addr": 65768,
+          "size": 828,
+          "type": 1,
+          "sha256": "0dbcae44555706ad3877a45e0b2280416c719c517f20ad6652cab83079553730"
+        },
+        ".text": {
+          "addr": 132136,
+          "size": 218946,
+          "type": 1,
+          "sha256": "adee967d3857e37d9ca6cfbf929168d0004e35f628a1ab4dcd4e82d51a8a0c6c"
+        }
+      },
+      "allocated_total": 219790,
+      "elf_sha256": "ae377602609b07df4805d789a4fb2dd95fb08a321811be98a17e1fb9909a788a",
+      "allocator_symbols": [],
+      "undefined_symbols": [],
+      "object_layouts": {
+        "thumbv7em-none-eabihf": {
+          "SensorFusion": {
+            "bytes": 15120,
+            "alignment": 8
+          },
+          "Config": {
+            "bytes": 640,
+            "alignment": 8
+          },
+          "NavigationFilter": {
+            "bytes": 2408,
+            "alignment": 8
+          },
+          "FilterConfig": {
+            "bytes": 428,
+            "alignment": 4
+          },
+          "NominalState": {
+            "bytes": 104,
+            "alignment": 8
+          },
+          "MotionAlignment": {
+            "bytes": 4192,
+            "alignment": 8
+          },
+          "Prediction": {
+            "bytes": 3032,
+            "alignment": 8
+          },
+          "Udu21": {
+            "bytes": 1848,
+            "alignment": 4
+          },
+          "JointFactor65": {
+            "bytes": 8120,
+            "alignment": 4
+          }
+        }
+      },
+      "fusion_tree": "8e96b3c7fb3423a3c2cfde962ccb51311ff16b0d",
+      "algebra_tree": "320aa7b59b82cf6d0a001bcf94d67e2bf4c18a54"
+    },
+    "readiness-final": {
+      "fusion_revision": "42c6e7162d06deaa2b3e5230cb7b0d212038b9ab",
+      "algebra_revision": "2d3feb39a7fce30ee92b1bacf58b431aa3217ac6",
+      "allocated_sections": {
+        ".ARM.exidx": {
+          "addr": 65748,
+          "size": 16,
+          "type": 1879048193,
+          "sha256": "30ed4daa2dfa82cde3c43dd57db88863f96a78a974add411a5b515014ef1eb4a"
+        },
+        ".rodata": {
+          "addr": 65768,
+          "size": 792,
+          "type": 1,
+          "sha256": "dc4e3da79d1e022c5ba1bee7782a71c36b220892c2913b287bfad65f32a63df8"
+        },
+        ".text": {
+          "addr": 132096,
+          "size": 216090,
+          "type": 1,
+          "sha256": "c1c55accb0a5faef404b009b99aaaf54236959caf3eeb692a877c44401ffc6d6"
+        }
+      },
+      "allocated_total": 216898,
+      "elf_sha256": "1db8dcbe023e2b2f18b3a57ccb8fc59fe0046dc787f9c25fd516fe614b6bf4fb",
+      "allocator_symbols": [],
+      "undefined_symbols": [],
+      "object_layouts": {
+        "thumbv7em-none-eabihf": {
+          "SensorFusion": {
+            "bytes": 15120,
+            "alignment": 8
+          },
+          "Config": {
+            "bytes": 640,
+            "alignment": 8
+          },
+          "NavigationFilter": {
+            "bytes": 2408,
+            "alignment": 8
+          },
+          "FilterConfig": {
+            "bytes": 428,
+            "alignment": 4
+          },
+          "NominalState": {
+            "bytes": 104,
+            "alignment": 8
+          },
+          "MotionAlignment": {
+            "bytes": 4192,
+            "alignment": 8
+          },
+          "Prediction": {
+            "bytes": 1160,
+            "alignment": 8
+          },
+          "Udu21": {
+            "bytes": 1848,
+            "alignment": 4
+          },
+          "JointFactor65": {
+            "bytes": 8120,
+            "alignment": 4
+          }
+        }
+      },
+      "fusion_tree": "fd3a43d76ef2aaf7090d4403a0e81e48359ddc5a",
+      "algebra_tree": "dd9031e746642c3ca0e7016b2e8a72aed7ecb4d5",
+      "public_fusion_revision": "172ad59927f4cb06e1bfdacf6bfdb6a0d6001034",
+      "public_fusion_tree": "fd3a43d76ef2aaf7090d4403a0e81e48359ddc5a"
+    }
+  },
+  "toolchain": "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.0\nLLVM version: 23.1.5\n",
+  "registry_versions": {
+    "approx": "0.5.1",
+    "autocfg": "1.5.0",
+    "libm": "0.2.16",
+    "num-traits": "0.2.19",
+    "proc-macro2": "1.0.106",
+    "quote": "1.0.40",
+    "stride": "0.3.0",
+    "syn": "1.0.109",
+    "unicode-ident": "1.0.24",
+    "vectrix-macro": "0.3.0"
+  },
+  "probe_inputs_equal_after_module_path_update": true,
+  "build_environment": {
+    "CARGO_INCREMENTAL": "0",
+    "CARGO_PROFILE_RELEASE_OPT_LEVEL": "3",
+    "CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "1",
+    "CARGO_PROFILE_RELEASE_LTO": "fat",
+    "CARGO_PROFILE_RELEASE_PANIC": "abort",
+    "CARGO_PROFILE_RELEASE_DEBUG": "0",
+    "CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS": "false",
+    "CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS": "false",
+    "RUSTFLAGS": "",
+    "CARGO_ENCODED_RUSTFLAGS": ""
+  }
+}
