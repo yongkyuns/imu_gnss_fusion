@@ -184,10 +184,35 @@ impl Prediction {
 
     /// Same two stages as the accepted state, integrated transverse velocity then turn.
     pub fn integrated_constraints(&self, geometry: &Geometry) -> Model<4> {
-        let m0 = measurement::constraints(&self.start, self.input, geometry);
-        let m1 = measurement::constraints(&self.euler, self.input, geometry);
+        self.integrated_constraints_selected(geometry, true, true)
+    }
+
+    pub(crate) fn integrated_constraints_selected(
+        &self,
+        geometry: &Geometry,
+        rear_axle: bool,
+        gyro_turn: bool,
+    ) -> Model<4> {
+        let m0 = measurement::constraints_selected(
+            &self.start,
+            self.input,
+            geometry,
+            rear_axle,
+            gyro_turn,
+        );
+        let m1 = measurement::constraints_selected(
+            &self.euler,
+            self.input,
+            geometry,
+            rear_axle,
+            gyro_turn,
+        );
+        let active = [rear_axle, rear_axle, gyro_turn, gyro_turn];
         let mut result = Model::zero();
         for row in 0..4 {
+            if !active[row] {
+                continue;
+            }
             result.value[row] =
                 (0.5 * self.dt * (m0.value[row] as f32 + m1.value[row] as f32)) as f64;
         }
@@ -195,12 +220,18 @@ impl Prediction {
             let (_, _, de) = self.euler_direction(col);
             let stage_error = self.euler.project(&de);
             for r in 0..4 {
+                if !active[r] {
+                    continue;
+                }
                 let h1 = (0..9).map(|i| m1.h[(r, i)] * stage_error[i]).sum::<f32>()
                     + if col >= 9 { m1.h[(r, col)] } else { 0. };
                 result.h[(r, col)] = 0.5 * self.dt * (m0.h[(r, col)] + h1);
             }
         }
         for r in 0..4 {
+            if !active[r] {
+                continue;
+            }
             for col in 15..21 {
                 result.h[(r, col)] = 0.5 * self.dt * (m0.h[(r, col)] + m1.h[(r, col)]);
             }
@@ -222,6 +253,14 @@ impl Prediction {
     /// The supplied dense state must come from this physical prediction.
     pub fn gnss_from_dense(&self, dense: &DensePrediction, geometry: &Geometry) -> Model<6> {
         let instantaneous = measurement::gnss(&dense.state, self.input, geometry);
+        Self::transport_gnss(dense, &instantaneous)
+    }
+
+    /// Transport an already evaluated instantaneous observation.
+    pub(crate) fn transport_gnss(
+        dense: &DensePrediction,
+        instantaneous: &Model<6>,
+    ) -> Model<6> {
         let mut result = Model::zero();
         result.value = instantaneous.value;
         instantaneous.h.mul_into(&dense.transition, &mut result.h);
