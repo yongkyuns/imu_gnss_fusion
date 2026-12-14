@@ -91,11 +91,22 @@ including lever-arm and delay sensitivities.
 
 ### Motion constraints
 
-Velocity and gyro-turn constraints are integrated with the same two Heun stages
-as prediction. Their state and input derivatives include the stage dependence.
-An invalid constraint contributes no rows. There is no recurring zero-roll
-observation, arbitrary accelerometer leveling during motion, or hidden
-measurement decimation.
+Velocity and gyro-turn constraints use the same two Heun stages as prediction
+on selected raw intervals. The positive `pseudo_measurement_stride` defaults to
+10 (approximately 10 Hz for 100 Hz IMU input); stride 1 uses every interval.
+All raw IMU intervals still propagate state and covariance. Nonselected
+intervals do not evaluate constraint residuals or Jacobians. GNSS is handled
+in its own aperture regardless of cadence. When GNSS and pseudo constraints
+are both present, all accepted blocks contribute to one correction and one
+nominal-state injection; they share the original physical noise columns.
+
+An invalid constraint contributes no rows and resets only its own eligible
+duration. At the scheduled epoch, a valid representative observation uses
+the continuous duration of eligibility since the last scheduled update or
+invalidation. No skipped constraint measurements are stored or synthesized.
+A rejected block consumes its opportunity. A partial final window is not
+forced into an additional correction. There is no recurring zero-roll
+observation or arbitrary accelerometer leveling during motion.
 
 ## Common covariance factor
 
@@ -194,6 +205,8 @@ The types have separate constructors and uses.
 | White IMU mean over duration $h$ | $Q_I/h$ |
 | Integrated white constraint over $h$ | $\mathcal R h$ |
 | The same constraint expressed as an average | $\mathcal R/h$, with every residual/factor row divided by $h$ |
+| Representative sparse constraint average | $\mathcal R/T$, where $T$ is its eligible duration |
+| Representative sparse constraint integrated over selected aperture $h$ | $\mathcal R h^2/T$ |
 | Bias random-walk increment | Integral of the characterized driving intensity through the dynamics |
 | One GNSS receiver solution | Supplied per-fix covariance, including correlations; no inter-fix scaling |
 
@@ -207,6 +220,16 @@ noise. For white acceleration, its position covariance differs from an ideal
 continuous source by $qh^3/12$ per aperture, while velocity covariance is $qh$.
 Tests check this expected remainder and its convergence with sample refinement.
 Rate scaling cannot whiten sustained sideslip, bank or suspension motion.
+The sparse constraint models the independent physical constraint uncertainty
+as a continuous-time penalty represented by one selected interval. At a
+constant sensitivity and state, its independent-noise information over equal
+eligible time is unchanged by stride. The actual single-aperture IMU noise,
+latent process noise, their shared cross-covariances, and GNSS covariance are
+not rescaled. This is a representative-sample approximation, not the exact
+likelihood of all skipped samples: varying sensitivities, shared sensor noise,
+nonlinear dynamics, and outlier decisions can change the effective total
+information and trajectories. Recorded regressions must qualify the chosen
+cadence and physical noise profile.
 
 ## Failure and support boundaries
 

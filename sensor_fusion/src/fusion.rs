@@ -79,6 +79,7 @@ pub struct SensorFusion {
     // and of whether another block from the same fix was accepted.
     last_gnss_rejection_mask: u32,
     turn_angle_rad: f32,
+    pending_turn_angle_rad: f32,
     turn_qualification: TurnQualification,
     distance_m: f32,
 }
@@ -167,6 +168,7 @@ impl SensorFusion {
             last_accepted_gnss_s: None,
             last_gnss_rejection_mask: 0,
             turn_angle_rad: 0.,
+            pending_turn_angle_rad: 0.,
             turn_qualification: TurnQualification::default(),
             distance_m: 0.,
         })
@@ -1122,12 +1124,20 @@ impl SensorFusion {
             {
                 self.last_accepted_gnss_s = observation.map(|g| g.stamp_s - delay);
             }
-            if report.diagnostics.blocks[3].accepted {
+            if entry.validity.gyro_turn {
                 let rate = (filter.state().q_cs * entry.interval.input.angular_rate)
                     .z
                     .abs();
-                self.turn_angle_rad +=
+                self.pending_turn_angle_rad +=
                     rate * (entry.interval.end_s - entry.interval.start_s) as f32;
+            } else {
+                self.pending_turn_angle_rad = 0.;
+            }
+            if report.diagnostics.blocks[3].present {
+                if report.diagnostics.blocks[3].accepted {
+                    self.turn_angle_rad += self.pending_turn_angle_rad;
+                }
+                self.pending_turn_angle_rad = 0.;
             }
             self.distance_m += filter.state().v_e.as_vector().norm()
                 * (entry.interval.end_s - entry.interval.start_s) as f32;

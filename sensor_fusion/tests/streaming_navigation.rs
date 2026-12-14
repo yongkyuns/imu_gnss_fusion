@@ -21,6 +21,8 @@ fn fixture(
 ) -> (Config, NominalState, Udu<21>, ImuInput) {
     assert!(epoch_s.is_finite());
     let mut config = Config::default();
+    // Keep the low-level streaming fixtures at their original cadence.
+    config.filter.pseudo_measurement_stride = core::num::NonZeroU16::new(1).unwrap();
     config.timing.buffer_latency_s = latency_s;
     // Scheduler and local gravity-prior tests supply a local installation prior.
     // Automatic global alignment has its own end-to-end tests below.
