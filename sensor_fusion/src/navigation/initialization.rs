@@ -65,7 +65,7 @@ pub fn refine_gravity_prior_with_policy(
         return Err(InitializationError::InvalidObservation);
     }
     let model = gravity_initialization(state, observation.mean_specific_force_s);
-    let mut joint = JointFactor::<24>::zero();
+    let mut joint = JointFactor::<24, 3>::zero();
     joint.error.copy_square_root_at::<0>(prior);
     let noise = observation.covariance.factor();
     *joint.residual.segment_mut_at::<3, 0>() = -model.value.cast::<f32>();
