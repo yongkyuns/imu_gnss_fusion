@@ -3472,7 +3472,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 [[package]]
 name = "stack-algebra"
 version = "0.4.0"
-source = "git+https://github.com/yongkyuns/stack-algebra?rev=831cf22c6d5402b560d96847fcd35462825bc06a#831cf22c6d5402b560d96847fcd35462825bc06a"
+source = "git+https://github.com/yongkyuns/stack-algebra?rev=49a58235b972fd2e2e168e8d41130f5b968b5d48#49a58235b972fd2e2e168e8d41130f5b968b5d48"
 dependencies = [
  "approx",
  "num-traits",
