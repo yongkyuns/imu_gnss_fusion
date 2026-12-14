@@ -12,10 +12,11 @@ use egui_plot::{PlotBounds, PlotGeometry, PlotItem, PlotItemBase, PlotPoint, Plo
 use crate::visualizer::model::{PlotData, Trace, trace_time_gap_limit};
 
 use super::state::display_filter_trace_name;
+use super::trace_query::{circular_range, wrap_degrees};
 
 const SIGMA_MULTIPLIER: f64 = 3.0;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct BandSample {
     t_s: f64,
     lower: f64,
@@ -169,7 +170,7 @@ impl PlotItem for UncertaintyBand {
 
 // Deliberately exact associations: a tangent-axis sigma is not an Euler sigma,
 // and the covariance of an estimate is not the covariance of its reference error.
-fn sigma_channel(name: &str) -> Option<(&'static str, Option<[f64; 2]>)> {
+pub(super) fn sigma_channel(name: &str) -> Option<(&'static str, Option<[f64; 2]>)> {
     Some(match name {
         "Navigation posN [m]" => ("Navigation position N sigma [m]", None),
         "Navigation posE [m]" => ("Navigation position E sigma [m]", None),
@@ -185,7 +186,7 @@ fn sigma_channel(name: &str) -> Option<(&'static str, Option<[f64; 2]>)> {
         }
         "Navigation roll [deg]" => (
             "Navigation car attitude roll sigma [deg]",
-            Some([-180.0, 180.0]),
+            circular_range(name),
         ),
         "Navigation pitch [deg]" => (
             "Navigation car attitude pitch sigma [deg]",
@@ -193,15 +194,15 @@ fn sigma_channel(name: &str) -> Option<(&'static str, Option<[f64; 2]>)> {
         ),
         "Navigation yaw [deg]" => (
             "Navigation car attitude yaw sigma [deg]",
-            Some([0.0, 360.0]),
+            circular_range(name),
         ),
         "Navigation mount roll [deg]" => {
-            ("Navigation mount roll sigma [deg]", Some([-180.0, 180.0]))
+            ("Navigation mount roll sigma [deg]", circular_range(name))
         }
         "Navigation mount pitch [deg]" => {
             ("Navigation mount pitch sigma [deg]", Some([-90.0, 90.0]))
         }
-        "Navigation mount yaw [deg]" => ("Navigation mount yaw sigma [deg]", Some([0.0, 360.0])),
+        "Navigation mount yaw [deg]" => ("Navigation mount yaw sigma [deg]", circular_range(name)),
         "Navigation gyro correction X [deg/s]" => {
             ("Navigation gyro correction sigma X [deg/s]", None)
         }
@@ -266,18 +267,36 @@ fn bounded_sigma(segments: &[&[[f64; 2]]], t_s: f64, gap_limit: f64) -> Option<(
     Some((prev[1].max(next[1]), segment_id))
 }
 
-fn bounded_mean(segment: &[[f64; 2]], t_s: f64, gap_limit: f64, angular: bool) -> Option<f64> {
+fn bounded_mean(
+    segment: &[[f64; 2]],
+    t_s: f64,
+    gap_limit: f64,
+    circular: Option<[f64; 2]>,
+) -> Option<f64> {
+    let normalize = |value: f64| {
+        circular.map_or(value, |[low, high]| {
+            low + (value - low).rem_euclid(high - low)
+        })
+    };
     let index = segment.partition_point(|point| point[0] < t_s);
     let next = *segment.get(index)?;
     if next[0] == t_s {
-        return Some(next[1]);
+        return Some(normalize(next[1]));
     }
     let prev = *segment.get(index.checked_sub(1)?)?;
     let dt = next[0] - prev[0];
-    if dt > gap_limit || (angular && (next[1] - prev[1]).abs() >= 180.0) {
+    if dt > gap_limit {
         return None;
     }
-    Some(prev[1] + (next[1] - prev[1]) * ((t_s - prev[0]) / dt))
+    let delta = if circular.is_some() {
+        wrap_degrees(next[1] - prev[1])
+    } else {
+        next[1] - prev[1]
+    };
+    if circular.is_some() && delta.abs() >= 180.0 {
+        return None;
+    }
+    Some(normalize(prev[1] + delta * ((t_s - prev[0]) / dt)))
 }
 
 fn band_segments(
@@ -291,6 +310,7 @@ fn band_segments(
         return Vec::new();
     }
     let mean_segments = valid_segments(&mean.points, false);
+    let circular = angular_range.filter(|[low, high]| high - low == 360.0);
     let sigma_segments = valid_segments(&sigma.points, true);
     // A timestamp reset makes binary-search matching ambiguous. Suppress a band
     // rather than associating one pass through time with a different pass.
@@ -341,22 +361,24 @@ fn band_segments(
         let mut band = Vec::new();
         let mut previous: Option<([f64; 2], usize)> = None;
         for t_s in times {
-            let mean = bounded_mean(segment, t_s, mean_gap, angular_range.is_some());
+            let mean = bounded_mean(segment, t_s, mean_gap, circular);
             let point = [t_s, mean.unwrap_or(f64::NAN)];
             let sample = mean.and_then(|_| bounded_sigma(&sigma_segments, t_s, sigma_gap));
             let valid = sample.filter(|(sigma, _)| {
                 let radius = SIGMA_MULTIPLIER * sigma;
-                (point[1] - radius).is_finite()
+                radius.is_finite()
+                    && (point[1] - radius).is_finite()
                     && (point[1] + radius).is_finite()
-                    && angular_range.is_none_or(|[low, high]| {
-                        point[1] - radius > low && point[1] + radius < high
-                    })
+                    && (circular.is_some()
+                        || angular_range.is_none_or(|[low, high]| {
+                            point[1] - radius > low && point[1] + radius < high
+                        }))
             });
             let contiguous = valid.is_some_and(|(_, sigma_id)| {
                 previous.is_none_or(|(prev, prev_sigma_id)| {
                     point[0] - prev[0] <= mean_gap
                         && prev_sigma_id == sigma_id
-                        && (angular_range.is_none() || (point[1] - prev[1]).abs() < 180.0)
+                        && (circular.is_none() || wrap_degrees(point[1] - prev[1]).abs() < 180.0)
                 })
             });
             if !contiguous {
@@ -367,7 +389,11 @@ fn band_segments(
                 }
             }
             if let Some((sigma, sigma_id)) = valid {
-                let radius = SIGMA_MULTIPLIER * sigma;
+                let radius = if circular.is_some() {
+                    (SIGMA_MULTIPLIER * sigma).min(180.0)
+                } else {
+                    SIGMA_MULTIPLIER * sigma
+                };
                 band.push(BandSample {
                     t_s: point[0],
                     lower: point[1] - radius,
@@ -385,7 +411,7 @@ fn band_segments(
     // Bound mesh size independently of recording length. Segments remain separate.
     let mut remaining_points: usize = result.iter().map(Vec::len).sum();
     let mut remaining_budget = max_points;
-    result
+    let reduced: Vec<_> = result
         .into_iter()
         .filter_map(|segment| {
             let len = segment.len();
@@ -400,7 +426,148 @@ fn band_segments(
             remaining_budget -= reduced.len();
             Some(reduced)
         })
-        .collect()
+        .collect();
+    match circular {
+        Some(range) => wrap_band_segments(reduced, range),
+        None => reduced,
+    }
+}
+
+/// Clip a periodic ribbon into its displayed angular domain before caching it.
+/// The resulting strips use the same mesh path as every other uncertainty band.
+fn wrap_band_segments(
+    segments: Vec<Vec<BandSample>>,
+    [low, high]: [f64; 2],
+) -> Vec<Vec<BandSample>> {
+    let period = high - low;
+    let mut result: Vec<Vec<BandSample>> = Vec::new();
+    for segment in segments {
+        if segment.iter().all(|sample| sample.lower == sample.upper) {
+            continue;
+        }
+        if segment
+            .iter()
+            .all(|sample| sample.lower >= low && sample.upper <= high)
+            && segment.windows(2).all(|pair| {
+                let a_mean = (pair[0].lower + pair[0].upper) * 0.5;
+                let b_mean = (pair[1].lower + pair[1].upper) * 0.5;
+                (b_mean - a_mean).abs() < period * 0.5
+            })
+        {
+            result.push(segment);
+            continue;
+        }
+        // A half-period radius and shortest-arc step touch at most three strips.
+        // Only strips from the preceding pair can continue at this timestamp.
+        let mut previous: [Option<usize>; 3] = [None; 3];
+        for pair in segment.windows(2) {
+            let a = pair[0];
+            let mut b = pair[1];
+            let a_mean = (a.lower + a.upper) * 0.5;
+            let b_mean = (b.lower + b.upper) * 0.5;
+            // Shift by an exact whole period, without cancellation residue.
+            let shift = -((b_mean - a_mean + period * 0.5) / period).floor() * period;
+            b.lower += shift;
+            b.upper += shift;
+            let first_strip = ((a.lower.min(b.lower) - low) / period).floor() as i32;
+            let last_strip = ((a.upper.max(b.upper) - low) / period).floor() as i32;
+            let mut next = [None; 3];
+            let mut next_count = 0;
+            for strip in first_strip..=last_strip {
+                let offset = f64::from(strip) * period;
+                let (bottom, top) = (low + offset, high + offset);
+                let mut from: f64 = 0.0;
+                let mut to: f64 = 1.0;
+                // Intersect times where upper >= bottom and lower <= top.
+                for [v0, v1] in [
+                    [a.upper - bottom, b.upper - bottom],
+                    [top - a.lower, top - b.lower],
+                ] {
+                    if v0 < 0.0 && v1 < 0.0 {
+                        from = 1.0;
+                        to = 0.0;
+                        break;
+                    }
+                    if v0 < 0.0 {
+                        from = from.max(-v0 / (v1 - v0));
+                    }
+                    if v1 < 0.0 {
+                        to = to.min(-v0 / (v1 - v0));
+                    }
+                }
+                if from >= to {
+                    continue;
+                }
+                let mut times = [from, to, 0.0, 0.0];
+                let mut time_count = 2;
+                // Clamped lower/upper edges change slope at these crossings.
+                for [v0, v1, boundary] in [[a.lower, b.lower, bottom], [a.upper, b.upper, top]] {
+                    if v0 != v1 {
+                        let t = (boundary - v0) / (v1 - v0);
+                        if t > from && t < to {
+                            times[time_count] = t;
+                            time_count += 1;
+                        }
+                    }
+                }
+                times[..time_count].sort_unstable_by(f64::total_cmp);
+                let mut points = [a; 4];
+                let mut point_count = 0;
+                for (index, &t) in times[..time_count].iter().enumerate() {
+                    if index > 0 && t == times[index - 1] {
+                        continue;
+                    }
+                    // Clip original endpoints so adjacent pairs produce exactly
+                    // the same boundary sample even when their strip ids change.
+                    let (sample, sample_offset) = if t == 0.0 {
+                        (a, offset)
+                    } else if t == 1.0 {
+                        (pair[1], offset - shift)
+                    } else {
+                        (
+                            BandSample {
+                                t_s: a.t_s + (b.t_s - a.t_s) * t,
+                                lower: a.lower + (b.lower - a.lower) * t,
+                                upper: a.upper + (b.upper - a.upper) * t,
+                            },
+                            offset,
+                        )
+                    };
+                    points[point_count] = BandSample {
+                        t_s: sample.t_s,
+                        lower: sample
+                            .lower
+                            .clamp(low + sample_offset, high + sample_offset)
+                            - sample_offset,
+                        upper: sample
+                            .upper
+                            .clamp(low + sample_offset, high + sample_offset)
+                            - sample_offset,
+                    };
+                    point_count += 1;
+                }
+                let points = &points[..point_count];
+                if points.iter().all(|sample| sample.lower == sample.upper) {
+                    continue;
+                }
+                let index = if let Some(index) = previous
+                    .into_iter()
+                    .flatten()
+                    .find(|&index| result[index].last() == points.first())
+                {
+                    result[index].extend_from_slice(&points[1..]);
+                    index
+                } else {
+                    result.push(points.to_vec());
+                    result.len() - 1
+                };
+                next[next_count] = Some(index);
+                next_count += 1;
+            }
+            previous = next;
+        }
+    }
+    result
 }
 
 fn reduce_segment(points: Vec<BandSample>, budget: usize) -> Vec<BandSample> {
@@ -738,7 +905,7 @@ mod tests {
     }
 
     #[test]
-    fn breaks_nonfinite_sigma_gaps_and_angular_wraps_before_reduction() {
+    fn breaks_sigma_gaps_and_draws_periodic_bands_at_their_display_edges() {
         let mean = trace(&[
             [0.0, 0.0],
             [0.5, 1.0],
@@ -761,17 +928,128 @@ mod tests {
         assert_eq!(bands.iter().map(Vec::len).collect::<Vec<_>>(), [2, 2, 2]);
         let angles = trace(&[[0.0, 170.0], [0.5, 175.0], [1.0, -175.0], [1.5, -170.0]]);
         let sigma = trace(&[[0.0, 0.1], [0.5, 0.1], [1.0, 0.1], [1.5, 0.1]]);
-        assert_eq!(
-            band_segments(&angles, &sigma, Some([-180.0, 180.0]), [0.0, 2.0], 100).len(),
-            2
-        );
+        let bands = band_segments(&angles, &sigma, Some([-180.0, 180.0]), [0.0, 2.0], 100);
+        assert!(!bands.is_empty());
+        assert!(bands.iter().flatten().all(|sample| sample.lower >= -180.0
+            && sample.upper <= 180.0
+            && (sample.lower > 160.0 || sample.upper < -160.0)));
         let yaw = trace(&[[0.0, 350.0], [0.5, 355.0], [1.0, 5.0], [1.5, 10.0]]);
         let (_, yaw_range) = sigma_channel("Navigation yaw [deg]").unwrap();
         assert_eq!(yaw_range, Some([0.0, 360.0]));
+        let bands = band_segments(&yaw, &sigma, yaw_range, [0.0, 2.0], 100);
+        assert!(!bands.is_empty());
+        assert!(bands.iter().flatten().all(|sample| sample.lower >= 0.0
+            && sample.upper <= 360.0
+            && (sample.lower > 340.0 || sample.upper < 20.0)));
+    }
+
+    fn band_area(segments: &[Vec<BandSample>]) -> f64 {
+        segments
+            .iter()
+            .flat_map(|segment| segment.windows(2))
+            .map(|pair| {
+                (pair[1].t_s - pair[0].t_s)
+                    * 0.5
+                    * ((pair[0].upper - pair[0].lower) + (pair[1].upper - pair[1].lower))
+            })
+            .sum()
+    }
+
+    #[test]
+    fn circular_bands_keep_both_sides_of_the_boundary_and_conserve_their_width() {
+        for (angles, range) in [
+            ([359.0, 1.0], [0.0, 360.0]),
+            ([1.0, 359.0], [0.0, 360.0]),
+            ([0.0, 0.0], [0.0, 360.0]),
+            ([179.0, -179.0], [-180.0, 180.0]),
+        ] {
+            let mean = trace(&[[0.0, angles[0]], [1.0, angles[1]]]);
+            let sigma = trace(&[[0.0, 1.0], [0.5, 1.0], [1.0, 1.0]]);
+            let bands = band_segments(&mean, &sigma, Some(range), [0.0, 1.0], 100);
+            assert!(
+                (band_area(&bands) - 6.0).abs() < 1.0e-9,
+                "wrapping must preserve the ±3σ ribbon area"
+            );
+            assert!(bands.iter().flatten().all(|sample| sample.lower >= range[0]
+                && sample.upper <= range[1]
+                && sample.upper - sample.lower <= 6.0));
+            assert!(
+                bands
+                    .iter()
+                    .flatten()
+                    .any(|sample| sample.lower == range[0])
+            );
+            assert!(
+                bands
+                    .iter()
+                    .flatten()
+                    .any(|sample| sample.upper == range[1])
+            );
+        }
         assert_eq!(
-            band_segments(&yaw, &sigma, yaw_range, [0.0, 2.0], 100).len(),
-            2
+            sigma_channel("Navigation mount yaw [deg]").unwrap().1,
+            Some([-180.0, 180.0])
         );
+    }
+
+    #[test]
+    fn long_boundary_bands_continue_in_two_strips_without_duplicate_samples() {
+        let sample_count = 2500;
+        let end = (sample_count - 1) as f64;
+        let sigma = trace(
+            &(0..sample_count)
+                .map(|i| [i as f64, 1.0])
+                .collect::<Vec<_>>(),
+        );
+        for range in [[0.0, 360.0], [-180.0, 180.0]] {
+            let mean = trace(
+                &(0..sample_count)
+                    .map(|i| {
+                        let angle = 0.2 * (i as f64 * 0.07).sin();
+                        [i as f64, range[0] + angle.rem_euclid(360.0)]
+                    })
+                    .collect::<Vec<_>>(),
+            );
+            let bands = band_segments(&mean, &sigma, Some(range), [0.0, end], sample_count);
+            assert_eq!(bands.len(), 2, "boundary tails must continue across pairs");
+            assert!(bands.iter().all(|band| band.len() == sample_count));
+            assert!(
+                bands
+                    .iter()
+                    .flatten()
+                    .all(|sample| sample.lower >= range[0] && sample.upper <= range[1])
+            );
+            assert!((band_area(&bands) - 6.0 * end).abs() < 1.0e-8);
+        }
+    }
+
+    #[test]
+    fn in_range_circular_band_reuses_its_sample_buffer() {
+        let samples: Vec<_> = (0..2500)
+            .map(|i| BandSample {
+                t_s: i as f64,
+                lower: 10.0,
+                upper: 16.0,
+            })
+            .collect();
+        let buffer = samples.as_ptr();
+        let bands = wrap_band_segments(vec![samples], [0.0, 360.0]);
+        assert_eq!(bands.len(), 1);
+        assert_eq!(bands[0].len(), 2500);
+        assert_eq!(bands[0].as_ptr(), buffer);
+    }
+
+    #[test]
+    fn circular_band_covering_every_heading_is_filled_once_and_pitch_is_not_wrapped() {
+        let sigma = trace(&[[0.0, 100.0], [1.0, 100.0]]);
+        for angles in [[359.0, 1.0], [90.0, 269.0], [269.0, 90.0]] {
+            let mean = trace(&[[0.0, angles[0]], [1.0, angles[1]]]);
+            let bands = band_segments(&mean, &sigma, Some([0.0, 360.0]), [0.0, 1.0], 100);
+            assert!((band_area(&bands) - 360.0).abs() < 1.0e-9);
+        }
+        let pitch = trace(&[[0.0, 89.0], [1.0, 89.0]]);
+        let sigma = trace(&[[0.0, 1.0], [1.0, 1.0]]);
+        assert!(band_segments(&pitch, &sigma, Some([-90.0, 90.0]), [0.0, 1.0], 100).is_empty());
     }
 
     #[test]

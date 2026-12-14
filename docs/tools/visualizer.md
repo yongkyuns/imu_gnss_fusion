@@ -159,7 +159,7 @@ to the same desktop layout.
 | **Arrange** | Moves, expands, or hides a panel. Dragging its title also reorders panels. |
 | **±3σ** | Toggles uncertainty bands for estimated states with matching modeled covariance. |
 | **Layers** | Controls navigation, reference/truth, input GNSS, heading arrows, and road-event overlays. |
-| **Previous run** | Overlays the previous completed run of the same input. Its applied configuration is available in Recording. |
+| **Compare** | Saves or follows a baseline, toggles its dashed map and plot traces, shows applied-setting differences, and exports the selected plots. |
 | **Inspect update** | Opens measurement residual/correction details near the inspected time. |
 | **Dark / Light** | Switches the entire UI, plots, and geographic tile style. Browser selection is remembered. |
 | **Configure** | Opens navigation, initialization, or road-event configuration for the next run. |
@@ -190,7 +190,7 @@ to determine yaw with the configured uncertainty. It never treats course at
 rest as a heading measurement or uses reference/truth angles as automatic
 initialization inputs. A known installation and independent heading can instead
 start from a local prior while stationary. Raw inputs and supplied references remain inspectable,
-and previous-run overlays retain their usual meaning. The outcome is recorded
+and baseline overlays retain their usual meaning. The outcome is recorded
 before display trimming, so an empty navigation trace alone does not mean that
 initialization failed.
 
@@ -209,8 +209,13 @@ Ordinary scrolling moves through the plot dock without changing plot bounds.
 Use Ctrl/Cmd-scroll or pinch to zoom, drag to pan, right-drag to select a zoom
 box, and double-click to reset the plot view.
 
-**Interval** accepts exact start/end times and offers **Whole recording** to
-reset. A selected interval applies to linked plot time axes and emphasizes the
+Hold **Shift** and drag horizontally inside a time-series plot to select an
+interval. The shaded preview commits on release; Escape cancels it. Ordinary
+dragging continues to pan. Once an interval is selected, drag its start/end
+handles beneath the timeline to adjust it. **Interval** also accepts exact
+start/end times, and **Whole recording** clears the selection.
+
+A selected interval applies to linked plot time axes and emphasizes the
 corresponding geographic route segment. Pan and zoom remain available after the
 interval has been applied. Recenter fits the visible route; a new recording also
 fits automatically. Rerunning the same recording preserves the current view.
@@ -218,6 +223,40 @@ fits automatically. Rerunning the same recording preserves the current view.
 The map remains visible while the plot dock scrolls. At narrower widths the
 beside-map layout falls back to stacked map and plots. Details and configuration
 remain available through the header without permanently occupying the canvas.
+
+### Baseline Comparison And Export
+
+**Compare → Use current run as baseline** retains the displayed result and
+the configuration that produced it. **Keep baseline on rerun** holds that result
+while subsequent evaluations change the current result. When the option is off,
+the next successful rerun of the same input moves the outgoing result into the
+baseline slot. A failed run preserves both results. A successful change of input
+clears the baseline. One baseline is retained for the current session; reloading
+the application clears it.
+
+**Show baseline traces** controls dashed navigation traces on both the map and
+plots. **Recenter** includes visible baseline paths. **Applied settings
+differences** compares completed runs; edits that have not been evaluated are
+excluded. Full applied configurations remain available in **Recording**.
+
+**Comparison JSON** exports one file containing the plots selected in the
+workspace picker, selected interval, time basis, current result, available
+baseline, and their applied configurations. Matching sigma channels are included
+when **±3σ** is enabled. They contain one-standard-deviation samples; the JSON
+records the display multiplier separately as `sigma_multiplier: 3`.
+**Samples CSV** exports sample rows with `run`, `plot`, `trace`, `sigma_for`,
+`time_s`, and `value` columns. The CSV contains samples only; use JSON when the
+configuration and sampling context are also required. All source series from
+the selected plots are included, independently of layer visibility.
+
+Exports retain each trace's original timestamps and values without aligning or
+resampling current and baseline values. They do not apply display-only angular
+normalization or export the rendered band boundaries. Missing samples remain
+explicit gaps: JSON uses `null`, and
+CSV uses empty numeric cells. Browser data may already have been reduced for
+transport, so these files contain retained plot data rather than full-resolution
+benchmark results. The browser downloads the file; the native application saves
+it to the folder entered in the menu and does not overwrite an existing file.
 
 ### Estimated-State Uncertainty
 
@@ -235,8 +274,14 @@ Position and velocity covariance are rotated from ECEF into the fixed display
 NED frame. Mount tangent-axis standard deviations remain separate diagnostics;
 they are not used as Euler-angle bands.
 
-Missing or invalid covariance, Euler singularities, angle branch crossings,
-and gaps split or omit the band. The renderer does not extrapolate covariance
+Periodic angle lines split at their display boundary. Car heading uses 0–360°;
+roll and mounting yaw/roll use −180–180°. Their uncertainty bands wrap into both
+sides of the displayed range, and a band spanning the full period fills that
+range once. Pitch remains nonperiodic. Angular interpolation takes the shortest
+path across the boundary, including in derived reference-error plots.
+
+Missing or invalid covariance, Euler singularities, and gaps split or omit the
+band. The renderer does not extrapolate covariance
 beyond its available samples. Browser reduction retains known missing-data
 boundaries; matching uses retained sampling cadence rather than a fixed
 wall-clock cutoff. An absent band does not indicate zero uncertainty.

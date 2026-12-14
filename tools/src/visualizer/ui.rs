@@ -9,7 +9,9 @@ use super::pipeline::{FusionTuningConfig, GnssOutageConfig};
 use super::theme::UiTheme;
 
 mod colors;
+mod comparison;
 mod controls;
+mod downloads;
 mod inspector;
 mod maps;
 mod orthogonal;
@@ -76,6 +78,8 @@ pub struct App {
     #[cfg(not(target_arch = "wasm32"))]
     replay: Option<ReplayState>,
     #[cfg(not(target_arch = "wasm32"))]
+    launch_input_description: Option<String>,
+    #[cfg(not(target_arch = "wasm32"))]
     replay_status: Option<String>,
     #[cfg(target_arch = "wasm32")]
     web_imu_csv: Option<NamedText>,
@@ -123,8 +127,21 @@ pub struct ReplayState {
     pub gnss_outages: GnssOutageConfig,
 }
 
+/// Configuration used to produce the initial data, whether or not it can be rerun.
+pub struct LaunchSettings {
+    pub input_description: String,
+    pub misalignment: VisualizerMountMode,
+    pub filter_cfg: FusionTuningConfig,
+    pub gnss_outages: GnssOutageConfig,
+}
+
 #[cfg(not(target_arch = "wasm32"))]
-pub fn run_visualizer(data: PlotData, has_itow: bool, replay: Option<ReplayState>) -> Result<()> {
+pub fn run_visualizer(
+    data: PlotData,
+    has_itow: bool,
+    replay: Option<ReplayState>,
+    launch: Option<LaunchSettings>,
+) -> Result<()> {
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_maximized(true),
         ..Default::default()
@@ -132,7 +149,13 @@ pub fn run_visualizer(data: PlotData, has_itow: bool, replay: Option<ReplayState
     eframe::run_native(
         "IMU/GNSS Filter Evaluation",
         native_options,
-        Box::new(move |cc| Ok(Box::new(create_app(cc, data, has_itow, replay)))),
+        Box::new(move |cc| {
+            let mut app = create_app(cc, data, has_itow, replay);
+            if let Some(launch) = launch {
+                app.initialize_launch_settings(launch);
+            }
+            Ok(Box::new(app))
+        }),
     )
     .map_err(|e| anyhow::anyhow!("eframe error: {e}"))?;
     Ok(())
@@ -159,6 +182,7 @@ pub fn run_visualizer(
     _data: PlotData,
     _has_itow: bool,
     _replay: Option<ReplayState>,
+    _launch: Option<LaunchSettings>,
 ) -> Result<()> {
     anyhow::bail!("run_visualizer is native-only on wasm; use run_visualizer_web instead")
 }

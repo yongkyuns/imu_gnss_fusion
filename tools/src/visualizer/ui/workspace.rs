@@ -4,11 +4,11 @@ use eframe::egui;
 use egui::containers::menu::{MenuButton, MenuConfig};
 
 use super::App;
-use super::plots::{PlotRenderOptions, draw_workspace_plot_spec, plot_spec};
+use super::plots::{PlotRenderOptions, PlotResponse, draw_workspace_plot_spec, plot_spec};
 use super::workspace_state::{AnalysisPlot, WorkspaceLayout};
 use crate::visualizer::model::Page;
 
-fn settings_menu(
+pub(super) fn settings_menu(
     ui: &mut egui::Ui,
     label: impl Into<egui::WidgetText>,
     contents: impl FnOnce(&mut egui::Ui),
@@ -53,6 +53,69 @@ fn resize_handle(
     response
 }
 
+fn interval_handles(
+    ui: &mut egui::Ui,
+    width: f32,
+    recording: [f64; 2],
+    range: &mut [f64; 2],
+) -> bool {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width.max(20.0), 18.0), egui::Sense::hover());
+    let rail = rect.shrink2(egui::vec2(7.0, 0.0));
+    let span = recording[1] - recording[0];
+    let x_at = |time: f64| rail.left() + ((time - recording[0]) / span) as f32 * rail.width();
+    let before = *range;
+    let minimum = (span * 1.0e-9).max(2.0e-6).min(range[1] - range[0]);
+    let midpoint = (x_at(range[0]) + x_at(range[1])) / 2.0;
+    for index in 0..2 {
+        let center = egui::pos2(x_at(range[index]), rail.center().y);
+        let mut hit_rect = egui::Rect::from_center_size(center, egui::vec2(16.0, 18.0));
+        // Keep both endpoints reachable even when their circles overlap.
+        if index == 0 {
+            hit_rect.max.x = hit_rect.max.x.min(midpoint);
+        } else {
+            hit_rect.min.x = hit_rect.min.x.max(midpoint);
+        }
+        let response = ui
+            .interact(
+                hit_rect,
+                egui::Id::new(("timeline_interval", index)),
+                egui::Sense::drag(),
+            )
+            .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
+            .on_hover_text(format!(
+                "{} of interval: {:.2} s · drag to adjust",
+                if index == 0 { "Start" } else { "End" },
+                range[index]
+            ));
+        if response.dragged()
+            && let Some(pointer) = response.interact_pointer_pos()
+        {
+            let time = recording[0]
+                + ((pointer.x - rail.left()) / rail.width()).clamp(0.0, 1.0) as f64 * span;
+            range[index] = if index == 0 {
+                time.clamp(recording[0], (range[1] - minimum).max(recording[0]))
+            } else {
+                time.clamp((range[0] + minimum).min(recording[1]), recording[1])
+            };
+        }
+    }
+    let y = rail.center().y;
+    let color = ui.visuals().selection.stroke.color;
+    ui.painter().line_segment(
+        [egui::pos2(rail.left(), y), egui::pos2(rail.right(), y)],
+        ui.visuals().widgets.noninteractive.bg_stroke,
+    );
+    ui.painter().line_segment(
+        [egui::pos2(x_at(range[0]), y), egui::pos2(x_at(range[1]), y)],
+        egui::Stroke::new(3.0_f32, color),
+    );
+    for time in *range {
+        ui.painter()
+            .circle_filled(egui::pos2(x_at(time), y), 5.0, color);
+    }
+    before != *range
+}
+
 impl App {
     pub(super) fn plot_render_options(&self) -> PlotRenderOptions<'_> {
         PlotRenderOptions {
@@ -70,29 +133,33 @@ impl App {
         self.workspace.pinned_t_s.or(self.shared_cursor_t_s)
     }
 
-    pub(super) fn remember_plot_hover(&mut self, ctx: &egui::Context, hovered: Option<f64>) {
-        let Some(time) = hovered.filter(|time| time.is_finite()) else {
-            // Keep the last inspected time when moving to the map or controls.
-            return;
-        };
+    pub(super) fn remember_plot_response(&mut self, ctx: &egui::Context, response: PlotResponse) {
         let previous = self.active_cursor();
         let previous_pin = self.workspace.pinned_t_s;
-        if ctx.input(|input| {
-            input.pointer.primary_clicked()
-                && !input
-                    .pointer
-                    .button_double_clicked(egui::PointerButton::Primary)
-        }) {
-            self.workspace.pinned_t_s = Some(time);
+        let previous_range = self.workspace.range_revision;
+        if let Some(range) = response.selected_range {
+            self.workspace.select_range(Some(range));
         }
-        let selected = self.workspace.pinned_t_s.unwrap_or(time);
-        self.shared_cursor_t_s = Some(selected);
-        self.update_inspector_cursor_t_s = Some(selected);
-        if previous != Some(selected) || previous_pin != self.workspace.pinned_t_s {
-            // The timeline, map, and earlier plots have already been drawn.
-            // Finish this frame with the same cursor everywhere, including when
-            // the pointer stops moving and no further input arrives.
-            ctx.request_discard("plot inspection time changed");
+        if let Some(time) = response.hovered_t_s.filter(|time| time.is_finite()) {
+            if ctx.input(|input| {
+                !input.modifiers.shift
+                    && input.pointer.primary_clicked()
+                    && !input
+                        .pointer
+                        .button_double_clicked(egui::PointerButton::Primary)
+            }) {
+                self.workspace.pinned_t_s = Some(time);
+            }
+            let selected = self.workspace.pinned_t_s.unwrap_or(time);
+            self.shared_cursor_t_s = Some(selected);
+            self.update_inspector_cursor_t_s = Some(selected);
+        }
+        if previous != self.active_cursor()
+            || previous_pin != self.workspace.pinned_t_s
+            || previous_range != self.workspace.range_revision
+        {
+            // Timeline, map, and earlier plots must finish this frame in sync.
+            ctx.request_discard("plot inspection changed");
             if !ctx.will_discard() {
                 ctx.request_repaint();
             }
@@ -317,7 +384,7 @@ impl App {
     fn draw_plot_dock(&mut self, ui: &mut egui::Ui, height: f32) {
         if let Some(plot) = self.workspace.focused_plot {
             let hovered = self.draw_analysis_panel(ui, plot, Some(height));
-            self.remember_plot_hover(ui.ctx(), hovered);
+            self.remember_plot_response(ui.ctx(), hovered);
             return;
         }
         let plots = self.workspace.plots.clone();
@@ -329,7 +396,7 @@ impl App {
             .max(1);
         let rows = plots.len().div_ceil(cols);
         let row_height = self.workspace.plot_height + 58.0;
-        let mut hovered = None;
+        let mut hovered = PlotResponse::default();
         egui::ScrollArea::vertical()
             .id_salt("workspace_plots")
             .max_height(height)
@@ -338,16 +405,14 @@ impl App {
                 for row in visible_rows {
                     ui.columns(cols, |columns| {
                         for (column, ui) in columns.iter_mut().enumerate() {
-                            if let Some(plot) = plots.get(row * cols + column)
-                                && let Some(time) = self.draw_analysis_panel(ui, *plot, None)
-                            {
-                                hovered = Some(time);
+                            if let Some(plot) = plots.get(row * cols + column) {
+                                hovered.merge(self.draw_analysis_panel(ui, *plot, None));
                             }
                         }
                     });
                 }
             });
-        self.remember_plot_hover(ui.ctx(), hovered);
+        self.remember_plot_response(ui.ctx(), hovered);
     }
 
     fn draw_analysis_panel(
@@ -355,7 +420,7 @@ impl App {
         ui: &mut egui::Ui,
         plot: AnalysisPlot,
         expanded_height: Option<f32>,
-    ) -> Option<f64> {
+    ) -> PlotResponse {
         let palette = self.ui_theme.palette();
         let frame = egui::Frame::new()
             .fill(palette.surface)
@@ -383,17 +448,20 @@ impl App {
                 .unwrap_or(self.workspace.plot_height);
             let traces = plot.traces(&self.data);
             let visible: Vec<_> = traces.iter().copied().filter(|trace| self.trace_visibility().allows(trace)).collect();
-            if visible.is_empty() {
+            let baseline = self.ghost_data.as_ref().filter(|_| self.workspace.show_baseline);
+            let baseline_traces = baseline.map(|data| plot.traces(data)).unwrap_or_default();
+            let visible_baseline: Vec<_> = baseline_traces.iter().copied().filter(|trace| self.trace_visibility().allows(trace)).collect();
+            if visible.is_empty() && visible_baseline.is_empty() {
                 ui.allocate_ui(egui::vec2(ui.available_width(),plot_height), |ui| {
-                    ui.centered_and_justified(|ui| { ui.weak(if traces.is_empty() { "No samples for this signal in the recording. Choose another plot from Plots." } else { "All series are hidden. Enable a source in Layers." }); });
+                    ui.centered_and_justified(|ui| { ui.weak(if traces.is_empty() && baseline_traces.is_empty() { "No samples for this signal in the recording. Choose another plot from Plots." } else { "All series are hidden. Enable a source in Layers." }); });
                 });
-                return None;
+                return PlotResponse::default();
             }
-            let spec = plot_spec(plot.title(), visible, true);
+            let spec = plot_spec(plot.title(), visible, true).with_ghost_traces(visible_baseline);
             let events = self.timeseries_event_markers();
             let mut options = self.plot_render_options();
             options.plot_height = Some(plot_height);
-            draw_workspace_plot_spec(ui, &spec, options, self.active_cursor(), self.workspace.show_baseline.then_some(self.ghost_data.as_ref()).flatten(), &events)
+            draw_workspace_plot_spec(ui, &spec, options, self.active_cursor(), baseline, &events)
         });
         if expanded_height.is_none() {
             let mut grip = response.response.rect;
@@ -479,6 +547,7 @@ impl App {
                     if self.workspace.pinned_t_s.is_none() { self.shared_cursor_t_s = None; }
                 }
                 settings_menu(ui, "Interval", |ui| {
+                    ui.weak("Shift-drag on a plot to select an interval.");
                     let mut range = self.workspace.time_range.unwrap_or([start,end]);
                     let from_changed = ui.horizontal(|ui| { ui.label("From"); ui.add(egui::DragValue::new(&mut range[0]).range(start..=end).suffix(" s")).changed() }).inner;
                     let to_changed = ui.horizontal(|ui| { ui.label("To"); ui.add(egui::DragValue::new(&mut range[1]).range(start..=end).suffix(" s")).changed() }).inner;
@@ -486,10 +555,20 @@ impl App {
                     if ui.button("Whole recording").clicked() { self.workspace.select_range(None); ui.close(); }
                 });
             });
+            if let Some(mut range) = self.workspace.time_range {
+                ui.horizontal(|ui| {
+                    ui.small("Interval");
+                    let width = (ui.available_width() - 118.0).max(20.0);
+                    if interval_handles(ui, width, [start, end], &mut range) {
+                        self.workspace.select_range(Some(range));
+                    }
+                    if ui.small_button("Whole recording").clicked() { self.workspace.select_range(None); }
+                });
+            }
             ui.horizontal_wrapped(|ui| {
                 if let Some([a,b]) = self.workspace.time_range { ui.weak(format!("Plot interval {a:.1}–{b:.1} s · {:.1} s",b-a)); }
                 else { ui.weak(format!("Whole recording {start:.1}–{end:.1} s")); }
-                ui.separator(); ui.weak("Hover a plot to inspect · Click to pin · Arrow keys step · Esc follows pointer");
+                ui.separator(); ui.weak("Hover to inspect · Click to pin · Shift-drag for interval · Esc follows pointer");
                 if self.workspace.focused_plot.is_some() && ui.small_button("Show all plots").clicked() { self.workspace.focused_plot=None; }
             });
         });
@@ -506,6 +585,102 @@ impl App {
         if let Some(time) = self.workspace.pinned_t_s {
             self.shared_cursor_t_s = Some(time);
             self.update_inspector_cursor_t_s = Some(time);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{egui, interval_handles};
+
+    fn frame(
+        context: &egui::Context,
+        range: &mut [f64; 2],
+        tick: &mut u32,
+        events: Vec<egui::Event>,
+    ) {
+        *tick += 1;
+        let _ = context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(360.0, 100.0),
+                )),
+                time: Some(f64::from(*tick) / 60.0),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE.inner_margin(30))
+                    .show(ctx, |ui| {
+                        interval_handles(ui, 280.0, [0.0, 10.0], range);
+                    });
+            },
+        );
+    }
+
+    #[test]
+    fn either_endpoint_can_be_dragged_for_narrow_ranges_at_both_recording_edges() {
+        for initial in [[0.0, 1.5e-6], [10.0 - 1.5e-6, 10.0]] {
+            for index in 0_usize..2 {
+                let context = egui::Context::default();
+                let mut range = initial;
+                let mut tick = 0;
+                for _ in 0..2 {
+                    frame(&context, &mut range, &mut tick, Vec::new());
+                }
+                let id = |index: usize| egui::Id::new(("timeline_interval", index));
+                let left = context.read_response(id(0)).unwrap().rect;
+                let right = context.read_response(id(1)).unwrap().rect;
+                assert!(
+                    left.right() <= right.left(),
+                    "endpoint hit regions must not overlap"
+                );
+                assert!(left.width() > 4.0 && right.width() > 4.0);
+                let from = if index == 0 {
+                    left.center()
+                } else {
+                    right.center()
+                };
+                let to = from + egui::vec2(if index == 0 { -25.0 } else { 25.0 }, 0.0);
+                let button = |pos, pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                frame(
+                    &context,
+                    &mut range,
+                    &mut tick,
+                    vec![egui::Event::PointerMoved(from), button(from, true)],
+                );
+                frame(
+                    &context,
+                    &mut range,
+                    &mut tick,
+                    vec![egui::Event::PointerMoved(to)],
+                );
+                assert!(
+                    context.read_response(id(index)).unwrap().dragged(),
+                    "endpoint {index} must be selectable for {initial:?}"
+                );
+                assert!(!context.read_response(id(1 - index)).unwrap().dragged());
+                assert_eq!(range[1 - index], initial[1 - index]);
+                assert!(range[0] >= 0.0 && range[0] < range[1] && range[1] <= 10.0);
+                if index == 0 && initial[0] > 0.0 {
+                    assert!(range[0] < initial[0] - 0.1, "start expands leftward");
+                } else if index == 1 && initial[1] < 10.0 {
+                    assert!(range[1] > initial[1] + 0.1, "end expands rightward");
+                } else {
+                    assert_eq!(
+                        range[index], initial[index],
+                        "the recording edge clamps the drag"
+                    );
+                }
+                frame(&context, &mut range, &mut tick, vec![button(to, false)]);
+            }
         }
     }
 }
