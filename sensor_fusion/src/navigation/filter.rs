@@ -627,3 +627,48 @@ fn append_latent(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn velocity_projection_preserves_ecef_and_selects_observed_rows() {
+        let original = Model::<6> {
+            value: Vector::from_fn(|r, _| r as f64 + 1.),
+            h: Matrix::from_fn(|r, c| (r * 21 + c + 1) as f32),
+            d: Matrix::from_fn(|r, c| (r * 6 + c + 1) as f32),
+        };
+        let mut ecef = original;
+        VelocityProjection::Ecef.apply(&mut ecef);
+        assert_eq!(ecef.value, original.value);
+        assert_eq!(ecef.h, original.h);
+        assert_eq!(ecef.d, original.d);
+
+        for (projection, retained) in [
+            (VelocityProjection::HorizontalNed(Rotation::identity()), 5),
+            (VelocityProjection::Unavailable, 3),
+        ] {
+            let mut projected = original;
+            projection.apply(&mut projected);
+            for r in 0..6 {
+                assert_eq!(
+                    projected.value[r],
+                    if r < retained { original.value[r] } else { 0. }
+                );
+                for c in 0..21 {
+                    assert_eq!(
+                        projected.h[(r, c)],
+                        if r < retained { original.h[(r, c)] } else { 0. }
+                    );
+                }
+                for c in 0..6 {
+                    assert_eq!(
+                        projected.d[(r, c)],
+                        if r < retained { original.d[(r, c)] } else { 0. }
+                    );
+                }
+            }
+        }
+    }
+}

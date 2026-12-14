@@ -344,9 +344,10 @@ fn covered_parking_default_startup_tracks_recorded_navigation() {
             reference.lla[2],
         )
         .unwrap();
-        let q_ne = geodetic::ned_to_ecef(reference.lla[0].to_radians(), reference.lla[1].to_radians())
-            .unwrap()
-            .inverse();
+        let q_ne =
+            geodetic::ned_to_ecef(reference.lla[0].to_radians(), reference.lla[1].to_radians())
+                .unwrap()
+                .inverse();
         let position_error = q_ne
             .rotate(Vector3::from_array(core::array::from_fn(|i| {
                 (state.x_e[i] - ref_ecef[i]) as f32
@@ -550,9 +551,10 @@ fn stop_go_default_alignment_survives_slow_creep_before_acceleration() {
             reference.lla[2],
         )
         .unwrap();
-        let q_ne = geodetic::ned_to_ecef(reference.lla[0].to_radians(), reference.lla[1].to_radians())
-            .unwrap()
-            .inverse();
+        let q_ne =
+            geodetic::ned_to_ecef(reference.lla[0].to_radians(), reference.lla[1].to_radians())
+                .unwrap()
+                .inverse();
         let position_error = q_ne
             .rotate(Vector3::from_array(core::array::from_fn(|i| {
                 (state.x_e[i] - ref_ecef[i]) as f32
