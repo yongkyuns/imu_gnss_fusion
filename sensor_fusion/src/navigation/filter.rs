@@ -2,7 +2,9 @@
 
 use super::config::{ConfigError, FilterConfig, MeasurementCovariance};
 use super::covariance::{NumericalError, Udu};
-use super::estimation::{self, JointFactor, MeasurementKind, UpdateDiagnostics};
+use super::estimation::{
+    self, InnovationHistory, MeasurementKind, ObservationBlock, ScalarConditioner, UpdateDiagnostics,
+};
 use super::math::{EARTH_RATE, Ecef, IDENTITY3, Mat3, Ned, Position, Rotation, Vector3};
 use super::measurement::{self, Model};
 use super::prediction::{ImuInput, Prediction};
@@ -15,7 +17,6 @@ pub const FACTOR_COLUMNS: usize = 65;
 // Without a receiver fix there are two quadrature nodes, four constraint
 // rows, and no receiver-noise columns.
 const IMU_FACTOR_COLUMNS: usize = 21 + 6 + 2 * 7 + 4;
-const IMU_OBSERVATION_ROWS: usize = 4;
 
 /// Initialization lifecycle status. Both phases condition the same complete
 /// joint state on all accepted observations; phase never masks gain entries.
@@ -325,14 +326,14 @@ impl NavigationFilter {
         measured_aperture_s: f32,
     ) -> Result<estimation::Correction<0>, FilterError> {
         if observations.gnss.is_some() {
-            self.condition_with_capacity::<FACTOR_COLUMNS, { estimation::MAX_JOINT_ROWS }>(
+            self.condition_with_capacity::<FACTOR_COLUMNS>(
                 prediction,
                 observations,
                 gnss_offset,
                 measured_aperture_s,
             )
         } else {
-            self.condition_with_capacity::<IMU_FACTOR_COLUMNS, IMU_OBSERVATION_ROWS>(
+            self.condition_with_capacity::<IMU_FACTOR_COLUMNS>(
                 prediction,
                 observations,
                 None,
@@ -341,321 +342,423 @@ impl NavigationFilter {
         }
     }
 
-    // Keep the large receiver workspace out of the common IMU-only stack frame.
+    // Keep the larger receiver source factor out of the common IMU stack.
     #[inline(never)]
-    #[expect(
-        clippy::op_ref,
-        reason = "borrow large Copy matrices to avoid transient input storage"
-    )]
-    fn condition_with_capacity<const C: usize, const R: usize>(
+    fn condition_with_capacity<const C: usize>(
         &self,
         prediction: &Prediction,
         observations: Observations,
         gnss_offset: Option<f32>,
         measured_aperture_s: f32,
     ) -> Result<estimation::Correction<0>, FilterError> {
-        let mut joint = JointFactor::<C, R>::zero();
+        let mut update = ScalarConditioner::<C>::new(self.config.calibration.considered());
         let prior = self.covariance.square_root();
         let white = self.config.noise.imu.factor();
         let mean_scale = 1.0 / crate::float::sqrtf(measured_aperture_s);
-        // Only position, velocity and attitude evolve in the deterministic
-        // transition. Preserve every prior column, including correlations with
-        // calibration states, while copying the twelve identity rows directly.
-        prediction.propagate_factors(&prior, &white, &mut joint.error);
-        // JointFactor starts at zero; the remaining IMU-input rows stay zero.
-        for row in joint.error.rows_mut().take(9) {
+        prediction.propagate_factors(&prior, &white, &mut update.error);
+        for row in update.error.rows_mut().take(9) {
             for value in &mut row[21..27] {
                 *value *= mean_scale;
             }
         }
-        joint.columns = 27;
-        let constraints =
-            if observations.constraints.rear_axle || observations.constraints.gyro_turn {
-                prediction.integrated_constraints_selected(
-                    &self.config.geometry,
-                    observations.constraints.rear_axle,
-                    observations.constraints.gyro_turn,
-                )
-            } else {
-                Model::zero()
-            };
-        let mut constraint_rows = [None; 4];
-        for (valid, first, kind) in [
-            (
-                observations.constraints.rear_axle,
-                0,
-                MeasurementKind::RearAxleVelocity,
-            ),
-            (
-                observations.constraints.gyro_turn,
-                2,
-                MeasurementKind::GyroTurn,
-            ),
-        ] {
-            if valid {
-                for axis in first..first + 2 {
-                    let row = append_row(
-                        &mut joint,
-                        &constraints,
-                        axis,
-                        -constraints.value[axis] as f32,
-                        kind,
-                        &prior,
-                        &white,
-                        mean_scale,
-                    );
-                    constraint_rows[axis] = Some(row);
-                }
-            }
-        }
-        let mut gnss_rows = [None; 6];
-        let mut gnss_local_h = Matrix::<6, 21>::zeros();
+        let midpoint = prediction.state_at(prediction.dt * 0.5)?;
+        let latent = LatentQuadrature::new(prediction, &midpoint, &self.config, gnss_offset);
+        latent.fill_error(prediction.dt, &mut update);
+        let rear_column = 27 + latent.columns();
+        let turn_column = rear_column + if observations.constraints.rear_axle { 2 } else { 0 };
+        let receiver_column = turn_column + if observations.constraints.gyro_turn { 2 } else { 0 };
+        update.columns = receiver_column + if observations.gnss.is_some() { 6 } else { 0 };
+        debug_assert!(update.columns <= C);
+        let sources = ApertureSources {
+            prior: &prior,
+            white: &white,
+            mean_scale,
+            latent: &latent,
+            rear_column,
+            turn_column,
+            receiver_column,
+        };
         if let (Some(gnss), Some(offset)) = (observations.gnss, gnss_offset) {
-            let dense = prediction.dense(offset)?;
-            let mut instantaneous =
-                measurement::gnss(&dense.state, prediction.input, &self.config.geometry);
-            let mut model = Prediction::transport_gnss(&dense, &instantaneous);
-            gnss.velocity_projection.apply(&mut model);
-            let projection = gnss.velocity_projection.matrix();
-            let projected_velocity = if gnss.velocity_projection.dimensions() > 0 {
-                projection * gnss.velocity_e.as_vector()
+            self.condition_receiver(
+                &mut update,
+                prediction,
+                &midpoint,
+                &sources,
+                gnss,
+                offset,
+                observations.constraints,
+            )?;
+        } else {
+            self.condition_constraints(
+                &mut update,
+                prediction,
+                &midpoint,
+                &sources,
+                observations.constraints,
+                &(),
+            )?;
+        }
+        Ok(update.finish()?)
+    }
+
+    // The receiver model is evaluated once. Build and gate one physical block
+    // at a time; retain only its prepared innovations for subsequent blocks.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments, clippy::op_ref)]
+    fn condition_receiver<const C: usize>(
+        &self,
+        update: &mut ScalarConditioner<C>,
+        prediction: &Prediction,
+        midpoint: &NominalState,
+        sources: &ApertureSources<'_>,
+        gnss: GnssObservation,
+        offset: f32,
+        validity: ConstraintValidity,
+    ) -> Result<(), FilterError> {
+        let dense = prediction.dense(offset)?;
+        let mut instantaneous =
+            measurement::gnss(&dense.state, prediction.input, &self.config.geometry);
+        let mut model = Prediction::transport_gnss(&dense, &instantaneous);
+        gnss.velocity_projection.apply(&mut model);
+        gnss.velocity_projection.apply(&mut instantaneous);
+        let mut local_h = instantaneous.h;
+        let timing_derivative = &local_h * &dense.time_derivative;
+        for (row, derivative) in timing_derivative.iter().enumerate() {
+            local_h[(row, 18)] -= derivative;
+        }
+
+        let gates = self.config.gates.limits();
+        let dimensions = gnss.velocity_projection.dimensions();
+        let noise = gnss.covariance.factor();
+        let mut velocity = ObservationBlock::<C, 3>::zero(dimensions);
+        if dimensions != 0 {
+            let projected = gnss.velocity_projection.matrix() * gnss.velocity_e.as_vector();
+            for row in 0..dimensions {
+                velocity.residual[row] = projected[row] - model.value[row + 3] as f32;
+            }
+            sources.fill_block(&mut velocity, &model, 3, &local_h, offset, false);
+            add_block_noise(&mut velocity, &noise, 3, sources.receiver_column, 1.0);
+            let gate = if dimensions == 2 {
+                self.config.gates.gnss_horizontal_velocity
             } else {
-                Vector::zeros()
+                gates[MeasurementKind::GnssVelocity.index()]
             };
-            for axis in 0..3 + gnss.velocity_projection.dimensions() {
-                let residual = if axis < 3 {
-                    (gnss.position_e[axis] - model.value[axis]) as f32
-                } else {
-                    projected_velocity[axis - 3] - model.value[axis] as f32
-                };
-                let kind = if axis < 3 {
-                    MeasurementKind::GnssPosition
-                } else {
-                    MeasurementKind::GnssVelocity
-                };
-                gnss_rows[axis] = Some(append_row(
-                    &mut joint, &model, axis, residual, kind, &prior, &white, mean_scale,
-                ));
-            }
-            gnss.velocity_projection.apply(&mut instantaneous);
-            gnss_local_h = instantaneous.h;
-            let timing_derivative = &gnss_local_h * &dense.time_derivative;
-            for (row, derivative) in timing_derivative.iter().enumerate() {
-                gnss_local_h[(row, 18)] -= derivative;
-            }
+            update.update(&mut velocity, MeasurementKind::GnssVelocity, gate, &())?;
         }
-        append_latent(
-            &mut joint,
-            prediction,
-            &self.config,
-            constraint_rows,
-            gnss_rows,
-            gnss_offset,
-            &gnss_local_h,
+
+        let mut position = ObservationBlock::<C, 3>::zero(3);
+        for row in 0..3 {
+            position.residual[row] = (gnss.position_e[row] - model.value[row]) as f32;
+        }
+        sources.fill_block(&mut position, &model, 0, &local_h, offset, false);
+        add_block_noise(&mut position, &noise, 0, sources.receiver_column, 1.0);
+        update.update(
+            &mut position,
+            MeasurementKind::GnssPosition,
+            gates[MeasurementKind::GnssPosition.index()],
+            &velocity,
         )?;
-        let integral_scale = crate::float::sqrtf(prediction.dt);
-        for (first, factor) in [
-            (0, self.config.noise.rear_axle.factor()),
-            (2, self.config.noise.gyro_turn.factor()),
-        ] {
-            if constraint_rows[first].is_some() {
-                for axis in 0..2 {
-                    if let Some(row) = constraint_rows[first + axis] {
-                        for c in 0..2 {
-                            joint.observation[row][joint.columns + c] =
-                                factor[(axis, c)] * integral_scale;
-                        }
-                    }
-                }
-                joint.columns += 2;
-            }
-        }
-        if let Some(gnss) = observations.gnss {
-            let factor = gnss.covariance.factor();
-            for axis in 0..6 {
-                if let Some(row) = gnss_rows[axis] {
-                    for c in 0..6 {
-                        joint.observation[row][joint.columns + c] = factor[(axis, c)];
-                    }
-                }
-            }
-            joint.columns += 6;
-        }
-        let mut gates = self.config.gates.limits();
-        if observations
-            .gnss
-            .is_some_and(|g| g.velocity_projection.dimensions() == 2)
-        {
-            gates[1] = self.config.gates.gnss_horizontal_velocity;
-        }
-        Ok(estimation::condition_navigation(
-            &mut joint,
-            gates.map(Some),
-            &self.config.calibration.considered(),
-        )?)
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn append_row<const M: usize, const C: usize, const R: usize>(
-    joint: &mut JointFactor<C, R>,
-    model: &Model<M>,
-    axis: usize,
-    residual: f32,
-    kind: MeasurementKind,
-    prior: &Matrix<21, 21>,
-    white: &Matrix<6, 6>,
-    scale: f32,
-) -> usize {
-    let row = joint.rows;
-    joint.kinds[row] = kind;
-    joint.residual[row] = residual;
-    let h = model
-        .h
-        .block::<1, 21>(axis, 0)
-        .expect("observation axis is in the model");
-    let d = model
-        .d
-        .block::<1, 6>(axis, 0)
-        .expect("observation axis is in the model");
-    let destination = joint.observation.row_mut(row);
-    prior.upper_triangular().premul_into(
-        &h,
-        &mut MapMut::<1, 21, _>::from_slice(&mut destination[..21]).expect("prior columns fit"),
-    );
-    white.upper_triangular().premul_into(
-        &d,
-        &mut MapMut::<1, 6, _>::from_slice(&mut destination[21..27]).expect("IMU columns fit"),
-    );
-    for value in &mut destination[21..27] {
-        *value *= scale;
-    }
-    joint.rows += 1;
-    row
-}
-
-/// Positive second-order frozen-system quadrature. Partitioning at the receiver
-/// epoch preserves the clock/bias chronology and every shared latent column.
-fn append_latent<const C: usize, const R: usize>(
-    joint: &mut JointFactor<C, R>,
-    prediction: &Prediction,
-    config: &FilterConfig,
-    constraint_rows: [Option<usize>; 4],
-    gnss_rows: [Option<usize>; 6],
-    gnss_offset: Option<f32>,
-    gnss_h: &Matrix<6, 21>,
-) -> Result<(), FilterError> {
-    let intensity = config.noise.bias_clock.factor();
-    let mut sources = [0; 7];
-    let mut source_count = 0;
-    for column in 0..7 {
-        if intensity[(column, column)] != 0.0 {
-            sources[source_count] = column;
-            source_count += 1;
-        }
-    }
-    if source_count == 0 {
-        return Ok(());
-    }
-    let midpoint = prediction.state_at(prediction.dt * 0.5)?;
-    let has_constraints = constraint_rows.iter().any(Option::is_some);
-    let h = if has_constraints {
-        measurement::constraints_selected(
-            &midpoint,
-            prediction.input,
-            &config.geometry,
-            constraint_rows[..2].iter().any(Option::is_some),
-            constraint_rows[2..].iter().any(Option::is_some),
+        self.condition_constraints(
+            update,
+            prediction,
+            midpoint,
+            sources,
+            validity,
+            &(&velocity, &position),
         )
-        .h
-    } else {
-        Matrix::zeros()
-    };
-    // Preserve node-major factor columns but compute each source's sparse
-    // response once. No three full 21-by-7 matrices are needed.
-    let split = gnss_offset.unwrap_or(prediction.dt);
-    let mut nodes = [(0.0, 0.0); 4];
-    let mut node_count = 0;
-    for (lo, hi) in [(0.0, split), (split, prediction.dt)] {
-        if hi <= lo {
-            continue;
+    }
+
+    #[inline(never)]
+    fn condition_constraints<const C: usize>(
+        &self,
+        update: &mut ScalarConditioner<C>,
+        prediction: &Prediction,
+        midpoint: &NominalState,
+        sources: &ApertureSources<'_>,
+        validity: ConstraintValidity,
+        history: &impl InnovationHistory,
+    ) -> Result<(), FilterError> {
+        if !validity.rear_axle && !validity.gyro_turn {
+            return Ok(());
         }
-        let scale = crate::float::sqrtf((hi - lo) * 0.5);
-        for node in [0.211_324_87_f32, 0.788_675_1_f32] {
-            nodes[node_count] = (lo + node * (hi - lo), scale);
-            node_count += 1;
+        let model = prediction.integrated_constraints_selected(
+            &self.config.geometry,
+            validity.rear_axle,
+            validity.gyro_turn,
+        );
+        let local_h = if sources.latent.columns() != 0 {
+            measurement::constraints_selected(
+                midpoint,
+                prediction.input,
+                &self.config.geometry,
+                validity.rear_axle,
+                validity.gyro_turn,
+            )
+            .h
+        } else {
+            Matrix::zeros()
+        };
+        let scale = crate::float::sqrtf(prediction.dt);
+        let gates = self.config.gates.limits();
+
+        // Reverse physical and scalar order matches the existing conditioner.
+        let mut turn = ObservationBlock::<C, 2>::zero(if validity.gyro_turn { 2 } else { 0 });
+        if validity.gyro_turn {
+            for row in 0..2 {
+                turn.residual[row] = -model.value[row + 2] as f32;
+            }
+            sources.fill_block(&mut turn, &model, 2, &local_h, prediction.dt, true);
+            add_block_noise(
+                &mut turn,
+                &self.config.noise.gyro_turn.factor(),
+                0,
+                sources.turn_column,
+                scale,
+            );
+            update.update(
+                &mut turn,
+                MeasurementKind::GyroTurn,
+                gates[MeasurementKind::GyroTurn.index()],
+                history,
+            )?;
+        }
+        if validity.rear_axle {
+            let mut rear = ObservationBlock::<C, 2>::zero(2);
+            for row in 0..2 {
+                rear.residual[row] = -model.value[row] as f32;
+            }
+            sources.fill_block(&mut rear, &model, 0, &local_h, prediction.dt, true);
+            add_block_noise(
+                &mut rear,
+                &self.config.noise.rear_axle.factor(),
+                0,
+                sources.rear_column,
+                scale,
+            );
+            update.update(
+                &mut rear,
+                MeasurementKind::RearAxleVelocity,
+                gates[MeasurementKind::RearAxleVelocity.index()],
+                &(history, &turn),
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// Immutable source maps, shared by every physical measurement of one aperture.
+struct ApertureSources<'a> {
+    prior: &'a Matrix<21, 21>,
+    white: &'a Matrix<6, 6>,
+    mean_scale: f32,
+    latent: &'a LatentQuadrature,
+    rear_column: usize,
+    turn_column: usize,
+    receiver_column: usize,
+}
+
+impl ApertureSources<'_> {
+    fn fill_block<const C: usize, const M: usize, const N: usize>(
+        &self,
+        block: &mut ObservationBlock<C, M>,
+        model: &Model<N>,
+        first: usize,
+        local_h: &Matrix<N, 21>,
+        epoch: f32,
+        integrated: bool,
+    ) {
+        for row in 0..block.rows {
+            let axis = first + row;
+            let h = model.h.block::<1, 21>(axis, 0).expect("observation axis");
+            let d = model.d.block::<1, 6>(axis, 0).expect("observation axis");
+            let destination = block.factor.row_mut(row);
+            self.prior.upper_triangular().premul_into(
+                &h,
+                &mut MapMut::<1, 21, _>::from_slice(&mut destination[..21])
+                    .expect("prior columns fit"),
+            );
+            self.white.upper_triangular().premul_into(
+                &d,
+                &mut MapMut::<1, 6, _>::from_slice(&mut destination[21..27])
+                    .expect("IMU columns fit"),
+            );
+            for value in &mut destination[21..27] {
+                *value *= self.mean_scale;
+            }
+        }
+        self.latent
+            .fill_block(block, first, local_h, epoch, integrated);
+    }
+}
+
+fn add_block_noise<const C: usize, const M: usize, const K: usize>(
+    block: &mut ObservationBlock<C, M>,
+    noise: &Matrix<K, K>,
+    first: usize,
+    column: usize,
+    scale: f32,
+) {
+    for row in 0..block.rows {
+        for c in 0..K {
+            block.factor[row][column + c] = noise[(first + row, c)] * scale;
         }
     }
-    let force = midpoint
-        .q_es
-        .rotate(prediction.input.specific_force + midpoint.b_f);
-    let first_column = joint.columns;
-    for (source, &c) in sources[..source_count].iter().enumerate() {
-        let acceleration = midpoint.q_es.rotate(Vector3::from_array([
-            intensity[(0, c)],
-            intensity[(1, c)],
-            intensity[(2, c)],
-        ]));
-        let angular_rate = midpoint.q_es.rotate(Vector3::from_array([
-            intensity[(3, c)],
-            intensity[(4, c)],
-            intensity[(5, c)],
-        ]));
-        let coriolis = EARTH_RATE.cross(&acceleration);
-        let attitude_acceleration = force.cross(&angular_rate);
-        let earth_rotation = EARTH_RATE.cross(&angular_rate);
+}
 
-        // B, A*B, A^2*B for this independent source column.
+/// Nonzero coefficients of B, AB and A^2B for one driving-noise source.
+/// Store these once, then construct only the currently needed source vector.
+#[derive(Clone, Copy)]
+struct DrivingResponse {
+    bias_clock: Vector<7>,
+    acceleration: Vector3<Ecef>,
+    angular_rate: Vector3<Ecef>,
+    acceleration_rate: Vector3<Ecef>,
+    angular_rate_rate: Vector3<Ecef>,
+}
+
+impl DrivingResponse {
+    const ZERO: Self = Self {
+        bias_clock: Vector::from_columns([[0.0; 7]]),
+        acceleration: Vector3::from_array([0.0; 3]),
+        angular_rate: Vector3::from_array([0.0; 3]),
+        acceleration_rate: Vector3::from_array([0.0; 3]),
+        angular_rate_rate: Vector3::from_array([0.0; 3]),
+    };
+
+    fn basis(&self) -> (ErrorState, ErrorState, ErrorState) {
         let mut b = ErrorState::zeros();
         let mut ab = ErrorState::zeros();
         let mut aab = ErrorState::zeros();
         for row in 0..3 {
-            b[9 + row] = intensity[(row, c)];
-            b[12 + row] = intensity[(3 + row, c)];
-            ab[3 + row] = acceleration[row];
-            ab[6 + row] = angular_rate[row];
-            aab[row] = acceleration[row];
-            aab[3 + row] = -2.0 * coriolis[row] - attitude_acceleration[row];
-            aab[6 + row] = -earth_rotation[row];
+            b[9 + row] = self.bias_clock[row];
+            b[12 + row] = self.bias_clock[3 + row];
+            ab[3 + row] = self.acceleration[row];
+            ab[6 + row] = self.angular_rate[row];
+            aab[row] = self.acceleration[row];
+            aab[3 + row] = self.acceleration_rate[row];
+            aab[6 + row] = self.angular_rate_rate[row];
         }
-        b[18] = intensity[(6, c)];
+        b[18] = self.bias_clock[6];
+        (b, ab, aab)
+    }
+}
 
-        for (node, &(impulse, scale)) in nodes[..node_count].iter().enumerate() {
-            let remaining = prediction.dt - impulse;
-            let column = first_column + node * source_count + source;
-            for r in 0..21 {
-                joint.error[(r, column)] =
-                    scale * (b[r] + remaining * ab[r] + 0.5 * remaining * remaining * aab[r]);
+/// Positive second-order frozen-system quadrature, split at the receiver epoch.
+/// The source order is invariant across prediction and every observation.
+struct LatentQuadrature {
+    responses: [DrivingResponse; 7],
+    source_count: usize,
+    nodes: [(f32, f32); 4],
+    node_count: usize,
+}
+
+impl LatentQuadrature {
+    fn new(
+        prediction: &Prediction,
+        midpoint: &NominalState,
+        config: &FilterConfig,
+        gnss_offset: Option<f32>,
+    ) -> Self {
+        let intensity = config.noise.bias_clock.factor();
+        let mut result = Self {
+            responses: [DrivingResponse::ZERO; 7],
+            source_count: 0,
+            nodes: [(0.0, 0.0); 4],
+            node_count: 0,
+        };
+        let force = midpoint
+            .q_es
+            .rotate(prediction.input.specific_force + midpoint.b_f);
+        for c in 0..7 {
+            if intensity[(c, c)] == 0.0 {
+                continue;
             }
-            if has_constraints {
-                let integral = ErrorState::from_fn(|k, _| {
-                    remaining * b[k] + 0.5 * remaining * remaining * ab[k]
-                });
-                for (axis, &selected) in constraint_rows.iter().enumerate() {
-                    if let Some(row) = selected {
-                        let observation = h.block::<1, 21>(axis, 0).expect("constraint row exists");
-                        joint.observation[(row, column)] = scale * (observation * &integral)[0];
-                    }
+            let acceleration = midpoint.q_es.rotate(Vector3::from_array([
+                intensity[(0, c)],
+                intensity[(1, c)],
+                intensity[(2, c)],
+            ]));
+            let angular_rate = midpoint.q_es.rotate(Vector3::from_array([
+                intensity[(3, c)],
+                intensity[(4, c)],
+                intensity[(5, c)],
+            ]));
+            let coriolis = EARTH_RATE.cross(&acceleration);
+            let attitude_acceleration = force.cross(&angular_rate);
+            let earth_rotation = EARTH_RATE.cross(&angular_rate);
+            result.responses[result.source_count] = DrivingResponse {
+                bias_clock: Vector::from_fn(|row, _| intensity[(row, c)]),
+                acceleration,
+                angular_rate,
+                acceleration_rate: Vector3::from_array(core::array::from_fn(|row| {
+                    -2.0 * coriolis[row] - attitude_acceleration[row]
+                })),
+                angular_rate_rate: -earth_rotation,
+            };
+            result.source_count += 1;
+        }
+        if result.source_count != 0 {
+            let split = gnss_offset.unwrap_or(prediction.dt);
+            for (lo, hi) in [(0.0, split), (split, prediction.dt)] {
+                if hi <= lo {
+                    continue;
+                }
+                let scale = crate::float::sqrtf((hi - lo) * 0.5);
+                for node in [0.211_324_87_f32, 0.788_675_1_f32] {
+                    result.nodes[result.node_count] = (lo + node * (hi - lo), scale);
+                    result.node_count += 1;
                 }
             }
-            if let Some(epoch) = gnss_offset
-                && impulse <= epoch
-            {
-                let span = epoch - impulse;
-                let at_epoch =
-                    ErrorState::from_fn(|k, _| b[k] + span * ab[k] + 0.5 * span * span * aab[k]);
-                for (axis, &selected) in gnss_rows.iter().enumerate() {
-                    if let Some(row) = selected {
-                        let observation =
-                            gnss_h.block::<1, 21>(axis, 0).expect("receiver row exists");
-                        joint.observation[(row, column)] = scale * (observation * &at_epoch)[0];
-                    }
+        }
+        result
+    }
+
+    fn columns(&self) -> usize {
+        self.source_count * self.node_count
+    }
+
+    fn fill_error<const C: usize>(&self, dt: f32, update: &mut ScalarConditioner<C>) {
+        for (source, response) in self.responses[..self.source_count].iter().enumerate() {
+            let (b, ab, aab) = response.basis();
+            for (node, &(impulse, scale)) in self.nodes[..self.node_count].iter().enumerate() {
+                let remaining = dt - impulse;
+                let column = 27 + node * self.source_count + source;
+                for row in 0..21 {
+                    update.error[(row, column)] = scale
+                        * (b[row] + remaining * ab[row] + 0.5 * remaining * remaining * aab[row]);
                 }
             }
         }
     }
-    joint.columns += node_count * source_count;
-    Ok(())
+
+    fn fill_block<const C: usize, const M: usize, const N: usize>(
+        &self,
+        block: &mut ObservationBlock<C, M>,
+        first: usize,
+        h: &Matrix<N, 21>,
+        epoch: f32,
+        integrated: bool,
+    ) {
+        for (source, response) in self.responses[..self.source_count].iter().enumerate() {
+            let (b, ab, aab) = response.basis();
+            for (node, &(impulse, scale)) in self.nodes[..self.node_count].iter().enumerate() {
+                if impulse > epoch {
+                    continue;
+                }
+                let span = epoch - impulse;
+                let column = 27 + node * self.source_count + source;
+                let direction = if integrated {
+                    ErrorState::from_fn(|k, _| span * b[k] + 0.5 * span * span * ab[k])
+                } else {
+                    ErrorState::from_fn(|k, _| b[k] + span * ab[k] + 0.5 * span * span * aab[k])
+                };
+                for row in 0..block.rows {
+                    let observation = h.block::<1, 21>(first + row, 0).expect("observation axis");
+                    block.factor[(row, column)] = scale * (observation * &direction)[0];
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -691,7 +794,7 @@ mod tests {
                 .condition(&prediction, observations, None, 0.01)
                 .unwrap();
             let full = filter
-                .condition_with_capacity::<FACTOR_COLUMNS, { estimation::MAX_JOINT_ROWS }>(
+                .condition_with_capacity::<FACTOR_COLUMNS>(
                     &prediction,
                     observations,
                     None,
