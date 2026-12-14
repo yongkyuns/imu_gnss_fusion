@@ -34,6 +34,12 @@ pub struct InitializationProfile {
     pub antenna_height_m: f32,
     pub rear_axle_distance_m: f32,
     pub coarse_tilt_sigma_rad: f32,
+    #[serde(default = "default_coarse_yaw_sigma_rad")]
+    pub coarse_yaw_sigma_rad: f32,
+}
+
+fn default_coarse_yaw_sigma_rad() -> f32 {
+    Config::default().initialization.coarse_yaw_sigma_rad
 }
 
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
@@ -87,6 +93,7 @@ impl Default for FusionTuningConfig {
                 antenna_height_m: initial.antenna_height_m,
                 rear_axle_distance_m: initial.rear_axle_distance_m,
                 coarse_tilt_sigma_rad: initial.coarse_tilt_sigma_rad,
+                coarse_yaw_sigma_rad: initial.coarse_yaw_sigma_rad,
             },
             constraints: ConstraintProfile {
                 rear_axle: config.constraints.rear_axle,
@@ -143,6 +150,7 @@ impl FusionTuningConfig {
         config.initialization.antenna_height_m = self.initialization.antenna_height_m;
         config.initialization.rear_axle_distance_m = self.initialization.rear_axle_distance_m;
         config.initialization.coarse_tilt_sigma_rad = self.initialization.coarse_tilt_sigma_rad;
+        config.initialization.coarse_yaw_sigma_rad = self.initialization.coarse_yaw_sigma_rad;
         config.initialization.mount_mode = match mount_q_cs {
             Some(q) => MountMode::Manual(
                 Rotation::new(q).ok_or_else(|| anyhow!("invalid mounting quaternion"))?,

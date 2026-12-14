@@ -36,6 +36,8 @@ struct FusionSnapshot {
 struct AlignProgressStatus {
     let isValid: Bool
     let coarseReady: Bool
+    let tiltReady: Bool
+    let yawReady: Bool
     let progress: Double?
     let rollSigmaDeg: Double?
     let pitchSigmaDeg: Double?
@@ -351,6 +353,8 @@ final class FusionEngine {
             return AlignProgressStatus(
                 isValid: false,
                 coarseReady: false,
+                tiltReady: false,
+                yawReady: false,
                 progress: nil,
                 rollSigmaDeg: nil,
                 pitchSigmaDeg: nil,
@@ -362,6 +366,8 @@ final class FusionEngine {
             return AlignProgressStatus(
                 isValid: false,
                 coarseReady: false,
+                tiltReady: false,
+                yawReady: false,
                 progress: nil,
                 rollSigmaDeg: nil,
                 pitchSigmaDeg: nil,
@@ -371,6 +377,8 @@ final class FusionEngine {
         return AlignProgressStatus(
             isValid: true,
             coarseReady: raw.coarse_ready,
+            tiltReady: raw.tilt_ready,
+            yawReady: raw.yaw_ready,
             progress: raw.progress.isFinite ? Double(raw.progress) : nil,
             rollSigmaDeg: Double(raw.roll_sigma_deg),
             pitchSigmaDeg: Double(raw.pitch_sigma_deg),

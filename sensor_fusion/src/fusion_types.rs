@@ -100,7 +100,12 @@ pub struct InitializationConfig {
     pub delay_s: f32,
     pub antenna_height_m: f32,
     pub rear_axle_distance_m: f32,
+    /// One-sigma limit for each of the two mounting tilt error coordinates.
     pub coarse_tilt_sigma_rad: f32,
+    /// Independent one-sigma limit for the mounting yaw error coordinate.
+    /// Unlike motion_yaw_sigma_rad, this gates completion, not filter startup.
+    pub coarse_yaw_sigma_rad: f32,
+    /// Accepted gyro-turn excitation required for tilt readiness.
     pub minimum_turn_angle_rad: f32,
 }
 #[derive(Clone, Copy, Debug)]
@@ -184,7 +189,8 @@ impl Default for Config {
                 delay_s: 0.,
                 antenna_height_m: 0.,
                 rear_axle_distance_m: 0.,
-                coarse_tilt_sigma_rad: 0.035,
+                coarse_tilt_sigma_rad: 5.0_f32.to_radians(),
+                coarse_yaw_sigma_rad: 8.0_f32.to_radians(),
                 minimum_turn_angle_rad: 0.35,
             },
             timing: TimingConfig {
@@ -222,6 +228,19 @@ pub enum RuntimeError {
 impl From<navigation::FilterError> for RuntimeError {
     fn from(error: navigation::FilterError) -> Self {
         Self::Filter(error)
+    }
+}
+
+/// Current independent mounting alignment criteria, not a latched lifecycle state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AlignmentReadiness {
+    pub tilt_ready: bool,
+    pub yaw_ready: bool,
+}
+
+impl AlignmentReadiness {
+    pub fn coarse_ready(self) -> bool {
+        self.tilt_ready && self.yaw_ready
     }
 }
 

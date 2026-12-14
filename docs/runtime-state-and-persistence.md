@@ -79,9 +79,13 @@ IMU, receiver, geometry and timing noise. Explicitly considered calibration
 means retain their supplied values.
 
 Coarse alignment uses the same state, covariance and full accepted joint gain
-as navigation. The configured turn excitation and tilt uncertainty criteria
-control the lifecycle designation; they do not select which states may receive
-an observation's information. `mount_ready` identifies that phase change.
+as navigation. Tilt readiness (accepted turn excitation and mounting roll/pitch
+standard deviations at most 5 degrees by default) and yaw readiness (mounting
+yaw standard deviation at most 8 degrees by default) must both hold at the
+same epoch. These criteria do not select which states may receive an
+observation's information. `alignment_readiness()` reports the two current
+criteria; `mount_ready` identifies the latched phase change. Neither delays
+filter startup, and the phase change does not reset the state or covariance.
 It is not a global orientation guarantee or evidence that bank has been separated
 from mounting.
 

@@ -258,11 +258,23 @@ its actual duration, shared IMU noise and the full joint gain. Sustained axial
 rotation establishes excitation; it does not establish the planar-motion
 assumptions on its own.
 
-The facade's construction profile specifies stationary qualification, motion
-alignment uncertainty, initial travel direction, initial covariance, required
-turn excitation and tilt uncertainty criteria. A phase transition changes
-neither the gain nor the likelihoods and retains all calibration uncertainty
-and cross-covariances. A shrinking diagonal covariance alone is not proof of
+The coarse-alignment completion criteria are independent:
+
+- Tilt readiness requires accepted turn excitation of at least
+  `minimum_turn_angle_rad` (default 0.35 rad) and each of the two car-frame
+  mounting tilt error standard deviations to be at most
+  `coarse_tilt_sigma_rad` (default 5 degrees).
+- Yaw readiness requires the mounting yaw error standard deviation to be at
+  most `coarse_yaw_sigma_rad` (default 8 degrees), after a valid startup.
+  It does not depend on gyro-turn excitation. The separate
+  `motion_yaw_sigma_rad` startup limit remains 0.35 rad.
+
+Both criteria must hold at the same epoch to complete coarse alignment.
+`alignment_readiness()` reports the current criteria separately; `mount_ready()`
+reports the completed phase, which remains latched. Neither is a requirement
+to start or propagate the navigation state. A phase transition changes neither
+the gain nor the likelihoods and retains all calibration uncertainty and
+cross-covariances. A shrinking diagonal covariance alone is not proof of
 physical observability or a correct mounting estimate.
 
 See [](observability.md) and [](../api-and-conventions.md).
