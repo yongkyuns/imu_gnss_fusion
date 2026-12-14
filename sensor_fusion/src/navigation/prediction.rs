@@ -9,29 +9,190 @@ use super::measurement::{self, Geometry, Model};
 use super::state::{
     ErrorMatrix, ErrorState, InputJacobian, ModelError, NominalState, StoredDirection,
 };
-use stack_algebra::{MatrixRead, MatrixWrite, Quaternion};
+use stack_algebra::{Factor, MatrixWrite, Quaternion};
 
 // Only position, velocity and the sensor quaternion have continuous dynamics.
 // Calibration, mounting and geometry coordinates remain constant in this map.
 type StoredDerivative = Vector<10>;
 
-// Only these rows and columns contain computed coefficients. The final
-// twelve transition rows are identity; the sampled input Jacobian is the
-// accelerometer/gyro correction subset of this same block.
-type DynamicJacobian = Matrix<9, 15>;
-
-fn full_transition(dynamic: &DynamicJacobian) -> ErrorMatrix {
-    let mut transition = ErrorMatrix::eye();
-    transition.block_mut_at::<9, 15, 0, 0>().copy_from(dynamic);
-    transition
+// Heun RK2 structural zeros, not a magnitude threshold. Position has no
+// gyro-correction derivative: its second-stage velocity depends on the
+// first-stage acceleration, not the second-stage attitude. Attitude depends
+// only on the initial attitude and gyro correction. The remaining twelve
+// state rows are identity. The input Jacobian reuses correction columns.
+#[derive(Clone, Copy, Debug)]
+struct DynamicJacobian {
+    position: Matrix<3, 12>,
+    velocity: Matrix<3, 15>,
+    // First three columns are attitude; last three are gyro correction.
+    attitude: Matrix<3, 6>,
 }
 
-fn full_input_jacobian(dynamic: &DynamicJacobian) -> InputJacobian {
-    let mut input = InputJacobian::zeros();
-    input
-        .block_mut_at::<9, 6, 0, 0>()
-        .copy_from(&dynamic.block_at::<9, 6, 0, 9>());
-    input
+impl DynamicJacobian {
+    fn zero() -> Self {
+        Self {
+            position: Matrix::zeros(),
+            velocity: Matrix::zeros(),
+            attitude: Matrix::zeros(),
+        }
+    }
+
+    fn attitude_column(column: usize) -> Option<usize> {
+        match column {
+            6..=8 => Some(column - 6),
+            12..=14 => Some(column - 9),
+            _ => None,
+        }
+    }
+
+    fn set_column(&mut self, column: usize, tangent: &Vector<9>) {
+        for row in 0..3 {
+            if column < 12 {
+                self.position[(row, column)] = tangent[row];
+            }
+            self.velocity[(row, column)] = tangent[3 + row];
+            if let Some(packed) = Self::attitude_column(column) {
+                self.attitude[(row, packed)] = tangent[6 + row];
+            }
+        }
+    }
+
+    fn transition(&self) -> ErrorMatrix {
+        let mut transition = ErrorMatrix::eye();
+        transition
+            .block_mut_at::<3, 12, 0, 0>()
+            .copy_from(&self.position);
+        transition
+            .block_mut_at::<3, 15, 3, 0>()
+            .copy_from(&self.velocity);
+        transition
+            .block_mut_at::<3, 3, 6, 6>()
+            .copy_from(&self.attitude.block_at::<3, 3, 0, 0>());
+        transition
+            .block_mut_at::<3, 3, 6, 12>()
+            .copy_from(&self.attitude.block_at::<3, 3, 0, 3>());
+        transition
+    }
+
+    fn input_jacobian(&self) -> InputJacobian {
+        let mut input = InputJacobian::zeros();
+        input
+            .block_mut_at::<3, 3, 0, 0>()
+            .copy_from(&self.position.block_at::<3, 3, 0, 9>());
+        input
+            .block_mut_at::<3, 6, 3, 0>()
+            .copy_from(&self.velocity.block_at::<3, 6, 0, 9>());
+        input
+            .block_mut_at::<3, 3, 6, 3>()
+            .copy_from(&self.attitude.block_at::<3, 3, 0, 3>());
+        input
+    }
+
+    fn propagate_factors<const C: usize>(
+        &self,
+        prior: &ErrorMatrix,
+        white: &Matrix<6, 6>,
+        output: &mut Factor<21, C>,
+    ) {
+        let upper = prior.upper_triangular();
+        upper.premul_prefix_into(
+            &self.position,
+            &mut output.block_mut_at::<3, 21, 0, 0>(),
+        );
+        upper.premul_prefix_into(
+            &self.velocity,
+            &mut output.block_mut_at::<3, 21, 3, 0>(),
+        );
+        upper.premul_split_into::<3, 6, 6, 3, 12>(
+            &self.attitude,
+            &mut output.block_mut_at::<3, 21, 6, 0>(),
+        );
+        output
+            .block_mut_at::<12, 21, 9, 0>()
+            .copy_from(&prior.block_at::<12, 21, 9, 0>());
+
+        let upper = white.upper_triangular();
+        upper.premul_prefix_into(
+            &self.position.block_at::<3, 3, 0, 9>(),
+            &mut output.block_mut_at::<3, 6, 0, 21>(),
+        );
+        upper.premul_into(
+            &self.velocity.block_at::<3, 6, 0, 9>(),
+            &mut output.block_mut_at::<3, 6, 3, 21>(),
+        );
+        upper.premul_split_into::<3, 3, 3, 3, 6>(
+            &self.attitude.block_at::<3, 3, 0, 3>(),
+            &mut output.block_mut_at::<3, 6, 6, 21>(),
+        );
+    }
+
+    fn apply(&self, error: &ErrorState) -> Vector<9> {
+        Vector::from_fn(|row, _| {
+            let mut value = 0.0;
+            if row < 3 {
+                for k in 0..12 {
+                    value += self.position[(row, k)] * error[k];
+                }
+            } else if row < 6 {
+                for k in 0..15 {
+                    value += self.velocity[(row - 3, k)] * error[k];
+                }
+            } else {
+                for k in 0..3 {
+                    value += self.attitude[(row - 6, k)] * error[6 + k];
+                }
+                for k in 0..3 {
+                    value += self.attitude[(row - 6, 3 + k)] * error[12 + k];
+                }
+            }
+            value
+        })
+    }
+
+    fn apply_input(&self, input: &Vector<6>) -> Vector<9> {
+        Vector::from_fn(|row, _| {
+            let mut value = 0.0;
+            if row < 3 {
+                for k in 0..3 {
+                    value += self.position[(row, 9 + k)] * input[k];
+                }
+            } else if row < 6 {
+                for k in 0..6 {
+                    value += self.velocity[(row - 3, 9 + k)] * input[k];
+                }
+            } else {
+                for k in 0..3 {
+                    value += self.attitude[(row - 6, 3 + k)] * input[3 + k];
+                }
+            }
+            value
+        })
+    }
+
+    // H times the computed part of Phi, in original row/column order.
+    // The caller adds the identity rows only after extracting input columns.
+    fn premul<const M: usize>(&self, h: &Matrix<M, 21>, output: &mut Matrix<M, 21>) {
+        for column in 0..15 {
+            let attitude = Self::attitude_column(column);
+            for row in 0..M {
+                let mut value = 0.0;
+                if column < 12 {
+                    for k in 0..3 {
+                        value += h[(row, k)] * self.position[(k, column)];
+                    }
+                }
+                for k in 0..3 {
+                    value += h[(row, 3 + k)] * self.velocity[(k, column)];
+                }
+                if let Some(packed) = attitude {
+                    for k in 0..3 {
+                        value += h[(row, 6 + k)] * self.attitude[(k, packed)];
+                    }
+                }
+                output[(row, column)] = value;
+            }
+        }
+    }
 }
 
 /// Fixed-calibrated interval means in sensor axes, SI units.
@@ -58,12 +219,12 @@ pub struct DensePrediction {
 impl DensePrediction {
     /// Full local-error transition, materialized for inspection.
     pub fn transition(&self) -> ErrorMatrix {
-        full_transition(&self.dynamic)
+        self.dynamic.transition()
     }
 
     /// Full sampled-input Jacobian, materialized for inspection.
     pub fn input_jacobian(&self) -> InputJacobian {
-        full_input_jacobian(&self.dynamic)
+        self.dynamic.input_jacobian()
     }
 }
 
@@ -104,7 +265,7 @@ impl Prediction {
             end,
             derivative_start,
             derivative_euler,
-            dynamic: Matrix::zeros(),
+            dynamic: DynamicJacobian::zero(),
             input,
             dt,
             k0,
@@ -114,29 +275,35 @@ impl Prediction {
             end_normalization: QuaternionNormalization::new(raw_end)
                 .ok_or(ModelError::InvalidState)?,
         };
-        p.dynamic = p.dynamic_at(dt, &end, &p.end_normalization);
-        if !p.dynamic.iter().all(|x| x.is_finite()) {
-            return Err(ModelError::InvalidState);
-        }
+        p.dynamic = p.dynamic_at(dt, &end, &p.end_normalization)?;
         Ok(p)
     }
 
     /// Full local-error transition, materialized for inspection.
     pub fn transition(&self) -> ErrorMatrix {
-        full_transition(&self.dynamic)
+        self.dynamic.transition()
     }
 
     /// Full sampled-input Jacobian, materialized for inspection.
     pub fn input_jacobian(&self) -> InputJacobian {
-        full_input_jacobian(&self.dynamic)
+        self.dynamic.input_jacobian()
     }
 
-    pub(crate) fn dynamic_transition(&self) -> &DynamicJacobian {
-        &self.dynamic
+    pub(crate) fn propagate_factors<const C: usize>(
+        &self,
+        prior: &ErrorMatrix,
+        white: &Matrix<6, 6>,
+        output: &mut Factor<21, C>,
+    ) {
+        self.dynamic.propagate_factors(prior, white, output);
     }
 
-    pub(crate) fn dynamic_input(&self) -> impl MatrixRead<9, 6, f32> + '_ {
-        self.dynamic.block_at::<9, 6, 0, 9>()
+    pub(crate) fn propagate_error(&self, error: &ErrorState) -> Vector<9> {
+        self.dynamic.apply(error)
+    }
+
+    pub(crate) fn propagate_input(&self, input: &Vector<6>) -> Vector<9> {
+        self.dynamic.apply_input(input)
     }
 
     pub fn dense(&self, offset: f32) -> Result<DensePrediction, ModelError> {
@@ -152,7 +319,7 @@ impl Prediction {
         }
         let (state, raw) = self.state_and_normalization_at(offset)?;
         let normalization = QuaternionNormalization::new(raw).ok_or(ModelError::InvalidState)?;
-        Ok(self.linearize_at(offset, state, &normalization))
+        self.linearize_at(offset, state, &normalization)
     }
 
     fn dynamic_at(
@@ -160,13 +327,13 @@ impl Prediction {
         offset: f32,
         state: &NominalState,
         normalization: &QuaternionNormalization,
-    ) -> DynamicJacobian {
+    ) -> Result<DynamicJacobian, ModelError> {
         let beta = if offset == self.dt {
             0.5 * self.dt
         } else {
             offset * offset / (2. * self.dt)
         };
-        let mut dynamic = DynamicJacobian::zeros();
+        let mut dynamic = DynamicJacobian::zero();
         // The first fifteen coordinates cover every dynamic direction. Inputs
         // enter through their sum with the six correction coordinates.
         for col in 0..15 {
@@ -174,11 +341,17 @@ impl Prediction {
             let dk1 = self.derivative_euler.apply(&de);
             let dr = Vector::from_fn(|i, _| d0[i] + (offset - beta) * dk0[i] + beta * dk1[i]);
             let tangent = project_dynamics(state, normalization, dr);
-            for r in 0..9 {
-                dynamic[(r, col)] = tangent[r];
+            if !tangent.iter().all(|x| x.is_finite()) {
+                return Err(ModelError::InvalidState);
             }
+            debug_assert!(col < 12 || tangent.segment_at::<3, 0>().iter().all(|&x| x == 0.));
+            debug_assert!(
+                DynamicJacobian::attitude_column(col).is_some()
+                    || tangent.segment_at::<3, 6>().iter().all(|&x| x == 0.)
+            );
+            dynamic.set_column(col, &tangent);
         }
-        dynamic
+        Ok(dynamic)
     }
 
     fn linearize_at(
@@ -186,19 +359,19 @@ impl Prediction {
         offset: f32,
         state: NominalState,
         normalization: &QuaternionNormalization,
-    ) -> DensePrediction {
-        let dynamic = self.dynamic_at(offset, &state, normalization);
+    ) -> Result<DensePrediction, ModelError> {
+        let dynamic = self.dynamic_at(offset, &state, normalization)?;
         let fraction = offset / self.dt;
         let derivative =
             Vector::from_fn(|i, _| (1. - fraction) * self.k0[i] + fraction * self.k1[i]);
         let mut time_derivative = ErrorState::zeros();
         *time_derivative.segment_mut_at::<9, 0>() =
             project_dynamics(&state, normalization, derivative);
-        DensePrediction {
+        Ok(DensePrediction {
             state,
             dynamic,
             time_derivative,
-        }
+        })
     }
 
     /// Dense nominal trajectory without derivative work, for quadrature nodes.
@@ -306,10 +479,7 @@ impl Prediction {
         // H * Phi uses only the nine dynamic rows plus the unchanged
         // calibration/geometry rows. The sampled-input product is exactly
         // columns 9..15 of the dynamic product, before the identity terms.
-        instantaneous.h.block_at::<6, 9, 0, 0>().mul_into(
-            &dense.dynamic,
-            &mut result.h.block_mut_at::<6, 15, 0, 0>(),
-        );
+        dense.dynamic.premul(&instantaneous.h, &mut result.h);
         result.d.copy_from(&result.h.block_at::<6, 6, 0, 9>());
         result.d += instantaneous.d;
         for column in 9..21 {
@@ -515,6 +685,11 @@ mod tests {
         assert_eq!(pred.end.q_es, state.q_es);
         assert_eq!(pred.end.q_cs, state.q_cs);
     }
+    #[test]
+    fn jacobian_stores_only_structurally_nonzero_blocks() {
+        assert_eq!(core::mem::size_of::<DynamicJacobian>(), 99 * 4);
+    }
+
     #[test]
     fn compact_gnss_transport_matches_full_matrix_products() {
         let mut values = [0.; 23];
