@@ -6,6 +6,7 @@
 
 use super::covariance::{Factor, NumericalError, Udu};
 use super::measurement::Geometry;
+use super::state::ErrorIndex as E;
 use stack_algebra::{Matrix, Vector};
 
 /// Continuous white-noise intensity: E[w(t) w(t')^T] = Q delta(t-t').
@@ -128,12 +129,12 @@ impl CalibrationPolicy {
 
     pub(crate) fn considered(self) -> [bool; 21] {
         let mut considered = [false; 21];
-        considered[9..12].fill(!self.accelerometer_correction);
-        considered[12..15].fill(!self.gyro_correction);
-        considered[15..18].fill(!self.mounting);
-        considered[18] = !self.time_offset;
-        considered[19] = !self.antenna_height;
-        considered[20] = !self.rear_axle_distance;
+        considered[E::ACCEL_CORRECTION..E::GYRO_CORRECTION].fill(!self.accelerometer_correction);
+        considered[E::GYRO_CORRECTION..E::MOUNT].fill(!self.gyro_correction);
+        considered[E::MOUNT..E::DELAY].fill(!self.mounting);
+        considered[E::DELAY] = !self.time_offset;
+        considered[E::HEIGHT] = !self.antenna_height;
+        considered[E::REAR_DISTANCE] = !self.rear_axle_distance;
         considered
     }
 }
