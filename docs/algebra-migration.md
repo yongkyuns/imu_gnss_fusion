@@ -142,3 +142,31 @@ See [the measured migration results](algebra-migration-performance.md) for
 object sizes, linked Cortex-M code, compiler stack frames, host timing, and the
 limits of those measurements. Fixed storage and zero-cost field access do not
 by themselves establish whole-application execution time or peak stack usage.
+
+## Compact prediction and observation work
+
+The deterministic prediction stores the computed 9-by-15 error Jacobian.
+The other twelve state rows are identity; the sampled IMU-input Jacobian
+is the six accelerometer/gyro correction columns of the same computed
+block. `Prediction::transition()` and `input_jacobian()` (also on
+`DensePrediction`) materialize the full matrices for reference tests
+and inspection. These replace the previous public dense fields. Runtime
+covariance propagation uses the compact block directly and preserves all
+prior factor columns, including correlations with the calibration states.
+
+The stored Jacobian coefficients decrease from 2,268 to 540 bytes per
+prediction or dense prediction (1,728 bytes of coefficient storage).
+This arithmetic comparison is not a measured peak stack or cycle reduction.
+GNSS observation transport uses one product for both the dynamic error and
+shared sample-noise derivatives. Process-noise quadrature retains one source
+response at a time and preserves the original node-major output column order.
+
+Matrix-view products use the shared `mul_into` API, with ordinary operators
+where an owned result is useful and in-place small transforms where the
+source and destination share a covariance block. The existing numerical
+reference fixtures and tolerances remain unchanged.
+
+The streaming queue/lifecycle layout, health and diagnostics compatibility,
+and constraint update cadence are separate from this mathematical cleanup.
+A lower constraint update rate changes measurement information and shared
+noise correlations and requires separate numerical and device validation.
