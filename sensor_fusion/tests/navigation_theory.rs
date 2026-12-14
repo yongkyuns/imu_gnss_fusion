@@ -118,7 +118,13 @@ fn single_precision_jacobians_match_independent_symbolic_derivatives() {
         let step = Prediction::new(&state, raw, dt).unwrap();
         state_close("Heun state", &step.end, get("end"));
         matrix("Phi", &step.transition(), get("transition"), 2e-6, 3e-6);
-        matrix("B", &step.input_jacobian(), get("input_jacobian"), 2e-8, 4e-6);
+        matrix(
+            "B",
+            &step.input_jacobian(),
+            get("input_jacobian"),
+            2e-8,
+            4e-6,
+        );
 
         let dense = step.dense(epoch).unwrap();
         state_close("dense state", &dense.state, get("dense"));
