@@ -138,11 +138,15 @@ impl NominalState {
         s.b_omega += Vector3::from_vector(*dx.segment_at::<3, { ErrorIndex::GYRO_CORRECTION }>());
         s.q_es = self
             .q_es
-            .corrected(Vector3::from_vector(*dx.segment_at::<3, { ErrorIndex::ATTITUDE }>()))
+            .corrected(Vector3::from_vector(
+                *dx.segment_at::<3, { ErrorIndex::ATTITUDE }>(),
+            ))
             .ok_or(ModelError::InvalidState)?;
         s.q_cs = self
             .q_cs
-            .corrected(Vector3::from_vector(*dx.segment_at::<3, { ErrorIndex::MOUNT }>()))
+            .corrected(Vector3::from_vector(
+                *dx.segment_at::<3, { ErrorIndex::MOUNT }>(),
+            ))
             .ok_or(ModelError::InvalidState)?;
         s.delay_s += *dx.at::<{ ErrorIndex::DELAY }, 0>();
         s.height_m += *dx.at::<{ ErrorIndex::HEIGHT }, 0>();
@@ -179,10 +183,14 @@ pub fn reset_jacobian(correction: &ErrorState) -> ErrorMatrix {
     let mut reset = Matrix::eye();
     reset
         .block_mut_at::<3, 3, { ErrorIndex::ATTITUDE }, { ErrorIndex::ATTITUDE }>()
-        .copy_from(&left_jacobian(correction.segment_at::<3, { ErrorIndex::ATTITUDE }>()));
+        .copy_from(&left_jacobian(
+            correction.segment_at::<3, { ErrorIndex::ATTITUDE }>(),
+        ));
     reset
         .block_mut_at::<3, 3, { ErrorIndex::MOUNT }, { ErrorIndex::MOUNT }>()
-        .copy_from(&left_jacobian(correction.segment_at::<3, { ErrorIndex::MOUNT }>()));
+        .copy_from(&left_jacobian(
+            correction.segment_at::<3, { ErrorIndex::MOUNT }>(),
+        ));
     reset
 }
 
