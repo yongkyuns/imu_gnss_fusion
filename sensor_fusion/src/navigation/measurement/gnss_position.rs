@@ -2,7 +2,14 @@
 use super::*;
 
 pub fn antenna_position(state: &NominalState, input: ImuInput, geometry: &Geometry) -> Model<3> {
-    let k = kinematics(state, input);
+    antenna_position_with_kinematics(state, geometry, &kinematics(state, input))
+}
+
+pub(super) fn antenna_position_with_kinematics(
+    state: &NominalState,
+    geometry: &Geometry,
+    k: &LeverKinematics,
+) -> Model<3> {
     let r = antenna_lever(state, geometry);
     let r_e = k.c_ec * r;
     let attitude = -skew(r_e.as_vector());
