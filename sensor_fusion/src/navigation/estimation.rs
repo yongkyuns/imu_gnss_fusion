@@ -16,8 +16,6 @@ use stack_algebra::covariance::{self, Conditioned};
 pub const MAX_BLOCK_ROWS: usize = 3;
 /// Joint scalar rows sharing one physical aperture: 3 + 3 + 2 + 2.
 pub const MAX_JOINT_ROWS: usize = 10;
-/// Compatibility name for the full joint observation capacity.
-pub const MAX_OBSERVATIONS: usize = MAX_JOINT_ROWS;
 
 /// Original physical observation block, independent of row ordering.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,7 +113,7 @@ impl UpdateDiagnostics {
 
 /// Correction before nominal-state injection and the rotation-error reset.
 #[derive(Clone, Copy, Debug)]
-pub struct Correction<const GAIN_COLUMNS: usize = MAX_OBSERVATIONS> {
+pub struct Correction<const GAIN_COLUMNS: usize = MAX_JOINT_ROWS> {
     /// Numerical result written directly into its final storage.
     pub estimate: Conditioned<ERROR_DIM, GAIN_COLUMNS>,
     pub diagnostics: UpdateDiagnostics,
@@ -548,7 +546,7 @@ mod tests {
         let posterior = result.estimate.covariance.to_covariance();
         for state in 0..ERROR_DIM {
             if ![0, 12, 15].contains(&state) {
-                for column in 0..MAX_OBSERVATIONS {
+                for column in 0..MAX_JOINT_ROWS {
                     assert_eq!(result.estimate.gain[(state, column)], 0.0);
                 }
                 assert_eq!(result.estimate.delta[state], 0.0);
@@ -661,7 +659,7 @@ mod tests {
             let mut considered = [false; ERROR_DIM];
             considered[state] = true;
             let result = condition(&mut example(), [None; 4], &considered).unwrap();
-            for column in 0..MAX_OBSERVATIONS {
+            for column in 0..MAX_JOINT_ROWS {
                 assert_eq!(result.estimate.gain[(state, column)], 0.0);
             }
             assert_eq!(result.estimate.delta[state], 0.0);
