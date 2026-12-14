@@ -9,99 +9,109 @@
   <a href="https://yongkyuns.github.io/imu_gnss_fusion/"><img src="https://img.shields.io/badge/Web%20demo-GitHub%20Pages-blue" alt="Web demo"></a>
 </p>
 
-IMU/GNSS Fusion is a Rust workspace for ground-vehicle inertial/GNSS navigation experiments. It contains an embedded-oriented fusion runtime, replay and simulation tools, synthetic trajectory generation, a browser visualizer, a `road_events` detector crate, and an iOS data-collection app.
+IMU/GNSS Fusion is a Rust navigation library and evaluation workspace for ground
+vehicles. It combines physical IMU interval measurements with GNSS position and
+velocity, estimates sensor mounting and calibration, and exposes the same
+navigation runtime to native tools, the browser, and an iOS collection app.
 
-- Web visualizer: [yongkyuns.github.io/imu_gnss_fusion](https://yongkyuns.github.io/imu_gnss_fusion/)
-- Documentation: [yongkyuns.github.io/imu_gnss_fusion/docs](https://yongkyuns.github.io/imu_gnss_fusion/docs/)
+**[Open the demo](https://yongkyuns.github.io/imu_gnss_fusion/)** ·
+**[Read the documentation](https://yongkyuns.github.io/imu_gnss_fusion/docs/)** ·
+**[Follow the demo guide](https://yongkyuns.github.io/imu_gnss_fusion/docs/tools/visualizer.html)**
 
-![Hosted replay workflow in the web visualizer](docs/_static/gifs/web-visualizer-workflow.gif)
+![Shared evaluation workspace with a synthetic trajectory, linked car-heading and mounting plots, and a timeline](docs/_static/screenshots/demo-workspace-dark.png)
 
-The browser visualizer is a wasm replay/simulation environment: it feeds hosted,
-local, or synthetic IMU/GNSS inputs through the Rust fusion runtime and
-`road_events`, then plots the resulting states, diagnostics, map traces, and
-events. The example above loads a hosted iOS drive, runs the replay, shows speed,
-attitude, bias, position, and map traces, then opens the Events tab and zooms and
-pans the timeline around detected road-event activity.
+The shared Rust workspace shown above uses a synthetic replay. The demo can
+also load hosted recordings and local CSVs. Hover a plot to move the shared
+timeline and route marker, click to pin a time, and press Esc to follow again.
+Keep a baseline, change the configuration, and export the selected plot samples
+with their applied settings. The
+[linked-inspection animation](docs/_static/gifs/demo-linked-inspection.gif)
+shows the shared controls in use.
 
 ## Navigation runtime
 
-The filter follows OAN sensor/car conventions and uses 21 local error coordinates:
-ECEF position/velocity, sensor attitude, additive IMU corrections, mounting,
-GNSS/IMU delay, antenna height and rear-axle distance. Prediction uses Heun RK2;
-observations share the physical IMU noise they reuse. A positive UDU factor stores
-covariance. The full joint gain propagates accepted observation information to
-all correlated estimated states; gyro-turn's ideal direct mounting sensitivity
-is to tilt.
+One navigation filter carries ECEF position and velocity, sensor attitude,
+additive accelerometer and gyro corrections, sensor-to-car mounting, GNSS/IMU
+time offset, antenna height, and rear-axle distance. The nominal state stores
+23 scalars, including two unit quaternions; covariance has 21 local error
+coordinates. Car axes are forward/right/down, and mounting `q_cs` maps sensor
+vectors into those axes. Local outputs use north/east/down coordinates.
 
-The runtime is allocation-free and uses fixed-size storage. Its default `std`
-feature selects the standard target math implementation. A `no_std` build must
-explicitly enable `portable-math`; see [math selection](docs/development/embedded-performance.md#explicit-math-selection). Global
-position and epochs retain double precision; local state and covariance use
-single precision. Construction supplies one hierarchical profile. Example
-parameters are not characterized production tuning.
+Prediction uses Heun RK2. Measurement models retain the physical IMU noise they
+share with prediction. Accepted observations are conditioned one scalar at a
+time with those shared correlations, followed by one state correction. The
+covariance is stored as a UDU factor. See the
+[navigation reference](docs/algorithms/navigation-filter.md) and
+[mathematical formulation](docs/navigation-filter-formulation.pdf) for the
+state, equations, assumptions, and numerical method.
 
-See [architecture](docs/architecture.md), the
-[navigation reference](docs/algorithms/navigation-filter.md), and the
-[complete formulation](docs/navigation-filter-formulation.pdf). Symbolic and
-synthetic checks are independent of production code generation:
+The core uses fixed-size storage without heap allocation. Position and absolute
+epochs retain double precision; local state and covariance use single precision.
+The default `std` feature selects standard target math. A `no_std` build selects
+`portable-math` explicitly; see
+[math selection](docs/development/embedded-performance.md#explicit-math-selection).
+
+Applications can provide a joint prior or use stationary gravity followed by
+informative IMU/GNSS motion for startup. Tilt and yaw readiness are separate,
+and both are required for coarse alignment completion. Sensor characterization,
+installation geometry, vehicle-motion assumptions, and target resource costs
+still need to be evaluated for the intended deployment.
+
+## Quick start
+
+Use a current stable Rust toolchain and run commands from the repository root:
 
 ```bash
-python -m pip install -r tools/navigation_validation/requirements.txt
-python tools/navigation_validation/verify.py --check --report target/navigation-validation.json
-cargo test -p sensor_fusion --test navigation_theory --locked
+cargo test -p sensor_fusion --locked
 ```
 
-These checks establish mathematical and numerical behavior under stated
-assumptions. Real sensor characterization, deployment motion qualification and
-target MCU cost remain separate measurements.
-
-## Quick Start
+Run a bundled synthetic scenario in the native visualizer:
 
 ```bash
-cargo build --workspace --locked
-cargo test --workspace --locked
-```
-
-Run the native visualizer on a generic replay directory:
-
-```bash
-cargo run --release -p fusion_tools --bin visualizer -- \
-  --generic-replay-dir /path/to/replay-dir
-```
-
-Run the native visualizer on a synthetic scenario:
-
-```bash
-cargo run --release -p fusion_tools --bin visualizer -- \
+cargo run --release -p fusion_tools --bin visualizer --locked -- \
   --synthetic-motion-def tools/motion_profiles/city_blocks_15min.scenario \
   --synthetic-noise low
 ```
 
-Build and serve the browser visualizer locally:
+Add `--profile-only` to evaluate without a window. For recorded data, replace the
+synthetic options with `--generic-replay-dir /path/to/replay-dir`; that directory
+must contain `imu.csv` and `gnss.csv` in the
+[replay format](docs/data-and-simulation.md).
 
-```bash
-cargo build -p fusion_tools --bin visualizer --release --features portable-math --target wasm32-unknown-unknown --locked
-wasm-bindgen --target web --out-dir web/pkg \
-  target/wasm32-unknown-unknown/release/visualizer.wasm
-python3 -m http.server --directory web 8080
-```
+The [quick-start guide](docs/quick-start.md) covers native prerequisites and
+runtime integration. The [browser hosting guide](web/README.md) gives the
+WebAssembly build commands and local server setup.
 
-Build the documentation site:
+## Workspace
+
+| Path | Purpose |
+| --- | --- |
+| `sensor_fusion/` | Allocation-free navigation filter, bounded `SensorFusion` streaming API, and production tests. |
+| `road_events/` | `no_std` streaming road-event detectors and trip statistics. |
+| `tools/` | Replay, simulation, reference comparisons, diagnostics, and the shared native/browser UI. |
+| `web/` | Static browser host, replay worker, configuration, and hosted recordings. |
+| `mobile/ios/` | iOS data collection, Rust FFI, recording, replay, and presentation. |
+| `docs/` | Technical reference, user guides, and the mathematical formulation. |
+
+Follow [architecture](docs/architecture.md) for component ownership and
+[codebase guide](docs/codebase-guide.md) to find the source behind a behavior.
+[API and conventions](docs/api-and-conventions.md) defines inputs, units,
+frames, output epochs, and errors.
+
+## Verification and documentation
+
+The project checks production code against independent mathematical fixtures,
+controlled synthetic cases, and committed recorded-data references. These
+establish different kinds of evidence; [Testing](docs/testing.md) explains the
+scope and commands.
+
+Build the documentation with warnings treated as errors:
 
 ```bash
 python -m pip install -r docs/requirements.txt
 sphinx-build -W --keep-going -b html docs target/docs-html
 ```
 
-## Workspace
-
-| Path | Purpose |
-| --- | --- |
-| `sensor_fusion/` | no-std navigation filter, bounded `SensorFusion` facade, positive UDU covariance, and production tests |
-| `road_events/` | no-std streaming road-event detectors and trip statistics |
-| `tools/` | `fusion_tools` crate for replay, simulation, diagnostics, synthetic generation, and native/wasm visualizer builds |
-| `web/` | static browser host for the wasm visualizer and hosted datasets; not a Rust crate |
-| `mobile/ios/` | iOS app, Rust FFI wrapper, recording/export tools |
-| `docs/` | Sphinx source, integrated algorithm notes, and documentation assets |
-
-See the [documentation site](https://yongkyuns.github.io/imu_gnss_fusion/docs/) for codebase navigation, API conventions, navigation and initialization details, road events, hosted datasets, visualizer workflows, iOS usage, and developer notes.
+The public site keeps the interactive demo at its root and the reference under
+`/docs/`. See [CI](docs/development/ci.md) for the shared build and publication
+pipeline.

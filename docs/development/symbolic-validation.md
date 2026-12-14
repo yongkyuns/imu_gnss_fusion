@@ -78,7 +78,7 @@ An additional independent finite-difference check covers the finite Earth-rate
 rotation transport with fixed nominal preintegration sensitivities. It checks
 six direction columns at four elapsed times and rejects the earlier expression
 that omitted that transport. This checks that formula; complete independent
-Rust-versus-reference parity for the Earth-coupled implicit acquisition
+Rust-versus-reference agreement for the Earth-coupled implicit acquisition
 covariance remains outside the current fixture.
 
 ## Theoretical comparisons
@@ -164,6 +164,15 @@ tilt information, and a rejected position block to remain visible in health
 when velocity and later IMU updates are accepted.
 
 ### Measured default results
+
+The numerical results and plots in this section were recorded with the startup
+fix in [revision `97a8290`](https://github.com/yongkyuns/imu_gnss_fusion/commit/97a82901187b2be75c3025cdab1dcc155522e341).
+They are retained as a historical comparison. Later algebra, covariance, and
+readiness changes can alter exact values and completion times. Run the
+recorded-data command in [Testing](../testing.md) for the current checkout;
+the owning tests define its acceptance bounds. In particular, current
+[coarse-alignment completion](../algorithms/initialization.md) requires
+independent tilt and yaw readiness.
 
 The covered-parking default replay initializes at **121.500 s**, reaches the
 configured mounting readiness criteria at **124.726 s**, and completes at

@@ -82,7 +82,7 @@ dependency graph contains no portable `libm` crate. It builds the explicit
 `portable-math` fallback on Cortex-M and retains
 these release profiles with the independent mathematical report. Timing on a
 shared runner is an observation, not a fixed pass/fail latency budget. Numerical
-parity, recording accuracy and finite-result checks remain required gates.
+agreement, recording accuracy and finite-result checks remain required gates.
 
 ## Data and site checks
 

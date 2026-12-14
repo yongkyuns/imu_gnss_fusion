@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="500" viewBox="0 0 960 500" role="img" aria-labelledby="title desc">
+  <title id="title">Coordinate transformations from the IMU to car, ECEF and local NED</title>
+  <desc id="desc">Sensor attitude q_es maps sensor coordinates to ECEF. Mounting q_cs maps sensor coordinates to car. Car attitude is derived as sensor attitude times inverse mounting. A fixed ECEF-to-NED rotation produces local output. Each arrow maps in the direction of travel.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#2563a6"/></marker>
+    <style>
+      text { font-family: Arial, Helvetica, sans-serif; fill: #172b43; }
+      .title { font-size: 25px; font-weight: 700; }
+      .label { font-size: 21px; font-weight: 700; }
+      .body { font-size: 17px; }
+      .note { font-size: 16px; fill: #455a70; }
+      .code { font-family: monospace; font-size: 18px; fill: #174e80; }
+      .box { fill: #fff; stroke: #b9cbdc; stroke-width: 1.5; }
+      .arrow { fill: none; stroke: #2563a6; stroke-width: 2.6; marker-end: url(#arrow); }
+    </style>
+  </defs>
+  <rect x="1" y="1" width="958" height="498" rx="16" fill="#f6f9fc" stroke="#d3dfe9"/>
+  <text x="32" y="40" class="title">Coordinates and rotation direction</text>
+  <text x="32" y="68" class="note">Each arrow changes the coordinates of the same physical vector.</text>
+
+  <rect class="box" x="32" y="198" width="202" height="96" rx="10"/>
+  <text class="label" x="52" y="231">Sensor · s</text>
+  <text class="body" x="52" y="259">Calibrated IMU axes</text>
+  <text class="note" x="52" y="282">Measured inputs</text>
+
+  <rect class="box" x="350" y="100" width="260" height="96" rx="10"/>
+  <text class="label" x="370" y="133">Car · c</text>
+  <text class="body" x="370" y="161">Forward · right · down</text>
+  <text class="note" x="370" y="184">Geometry and constraints</text>
+
+  <rect class="box" x="724" y="198" width="204" height="96" rx="10"/>
+  <text class="label" x="744" y="231">ECEF · e</text>
+  <text class="body" x="744" y="259">Earth-fixed axes</text>
+  <text class="note" x="744" y="282">Navigation state</text>
+
+  <rect class="box" x="350" y="370" width="260" height="96" rx="10"/>
+  <text class="label" x="370" y="403">Local NED · n</text>
+  <text class="body" x="370" y="431">North · east · down</text>
+  <text class="note" x="370" y="454">Fixed reporting frame</text>
+
+  <path class="arrow" d="M234 218H280V148H350"/>
+  <text class="code" x="192" y="118">q_cs</text>
+  <text class="note" x="192" y="141">Stored mounting</text>
+
+  <path class="arrow" d="M610 148H678V218H724"/>
+  <text class="body" x="660" y="118">Car attitude</text>
+  <text class="note" x="690" y="141">Derived</text>
+
+  <path class="arrow" d="M234 272H724"/>
+  <rect x="350" y="235" width="260" height="27" rx="5" fill="#f6f9fc"/>
+  <text class="code" x="480" y="253" text-anchor="middle">q_es · stored sensor attitude</text>
+  <text class="note" x="480" y="309" text-anchor="middle">Derived car attitude: q_es * inverse(q_cs)</text>
+
+  <path class="arrow" d="M826 294V418H610"/>
+  <text class="body" x="660" y="358">ECEF → NED</text>
+  <text class="note" x="660" y="382">Fixed at initialization</text>
+</svg>

@@ -1,0 +1,157 @@
+{
+  "name": "interval-conditioning",
+  "title": "One physical interval, one joint correction",
+  "description": "The prior and one physical IMU mean produce a nominal trajectory and predicted error factor. Available GNSS and constraint blocks share the same prior, IMU and drift noise columns. Each physical block is gated before its accepted scalar rows are conditioned, retaining previous innovation directions. One rotation-error reset and UDU compression precede one nominal-state injection and atomic commit.",
+  "output": "docs/_static/diagrams/interval-conditioning.svg",
+  "profile": "balanced",
+  "direction": "DOWN",
+  "edgeRouting": "ORTHOGONAL",
+  "layout": {
+    "originX": 24,
+    "originY": 24,
+    "columnSpacing": 52,
+    "rowSpacing": 54,
+    "nodeNode": 52,
+    "nodeNodeBetweenLayers": 54
+  },
+  "nodes": [
+    {
+      "id": "Prior",
+      "title": "Prior + one IMU mean",
+      "subtitle": [
+        "Same input in both Heun stages"
+      ],
+      "role": "input",
+      "row": 0,
+      "column": 0,
+      "width": 280,
+      "height": 86,
+      "titleSize": 18,
+      "subtitleSize": 14
+    },
+    {
+      "id": "Models",
+      "title": "Available observations",
+      "subtitle": [
+        "GNSS · rear-axle · gyro-turn"
+      ],
+      "role": "input",
+      "row": 0,
+      "column": 1,
+      "width": 280,
+      "height": 86,
+      "titleSize": 18,
+      "subtitleSize": 14
+    },
+    {
+      "id": "Prediction",
+      "title": "Predict state and error",
+      "subtitle": [
+        "Trajectory within the interval",
+        "Common noise source columns"
+      ],
+      "role": "core",
+      "row": 1,
+      "column": 0,
+      "width": 280,
+      "height": 86,
+      "titleSize": 18,
+      "subtitleSize": 14
+    },
+    {
+      "id": "Gate",
+      "title": "Build and gate each block",
+      "subtitle": [
+        "Same prior, IMU and drift sources",
+        "Reject: omit · Accept: contribute"
+      ],
+      "role": "process",
+      "row": 1,
+      "column": 1,
+      "width": 280,
+      "height": 86,
+      "titleSize": 18,
+      "subtitleSize": 14
+    },
+    {
+      "id": "Scalar",
+      "title": "Condition scalar rows",
+      "subtitle": [
+        "Retain earlier innovation directions",
+        "Accumulate one joint correction"
+      ],
+      "role": "core",
+      "row": 2,
+      "column": 0,
+      "width": 280,
+      "height": 86,
+      "titleSize": 18,
+      "subtitleSize": 14
+    },
+    {
+      "id": "Reset",
+      "title": "Reset and compress",
+      "subtitle": [
+        "Both rotation-error blocks",
+        "One UDU factorization"
+      ],
+      "role": "core",
+      "row": 3,
+      "column": 0,
+      "width": 280,
+      "height": 86,
+      "titleSize": 18,
+      "subtitleSize": 14
+    },
+    {
+      "id": "Commit",
+      "title": "Inject and commit",
+      "subtitle": [
+        "Nominal state · covariance · epoch",
+        "Commit only after success"
+      ],
+      "role": "input",
+      "row": 4,
+      "column": 0,
+      "width": 280,
+      "height": 86,
+      "titleSize": 18,
+      "subtitleSize": 14
+    }
+  ],
+  "edges": [
+    {
+      "to": "Prediction",
+      "from": "Prior"
+    },
+    {
+      "to": "Gate",
+      "from": "Models"
+    },
+    {
+      "to": "Gate",
+      "fromSide": "EAST",
+      "toSide": "WEST",
+      "dashed": true,
+      "from": "Prediction"
+    },
+    {
+      "to": "Scalar",
+      "from": "Prediction"
+    },
+    {
+      "to": "Scalar",
+      "fromSide": "SOUTH",
+      "toSide": "EAST",
+      "from": "Gate"
+    },
+    {
+      "to": "Reset",
+      "from": "Scalar"
+    },
+    {
+      "to": "Commit",
+      "from": "Reset"
+    }
+  ]
+}

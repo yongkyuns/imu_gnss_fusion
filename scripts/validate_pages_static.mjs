@@ -15,6 +15,7 @@ const MIME_TYPES = new Map([
   [".css", "text/css; charset=utf-8"],
   [".json", "application/json; charset=utf-8"],
   [".png", "image/png"],
+  [".gif", "image/gif"],
   [".svg", "image/svg+xml"],
   [".ico", "image/x-icon"],
   [".pdf", "application/pdf"],
@@ -124,6 +125,9 @@ async function validateFiles(siteDir, requireWasm, requireDocs, docsSourceDir) {
     if (!docsIndex.includes("math-overflow.js")) {
       throw new Error("docs/index.html does not load math-overflow.js");
     }
+    if (!docsIndex.includes("docs-media.js")) {
+      throw new Error("docs/index.html does not load docs-media.js");
+    }
 
     const staticDir = path.join(siteDir, "docs", "_static");
     if (!existsSync(staticDir)) {
@@ -143,11 +147,14 @@ async function validateDocsStaticAssets(staticDir) {
   const requiredAssets = [
     ["custom.css", "text"],
     ["math-overflow.js", "text"],
+    ["docs-media.js", "text"],
     ["logo.png", "png"],
-    ["titlebar.png", "png"],
-    ["diagrams/estimator-runtime-orthogonal.svg", "svg"],
     ["diagrams/overall-runtime-architecture.svg", "svg"],
-    ["screenshots/web-visualizer-overview.png", "png"],
+    ["diagrams/interval-conditioning.svg", "svg"],
+    ["diagrams/navigation-frames.svg", "svg"],
+    ["diagrams/navigation-startup.svg", "svg"],
+    ["screenshots/demo-workspace-dark.png", "png"],
+    ["gifs/demo-linked-inspection.gif", "gif"],
   ];
   for (const [relativePath, kind] of requiredAssets) {
     const filePath = path.join(staticDir, relativePath);
@@ -164,6 +171,9 @@ async function validateDocsStaticAssets(staticDir) {
     }
     if (kind === "svg" && !body.toString("utf8").includes("<svg")) {
       throw new Error(`docs/_static/${relativePath} does not look like an SVG file`);
+    }
+    if (kind === "gif" && !["GIF87a", "GIF89a"].includes(body.subarray(0, 6).toString("ascii"))) {
+      throw new Error(`docs/_static/${relativePath} is not a GIF file`);
     }
   }
 

@@ -1,18 +1,28 @@
-# Road Event Detector Formulation
+# Road event detector formulation
 
 `road_events` is a `#![no_std]` crate of independent streaming detectors. Each detector keeps small state, accepts timestamped vehicle-motion samples, and emits event intervals or point events.
 
 ## Signals And Units
 
-Inputs are vehicle-frame or scalar vehicle-motion quantities:
+Inputs are car-frame or scalar vehicle-motion quantities. The car frame $c$
+is forward, right, down, as defined in [frames and notation](frames.md).
+The replay adapter supplies these signals from the current navigation motion
+output; the detector crate can also accept equivalent signals from another
+caller.
 
 | Signal | Unit | Meaning |
 | --- | --- | --- |
 | `speed_mps` | m/s | nonnegative speed magnitude |
-| `forward_velocity_mps` | m/s | signed vehicle-frame forward velocity |
-| `vertical_accel_mps2` | m/s^2 | gravity-compensated vertical acceleration |
-| `lateral_accel_mps2` | m/s^2 | vehicle-frame lateral specific force / side-load |
-| `pitch_deg` | deg | vehicle pitch estimate |
+| `forward_velocity_mps` | m/s | signed car-forward velocity; negative in reverse |
+| `vertical_accel_mps2` | m/s² | gravity-compensated car-down acceleration |
+| `lateral_accel_mps2` | m/s² | car-right specific force, including bank effects |
+| `pitch_deg` | deg | car pitch; positive nose-up |
+
+The scalar symbols below refer to these channels. In particular, $a_z$ is the
+car-down linear acceleration and $f_y$ is the car-right component of corrected
+specific force. Keeping specific force distinct from gravity-compensated
+acceleration matters on a banked road. The detector's smoothing and thresholds
+belong to event interpretation; they are not filters on the navigation inputs.
 
 All detectors reject invalid timestamps or non-finite inputs. Large sample gaps are clipped or reset according to detector-specific configuration.
 

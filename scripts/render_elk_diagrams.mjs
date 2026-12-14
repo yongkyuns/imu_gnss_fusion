@@ -9,7 +9,7 @@ const elk = new ELK();
 
 const palette = {
   text: "#263238",
-  subtext: "#607D8B",
+  subtext: "#455A64",
   edge: "#6F7C84",
   dashed: "#8FA1AA",
   clusterFill: "#F7FAFC",
@@ -143,6 +143,8 @@ function nodeForSpec(node, spec) {
     role: node.role ?? "core",
     shape: node.shape ?? "box",
     group: node.group ?? null,
+    titleSize: node.titleSize,
+    subtitleSize: node.subtitleSize,
     width: node.width ?? 230,
     height: node.height ?? 68
   };
@@ -561,8 +563,8 @@ function drawNode(node) {
   }
 
   const lines = textLines(node);
-  const titleSize = node.shape === "chip" ? 14 : 17;
-  const subtitleSize = node.role === "note" ? 12 : 12;
+  const titleSize = node.titleSize ?? (node.shape === "chip" ? 14 : 17);
+  const subtitleSize = node.subtitleSize ?? 12;
   const lineHeights = lines.map((_, index) => index === 0 ? titleSize + 4 : subtitleSize + 3);
   const totalHeight = lineHeights.reduce((sum, value) => sum + value, 0);
   let cursorY = node.y + node.height / 2 - totalHeight / 2 + lineHeights[0] - 4;
@@ -600,8 +602,14 @@ function renderSvg(spec, graph) {
   const nodesById = new Map(graph.children.map((node) => [node.id, node]));
   const edgeSvg = graph.edges.map((edge) => drawEdge(edge, nodesById)).join("\n");
   const nodeSvg = graph.children.map(drawNode).join("\n");
+  const accessibleId = String(spec.name ?? "diagram").replace(/[^A-Za-z0-9_-]/g, "-");
+  const titleId = `${accessibleId}-title`;
+  const descriptionId = `${accessibleId}-description`;
+  const descriptionAttribute = spec.description ? ` aria-describedby="${descriptionId}"` : "";
+  const descriptionSvg = spec.description ? `\n  <desc id="${descriptionId}">${escapeXml(spec.description)}</desc>` : "";
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${Math.ceil(maxX)}" height="${Math.ceil(maxY)}" viewBox="0 0 ${Math.ceil(maxX)} ${Math.ceil(maxY)}" role="img" aria-label="${escapeXml(spec.title ?? spec.name)}">
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${Math.ceil(maxX)}" height="${Math.ceil(maxY)}" viewBox="0 0 ${Math.ceil(maxX)} ${Math.ceil(maxY)}" role="img" aria-labelledby="${titleId}"${descriptionAttribute}>
+  <title id="${titleId}">${escapeXml(spec.title ?? spec.name)}</title>${descriptionSvg}
   <defs>
     <marker id="arrow" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto" markerUnits="strokeWidth">
       <path d="M 0 0 L 9 4.5 L 0 9 z" fill="${palette.edge}"/>
@@ -609,7 +617,7 @@ function renderSvg(spec, graph) {
   </defs>
   <rect width="100%" height="100%" fill="white"/>
   <g font-family="Arial, sans-serif">
-    ${clusterSvg}
+${clusterSvg}
     ${edgeSvg}
     ${nodeSvg}
   </g>

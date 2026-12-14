@@ -1,53 +1,106 @@
 # Quick start
 
-## Runtime integration
+Start with the browser demo to inspect a complete run. Use the native tools for
+local recordings, and the Rust library when you are ready to integrate sensor
+streams into an application.
 
-Use one `SensorFusion` object per input stream. Production integrations should
-supply a characterized `Config` and a local joint prior through
-`SensorFusion::from_prior`. `with_config` provides the convenience stationary and
-heading bootstrap when its assumptions apply. Read
-[](api-and-conventions.md) before adapting timestamped sensor readings.
+## Replay and visualization
 
-Check `Update.error`, `Update.navigation_usable` and the solution's actual epoch.
-The stream is intentionally buffered by the configured latency. `end_trip()`
-flushes remaining intervals; it does not invent measurements across a pause.
-See [](runtime-state-and-persistence.md).
+Open the [demo](https://yongkyuns.github.io/imu_gnss_fusion/), select
+**Recording → Synthetic → City blocks**, choose **Low noise**, and select
+**Run evaluation**. The workspace shows a route with car-heading and mounting
+plots. Hover a plot to move the timeline and route marker; click to pin a time
+and press **Esc** to follow the pointer again.
+
+For a real recording, choose **Recording → Recorded data** and select a hosted
+trip. Optional reference traces help with comparison, but a recorded reference
+solution may itself be an estimate. Follow the
+[demo user guide](tools/visualizer.md) for loading local CSVs, selecting intervals,
+comparing settings, and exporting results.
 
 ## Build and verify
+
+Use a current stable Rust toolchain. Run these commands from a local checkout:
+
+```bash
+git clone https://github.com/yongkyuns/imu_gnss_fusion.git
+cd imu_gnss_fusion
+cargo test -p sensor_fusion --locked
+```
+
+This runs the core tests using the checked-in dependency lockfile. It does not
+need a graphics adapter or the native visualizer's system libraries.
+
+To build the native GUI on Ubuntu, the CI configuration installs `libudev-dev`
+and `pkg-config`; rendering also needs an available graphics backend. With the
+native dependencies installed, run a bundled scenario:
+
+```bash
+cargo run --release -p fusion_tools --bin visualizer --locked -- \
+  --synthetic-motion-def tools/motion_profiles/city_blocks_15min.scenario \
+  --synthetic-noise low
+```
+
+The command evaluates the scenario and opens the same Rust workspace UI used by
+the browser. Add `--profile-only` to print replay summaries without opening a
+window. To replay your own plain CSV directory instead:
+
+```bash
+cargo run --release -p fusion_tools --bin visualizer --locked -- \
+  --generic-replay-dir /path/to/replay-dir
+```
+
+Replace `/path/to/replay-dir` with a directory containing `imu.csv` and
+`gnss.csv`. See [Data and simulation](data-and-simulation.md) for their schema.
+Native recorded inputs are chosen at launch; in-app rerun is available for
+synthetic inputs.
+
+The broader developer checks are:
 
 ```bash
 cargo build --workspace --locked
 cargo test --workspace --locked
 ```
 
-Python is required only for independent symbolic/theoretical validation and
-documentation tooling. Ordinary Cargo tests use committed numerical fixtures.
+Python is required for independent symbolic validation and the documentation
+site, not ordinary Cargo builds or tests. [Testing](testing.md) describes the
+checks and what each one establishes.
 
-```bash
-python -m pip install -r tools/navigation_validation/requirements.txt
-python tools/navigation_validation/verify.py --check --report target/navigation-validation.json
-cargo test -p sensor_fusion --test navigation_theory --locked
-```
+## Runtime integration
 
-See [](testing.md) for the complete validation commands and their limits.
+Use one `SensorFusion` object for each independently timed IMU/GNSS input
+stream. Choose the startup path that matches what the application knows:
 
-## Replay and visualization
+| Starting information | Entry point |
+| --- | --- |
+| A valid joint state and covariance at a known epoch | `SensorFusion::from_prior` |
+| Stationary data followed by informative IMU/GNSS motion | `SensorFusion::with_config` with automatic initialization |
+| Known mounting and independent car heading | Configure those priors before startup; ordinary GNSS course at rest is insufficient. |
+| Caller already owns physical-interval and measurement scheduling | Use `NavigationFilter` directly. |
 
-Open the [hosted visualizer](https://yongkyuns.github.io/imu_gnss_fusion/) or run
-a native replay:
+Supply a characterized configuration for the sensors, installed geometry, and
+motion assumptions. The defaults are a starting profile for evaluation.
+[API and conventions](api-and-conventions.md) gives the typed input/output
+contract and [Initialization](algorithms/initialization.md) explains the startup
+requirements.
 
-```bash
-cargo run --release -p fusion_tools --bin visualizer -- \
-  --generic-replay-dir /path/to/replay-dir
-```
+Pass physical IMU interval means to `process_imu` and receiver fixes to
+`process_gnss`. Keep sensor axes, units, acquisition timestamps, and missing
+velocity components intact at the adapter boundary. Inspect `Update.error`,
+`Update.navigation_usable`, and the output's actual epoch: the configured
+buffering latency means that an output can precede the latest input arrival.
 
-Run a synthetic scenario:
+Use `motion()` when nominal output is enough and `solution()` when you also
+need transformed covariance. `end_trip()` flushes queued intervals; it cannot
+propagate through an unmeasured pause. See
+[Runtime state and persistence](runtime-state-and-persistence.md) for lifecycle
+and failure handling.
 
-```bash
-cargo run --release -p fusion_tools --bin visualizer -- \
-  --synthetic-motion-def tools/motion_profiles/city_blocks_15min.scenario \
-  --synthetic-noise low
-```
+## Next reading
 
-Field replay evaluates the chosen sensor/motion profile. It is separate from the
-controlled theoretical scenarios that check the filter equations.
+| Goal | Continue with |
+| --- | --- |
+| Understand the estimator before integrating it | [Filter overview](filter-algorithms.md), then [frames and notation](algorithms/frames.md) |
+| Find the code that owns a behavior | [Architecture](architecture.md) and [codebase guide](codebase-guide.md) |
+| Build the browser bundle locally | [Browser hosting instructions](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/web/README.md) |
+| Check a mathematical or numerical change | [Testing](testing.md) and [symbolic validation](development/symbolic-validation.md) |

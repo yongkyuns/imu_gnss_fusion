@@ -15,8 +15,10 @@ The app currently includes:
 
 ## Fusion Coordinates And Saved Mounts
 
-The Rust/Swift interface uses OAN frame names. `qCS` rotates sensor vectors into
-car forward/right/down coordinates. The core stores ECEF sensor attitude
+The Rust/Swift interface uses sensor axes `s`, car axes `c`
+(forward/right/down), and local axes `n` (north/east/down). Quaternions are
+scalar-first Hamilton values `[w, x, y, z]`. `qCS` rotates sensor vectors into
+car coordinates. The core stores ECEF sensor attitude
 `q_es`; the snapshot provides derived car attitude `qNC` for driving displays
 and motion analysis. Diagnostic local sensor attitude is derived as
 `qNS = qNC * qCS`. Gyro and specific-force correction offsets are added to raw

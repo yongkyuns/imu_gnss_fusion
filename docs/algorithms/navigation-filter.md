@@ -1,230 +1,494 @@
-# Navigation filter implementation
+(navigation-filter-implementation)=
+# Navigation filter
 
-The runtime estimates one joint inertial/GNSS navigation state. The
-{download}`mathematical paper <../navigation-filter-formulation.pdf>` provides
-the complete derivations. This page describes the baseline implemented in
-`sensor_fusion::navigation`.
+The filter answers two questions at every IMU interval: where did the sensor
+move, and how should the available observations change that estimate? Prediction
+advances one nominal state. The correction combines GNSS and valid vehicle
+constraints while retaining the errors they share with prediction.
+
+This is a loosely coupled, error-state extended Kalman filter: GNSS supplies a
+position/velocity solution, and the covariance describes small errors around
+nominal position, velocity, rotations and calibration values. The equations use
+[the site's frame and notation conventions](frames.md). The
+{download}`mathematical formulation <../navigation-filter-formulation.pdf>`
+contains the full derivative calculations.
+
+## One interval, one correction
+
+An input aperture is the physical time interval over which an IMU sample was
+measured. `NavigationFilter::step` processes one nonoverlapping aperture:
+
+1. Predict the end state using its measured mean specific force and angular rate.
+2. Evaluate GNSS at its acquisition time and valid vehicle constraints over the
+   interval, using that same predicted trajectory.
+3. Check each physical observation block against its predicted uncertainty.
+4. Accumulate accepted scalar innovations into one error correction.
+5. Apply the correction once, reset rotation-error coordinates and retain the
+   resulting covariance.
+
+A scalar innovation is the part of one residual that has not already been
+explained by earlier accepted residuals. Processing scalar innovations saves
+work without treating correlated measurements as independent. The nominal
+trajectory stays fixed until the complete correction is ready.
 
 ## State
 
-| Zero-based error indices | Quantity | Expression frame / units |
-| --- | --- | --- |
-| 0–2 | IMU position error | ECEF, m |
-| 3–5 | IMU velocity error | ECEF, m/s |
-| 6–8 | Sensor attitude left error | ECEF, rad |
-| 9–11 | Accelerometer additive correction | Sensor, m/s² |
-| 12–14 | Gyro additive correction | Sensor, rad/s |
-| 15–17 | Mounting left error | Car, rad |
-| 18 | GNSS-to-IMU time offset | s |
-| 19 | Antenna height above IMU | m |
-| 20 | Rearward IMU-to-rear-axle distance | m |
+The nominal state is
 
-The two rotations use unit quaternions, giving 23 nominal scalars. The
-covariance retains all cross-blocks. Mounting and lengths are uncertain
-constants; their uncertainty is not replaced with artificial process noise.
-The selected correction and clock models have constant conditional means and
-characterized random-walk intensities.
+$$
+\tilde{\mathbf z}=\operatorname{col}\bigl(
+\tilde{\mathbf x}^e,\tilde{\mathbf v}^e,
+\breve{\mathbf q}_{\tilde e s},
+\hat{\mathbf b}_f,\hat{\mathbf b}_\omega,
+\breve{\mathbf q}_{\tilde c s},\hat\tau,\hat h_A,\hat\ell_R
+\bigr).
+$$
+
+Each quaternion stores four scalars but has three local rotation-error
+coordinates. The result is **23 nominal scalars and 21 error coordinates**.
+The following indices are zero based, as in Rust; the paper lists the same
+ordering with one-based indices.
+
+| Error indices | Error quantity | Frame / units | Nominal field |
+| --- | --- | --- | --- |
+| 0–2 | $\delta\mathbf x^e$ | ECEF, m | `x_e` |
+| 3–5 | $\delta\mathbf v^e$ | ECEF, m/s | `v_e` |
+| 6–8 | $\boldsymbol\psi_{e\tilde e}$ | ECEF left rotation, rad | `q_es` |
+| 9–11 | $\delta\mathbf b_f$ | Sensor, m/s² | `b_f` |
+| 12–14 | $\delta\mathbf b_\omega$ | Sensor, rad/s | `b_omega` |
+| 15–17 | $\boldsymbol\psi_{c\tilde c}$ | Car left rotation, rad | `q_cs` |
+| 18 | $\delta\tau$ | s | `delay_s` |
+| 19 | $\delta h_A$ | m, positive upward | `height_m` |
+| 20 | $\delta\ell_R$ | m, positive rearward | `rear_distance_m` |
+
+The covariance retains every cross-block. For example, uncertainty in mounting
+can be correlated with sensor attitude, so a mounting-sensitive observation
+can affect both. Mounting and installed lengths are uncertain constants with
+zero process noise. The additive corrections and clock offset have constant
+predicted means and configured random-walk driving intensities.
 
 ## Prediction
 
-The ECEF equations use sensor attitude directly:
+### ECEF mechanization
+
+The sensor-to-ECEF attitude rotates corrected specific force into the navigation
+frame. The nominal equations are
 
 $$
-\dot x^e=v^e,\qquad
-\dot v^e=-2[\omega_{ie}^e\times]v^e+g^e(x^e)+C_{es}\widehat f_s.
+\dot{\tilde{\mathbf x}}^e=\tilde{\mathbf v}^e,
 $$
 
-The effective J2 gravity model includes centrifugal acceleration once. Its
-analytic position derivative uses the same gravity model. Evaluation uses
-single-precision normalized radius and unit vectors, avoiding large powers of
-Earth radius. Global ECEF position remains double precision. Sensor attitude
-includes both measured inertial angular rate and Earth rotation.
+$$
+\dot{\tilde{\mathbf v}}^e
+=-2[\boldsymbol\omega_{ie}\times]\tilde{\mathbf v}^e
++\mathbf g^e(\tilde{\mathbf x}^e)
++\mathbf C_{\tilde e s}\hat{\mathbf f}_s,
+$$
 
-`Prediction::new` evaluates normalized Heun RK2. Its two stages share the same
-physical interval-mean input. `transition` and `input_jacobian` are analytic
-chain-rule derivatives of that exact map, including calibration compensation,
-quaternion lifts/projections and both stage normalizations. Sparse directional
-matrix products avoid storing dense 23-by-23 ambient matrices.
+$$
+\dot{\breve{\mathbf q}}_{\tilde e s}
+=\tfrac12\left(
+\breve{\mathbf q}_{\tilde e s}*\breve{\hat{\boldsymbol\omega}}_{is}
+-\breve{\boldsymbol\omega}_{ie}*\breve{\mathbf q}_{\tilde e s}
+\right).
+$$
 
-`Prediction::dense` evaluates the normalized Heun dense extension within the
-same aperture and returns its state, transition, shared-input derivative and
-time derivative. No numerical derivative or symbolic package is used at runtime.
+A breve over an angular-rate vector denotes its pure quaternion, with zero
+scalar component. The first quaternion product integrates the measured
+inertial rate; the second accounts for Earth's rotating axes. Mounting does
+not enter these dynamics: the filter propagates sensor attitude directly and
+uses mounting when predicting car-frame observations.
+
+The effective gravity $\mathbf g^e$ includes the J2 correction for Earth's
+shape and centrifugal acceleration. Its analytic position derivative
+$\mathbf\Gamma$ uses the same model, so centrifugal acceleration is included
+once in both the nominal equations and their linearization. Global position
+uses `f64`; gravity is evaluated with normalized radius and unit-vector
+expressions in `f32` to avoid large intermediate powers of Earth radius.
+
+### The two-stage discrete map
+
+Let $h=t_{k+1}-t_k$, let $\tilde{\mathbf u}_k$ contain the interval-mean
+measurements, and let $\mathcal N$ normalize both quaternion blocks. Heun RK2
+uses one trial endpoint and then averages the two derivatives:
+
+$$
+\begin{aligned}
+\mathbf k_0&=\mathbf f(\tilde{\mathbf z}_k,\tilde{\mathbf u}_k),\\
+\tilde{\mathbf z}_E&=\mathcal N(\tilde{\mathbf z}_k+h\mathbf k_0),\\
+\mathbf k_1&=\mathbf f(\tilde{\mathbf z}_E,\tilde{\mathbf u}_k),\\
+\tilde{\mathbf z}_{k+1}^-&=
+\mathcal N\!\left(\tilde{\mathbf z}_k+\tfrac h2(\mathbf k_0+\mathbf k_1)\right).
+\end{aligned}
+$$
+
+Both stages use the **same physical sample**. They are not two independent
+measurements. State-dependent IMU compensation and quaternion normalization
+are part of the differentiated map.
+
+`Prediction::transition()` returns its $21\times21$ local-error derivative
+$\boldsymbol\Phi$. `Prediction::input_jacobian()` returns the
+$21\times6$ derivative $\mathbf B$ with respect to the shared IMU mean noise.
+They are analytic derivatives of this exact discrete map. For example, the
+left attitude error produces
+
+$$
+\delta(\mathbf C_{es}\mathbf f_s)
+=-[\mathbf C_{\tilde e s}\hat{\mathbf f}_s\times]
+  \boldsymbol\psi_{e\tilde e}
++\mathbf C_{\tilde e s}\delta\mathbf b_f
++\mathbf C_{\tilde e s}\boldsymbol\nu_f.
+$$
+
+The negative cross-product block follows from the left rotation definition;
+it is not a sign selected independently by the measurement model.
+
+### Compact derivatives and interior epochs
+
+Production prediction stores only the nonzero dynamic blocks:
+
+| Stored block | Shape | Depends on |
+| --- | --- | --- |
+| Position | $3\times12$ | Initial position, velocity, sensor attitude and accelerometer correction. |
+| Velocity | $3\times15$ | Those quantities plus gyro correction. |
+| Sensor attitude | $3\times6$ | Initial sensor attitude and gyro correction. |
+
+The remaining twelve transition rows are identity. Input derivatives reuse the
+corresponding correction columns because raw input and additive correction enter
+the same compensated channel. These are exact structural properties of the
+selected Heun map; small nonzero coefficients are not discarded.
+
+The hot path multiplies these compact blocks directly into covariance factors.
+The public derivative methods materialize full matrices for inspection and
+tests. Measurement models retain explicit `Model<M>.h` and `.d` matrices for
+the complete 21 state-error and six input-noise coordinates.
+
+`Prediction::dense(offset_s)` evaluates the normalized Heun extension inside
+the same aperture. It provides the state, time derivative and derivative
+accessors at that offset. GNSS therefore observes the predicted antenna at its
+physical epoch, even when that epoch falls between IMU endpoints.
 
 ## Observations
 
-| Model | Predicted quantity | Additional structure |
+All position and velocity state variables refer to the IMU. A rigid lever arm
+moves that prediction to the point actually observed. Using the geometry from
+[Frames and notation](frames.md#geometry-and-time-signs), define
+
+$$
+\hat{\boldsymbol\omega}_{ec}^{c}
+=\mathbf C_{\tilde c s}
+\left(\hat{\boldsymbol\omega}_{is}
+-\mathbf C_{\tilde e s}^{\mathsf T}\boldsymbol\omega_{ie}\right),
+\qquad
+\hat{\mathbf v}_I^c
+=\mathbf C_{\tilde c s}\mathbf C_{\tilde e s}^{\mathsf T}
+ \tilde{\mathbf v}^e.
+$$
+
+The Earth-rate subtraction makes the lever velocity Earth relative.
+$\mathbf E_N=[\mathbf e_2\ \mathbf e_3]^{\mathsf T}$ selects car-right/down
+components, and $\mathbf E_T=[\mathbf e_1\ \mathbf e_2]^{\mathsf T}$ selects
+forward/right angular-rate components.
+
+| Model | Prediction | Meaning |
 | --- | --- | --- |
-| `measurement::antenna_position` | $x^e+C_{ec}r_A^c$ | Mounting and antenna-height sensitivity. |
-| `measurement::antenna_velocity` | $v^e+C_{ec}(\omega_{ec}^c\times r_A^c)$ | Earth-relative gyro rate and shared gyro noise. |
-| `measurement::rear_axle_velocity` | Lateral/vertical components of $C_{ce}v^e+\omega_{ec}^c\times r_R^c$ | Constraint at the rear axle, including longitudinal distance. |
-| `measurement::gyro_turn` | Forward/right components of $\omega_{ec}^c$ | Small transverse body-rate assumption; direct mounting-tilt sensitivity in an ideal vertical-axis turn. |
-| `measurement::gravity_initialization` | $g^e+C_{es}(\bar f_s+b_f)$ | One validated stationary likelihood for a supplied local prior. |
+| Antenna position | $\tilde{\mathbf x}^e+\mathbf C_{\tilde e\tilde c}\mathbf r_A^c$ | Where the receiver antenna is, including its offset from the IMU. |
+| Antenna velocity | $\tilde{\mathbf v}^e+\mathbf C_{\tilde e\tilde c}(\hat{\boldsymbol\omega}_{ec}^{c}\times\mathbf r_A^c)$ | IMU velocity plus motion caused by the rotating antenna lever. |
+| Rear-axle velocity | $\mathbf E_N(\hat{\mathbf v}_I^c+\hat{\boldsymbol\omega}_{ec}^{c}\times\mathbf r_R^c)$ | Approximately zero lateral/vertical velocity at the rear-axle point. |
+| Gyro turn | $\mathbf E_T\hat{\boldsymbol\omega}_{ec}^{c}$ | Approximately zero transverse car body rate during qualified turns. |
+| Startup gravity | $\mathbf g^e+\mathbf C_{\tilde e s}(\bar{\tilde{\mathbf f}}_s+\hat{\mathbf b}_f)$ | One stationary likelihood for a supplied local prior. |
 
-Each model supplies its value, full 21-column state Jacobian and six-column
-sample-noise Jacobian. The physical gyro-turn model includes gyro-correction
-sensitivity and the Earth-rate sensor-attitude term. It is not truncated to
-mounting columns. All accepted observations can update correlated estimated
-states through the joint covariance.
+Each model owns its value, state Jacobian $\mathbf H$ and direct IMU-noise
+Jacobian $\mathbf D_I$. Direct gyro use in antenna velocity, rear-axle velocity
+and gyro turn is included in both the physical derivative and the common noise
+factor. Startup gravity is not a recurring observation during navigation.
 
-### Partial GNSS velocity
+### Vehicle constraints
 
-The antenna-velocity model remains three-dimensional. A receiver that supplies
-only horizontal velocity observes its north/east projection. If $P_v$ contains
-the first two rows of $C_{ne}$, the selected observation is formed with
+The rear-axle constraint is often called a **nonholonomic constraint (NHC)**.
+It models the small transverse velocity of a rolling vehicle at the selected
+rear-axle point. Constraining the IMU's transverse velocity to zero would omit
+its motion about that point during a turn.
+
+The gyro-turn model assumes small transverse **body angular rates**. It does
+not force Euler roll to zero, and a steady banked turn can violate it. In an
+ideal vertical-axis turn with rate $\omega_c$, its direct mounting block is
 
 $$
-T_m=\operatorname{diag}(I_3,P_v),\qquad
-r'=T_m r,\quad H'=T_m H,\quad D'=T_m D.
+\mathbf H_{T,\psi_{c\tilde c}}
+=\begin{bmatrix}0&\omega_c&0\\-\omega_c&0&0\end{bmatrix}.
 $$
 
-The same row projection applies to the transported prior factor, shared IMU
-factor, continuous latent-drive factor and receiver-noise factor. With a full
-source covariance, the selected covariance is $T_m R T_m^T$; callers can instead
-supply that measured marginal directly. The core covariance contract uses
-ECEF position followed by the selected velocity coordinates.
+This explains why turns directly inform the two mounting-tilt coordinates and
+why rest does not. The complete model also includes gyro-correction and
+Earth-rate sensor-attitude terms. The accepted joint correction can reach
+other estimated coordinates through covariance; see [](observability.md).
 
-Three-dimensional velocity uses $P_v=I_3$. An unavailable velocity observation
-contributes no velocity rows. Missing down velocity is never replaced by a
-zero-velocity observation, and horizontal innovation editing uses two degrees
-of freedom. This is a linear selection of the same physical antenna model,
-including lever-arm and delay sensitivities.
+A valid constraint is integrated using the same two Heun stages as prediction.
+For either family $X$, the prediction and residual are
 
-### Motion constraints
+$$
+\hat{\mathbf a}_{X,k}
+=\tfrac h2\bigl(\hat{\mathbf h}_{X,0}+\hat{\mathbf h}_{X,1}\bigr),
+\qquad
+\Delta\mathbf y_{X,k}=-\hat{\mathbf a}_{X,k}.
+$$
 
-Velocity and gyro-turn constraints are integrated with the same two Heun stages
-as prediction. Their state and input derivatives include the stage dependence.
-An invalid constraint contributes no rows. There is no recurring zero-roll
-observation, arbitrary accelerometer leveling during motion, or hidden
-measurement decimation.
+The derivatives include each stage's dependence on the initial state and shared
+input. An invalid constraint contributes no rows. The baseline processes active
+constraints at the raw interval cadence; it has no independent pseudo-measurement
+rate setting. The sustained-turn qualification window selects applicability;
+it does not replace raw observation samples with a smoothed input.
+
+### GNSS time and partial velocity
+
+The residual clock convention is $t_m=t_g-\hat\tau$. Position and velocity
+predictions are evaluated at $t_m$ on the dense trajectory. Their timing column
+is
+
+$$
+\mathbf H_{X,\tau}=-\frac{d\hat{\mathbf h}_X(t)}{dt}\bigg|_{t=t_m}.
+$$
+
+The derivative includes antenna lever motion. Reusing the IMU's colocated
+velocity or acceleration would omit those terms.
+
+The antenna-velocity model is three dimensional, but only measured directions
+enter the correction. For horizontal NED velocity, let $\mathbf P_v$ contain
+the north and east rows of the ECEF-to-NED rotation at the fix. The row selection
+$\mathbf T_m=\operatorname{diag}(\mathbf I_3,\mathbf P_v)$ applies to the
+residual and **every** corresponding Jacobian/noise factor. A full source
+covariance transforms as $\mathbf T_m\mathbf R\mathbf T_m^{\mathsf T}$.
+
+| Velocity input | Accepted velocity coordinates |
+| --- | --- |
+| Three dimensional | Three ECEF coordinates after frame conversion. |
+| Horizontal | North and east only; down is unobserved. |
+| Unavailable | No velocity rows; position can still be used. |
+
+Missing velocity is not a measured zero. The core covariance is expressed in
+ECEF position followed by the selected velocity coordinates. The
+[API reference](../api-and-conventions.md#partial-receiver-velocity) describes
+how to supply those covariances.
 
 ## Common covariance factor
 
-For one physical aperture, form endpoint and residual factors with common
-columns:
+The same gyro error affects propagated attitude, antenna lever velocity and
+vehicle constraints. Treating each use as a new independent error would count
+the available information incorrectly. The implementation instead gives each
+physical error source one set of columns shared by all affected quantities.
+
+Let $\mathbf L_0\mathbf L_0^{\mathsf T}=\mathbf P_k$ and
+$\mathbf W\mathbf W^{\mathsf T}=\mathbf Q_I/h$. Endpoint error and residuals
+have the joint factor
 
 $$
-\begin{bmatrix}L_e\\L_y\end{bmatrix}
+\begin{bmatrix}\mathbf L_e\\\mathbf L_y\end{bmatrix}
 =
 \begin{bmatrix}
-\Phi L_0&BW&N_e&0\\
-A_yL_0&D_yW&N_y&V
+\boldsymbol\Phi\mathbf L_0 & \mathbf B\mathbf W & \mathbf N_e & \mathbf0\\
+\mathbf A_y\mathbf L_0 & \mathbf D_y\mathbf W & \mathbf N_y & \mathbf V
 \end{bmatrix}.
 $$
 
-The columns represent the prior, the one shared IMU sample, continuous
-bias/clock drift and independent receiver/constraint errors. Shared gyro noise
-appears in prediction, antenna velocity, rear-axle velocity and gyro-turn through
-those same columns. Adding a separate copy to each measurement covariance would
-change the stochastic model.
+| Column group | Physical source |
+| --- | --- |
+| $\mathbf L_0$ | The complete joint prior, including calibration cross-covariances. |
+| $\mathbf W$ | The six errors of this one physical IMU mean. |
+| $\mathbf N_e,\mathbf N_y$ | Shared continuous correction and clock drift over the interval. |
+| $\mathbf V$ | Independent receiver and characterized constraint errors. |
 
-Continuous latent-drive factors use midpoint dynamics and positive two-node
-quadrature. The integration is partitioned at an interior GNSS acquisition epoch.
-Noise after that epoch cannot affect that observation, including clock drift.
-GNSS timing sensitivity includes the time derivative of the actual antenna
-prediction on the dense trajectory, not a colocated velocity approximation.
+Multiplying a factor by its transpose gives its covariance:
+
+$$
+\mathbf P^-=\mathbf L_e\mathbf L_e^{\mathsf T},\qquad
+\mathbf C_{ey}=\mathbf L_e\mathbf L_y^{\mathsf T},\qquad
+\mathbf S=\mathbf L_y\mathbf L_y^{\mathsf T}.
+$$
+
+The factor's columns are temporary noise coordinates, not additional estimated
+states. The maximum production factor has 65 columns: 21 prior, six IMU,
+28 drift-quadrature, six receiver and four constraint columns. Without a
+receiver, the implementation uses a smaller 45-column capacity. Active column
+counts also reflect which constraints and drift sources are present.
+
+Continuous drift uses midpoint dynamics and positive two-node quadrature. An
+interior GNSS epoch partitions the interval so drift after acquisition cannot
+affect that observation. This also preserves the correct clock-drift timing
+sensitivity. These factors approximate the continuous driving process to the
+order described in the paper; no numerical differentiation runs in production.
 
 ## Joint correction
 
-Physical observation blocks are edited by their squared Mahalanobis innovation.
-After rejected blocks are removed, every estimated state coordinate uses the
-same complete set of accepted residuals:
+### Check each physical block
+
+Statistical editing tests an observation against its predicted distribution.
+For a block $J$, the normalized innovation squared is
 
 $$
-C_{ey}=L_eL_y^T,\qquad S=L_yL_y^T,\qquad K=C_{ey}S^{-1}.
+\gamma_J=
+\Delta\mathbf y_J^{\mathsf T}\mathbf S_{JJ}^{-1}\Delta\mathbf y_J.
 $$
 
-The runtime evaluates this joint correction as a sequence of orthogonal scalar
-innovations, without forming an inverse. For a remaining observation row $a$
-with residual $r$, the scalar variance and gain are
+Factor-based solves evaluate this quantity without forming an inverse.
+GNSS position, GNSS velocity, rear-axle velocity and gyro turn have separate
+gates. Each gate uses the original block covariance and residual before any
+earlier scalar innovations are applied. A rejected block contributes no rows;
+other valid blocks and prediction can proceed.
+
+The largest physical gate has three rows, so `MAX_BLOCK_ROWS` is 3. With full
+GNSS and both constraints, ten residual coordinates may contribute to a step,
+but the runtime does not assemble a ten-row joint observation or gain matrix.
+`ObservationBlock<C, M>` holds one physical block; accepted innovation
+directions are retained only as needed to account for correlation with later
+blocks.
+
+### Condition one scalar innovation at a time
+
+The complete accepted joint gain is mathematically
 
 $$
-s=aa^T,\qquad k=L_ea^T/s.
+\mathbf K=\mathbf C_{ey}\mathbf S^{-1}.
 $$
 
-The accumulated correction increases by $kr$, and the error factor becomes
-$L_e-ka$. Each remaining observation row $b$ is projected against $a$;
-its residual receives the same projection. A second projection pass reduces
-single-precision loss of orthogonality. These operations retain the common
-noise columns; correlated observations are not treated as independent physical
-measurements. All block gates use the original joint distribution before the
-scalar sequence starts. The public inspection API can also return the equivalent
-gain in the original residual coordinates; the runtime omits that unused matrix.
-
-There are no measurement-type or alignment-phase gain masks. A gyro-turn
-observation can update any estimated state whose cross-covariance with that
-residual is nonzero. A zero direct Jacobian column does not imply a zero gain
-row, and neither a nonzero gain nor reduced covariance establishes separate
-physical observability. See [](observability.md).
-
-An explicit considered-parameter policy can hold a selected calibration mean
-fixed. This zeros that complete gain row for every observation while retaining
-its uncertainty, cross-covariances and physical measurement sensitivities.
-Estimated coordinates continue to use the full accepted joint gain. Coarse
-alignment is lifecycle metadata and does not alter these equations.
-
-Using the gain actually applied to the mean, the posterior error factor is
+`ScalarConditioner` computes the same correction through scalar projections.
+After projecting an observation row against earlier accepted directions, let
+its factor row be $\mathbf a$ and its remaining residual be $r$. Then
 
 $$
-L_{\mathrm{err}}=L_e-KL_y.
+s=\mathbf a\mathbf a^{\mathsf T},\qquad
+\mathbf k=\mathbf L_e\mathbf a^{\mathsf T}/s,
 $$
 
-Both quaternion corrections are injected on the left. The full reset matrix
-$J$ transforms this factor, including both complete three-dimensional rotation
-blocks. The reset acts directly on $L_{\mathrm{err}}$ before its single final
-compression. The stored covariance is a unit-upper/diagonal factorization
-of $JL_{\mathrm{err}}L_{\mathrm{err}}^TJ^T$.
+$$
+\widehat{\delta\mathbf z}\leftarrow
+\widehat{\delta\mathbf z}+\mathbf k r,\qquad
+\mathbf L_e\leftarrow\mathbf L_e-\mathbf k\mathbf a.
+$$
 
-`Udu` obtains nonnegative pivots from positive sums in the rectangular factor.
-Reverse modified Gram–Schmidt with a second projection pass reduces loss of
-orthogonality in single precision. Compensated dot products use four independent
-accumulators for longer rows. Exact zero source columns are removed; small
-nonzero directions are retained. Triangular solves evaluate physical-block
-gate statistics without matrix inversion.
-An invalid or unrepresentable numerical result is reported; the implementation
-does not repair it by clipping eigenvalues or adding unexplained variance.
+Later residuals and factor rows receive matching projections against that
+innovation. Reorthogonalization reduces the loss of orthogonality in `f32`.
+All rows still refer to the same prior and physical noise columns. Scalar
+processing therefore preserves receiver position/velocity correlation and
+shared IMU/process noise.
+
+There are no measurement-type or alignment-phase gain masks. Every estimated
+coordinate uses its complete covariance with the accepted observations. An
+explicit `CalibrationPolicy` can instead hold a calibration mean fixed while
+retaining its uncertainty and cross-covariances. This is a *considered parameter*:
+its complete gain row is zero for every observation, rather than its
+measurement sensitivity being removed.
+
+The public `condition` inspection API can return the gain in the original
+residual coordinates. Production uses the streamed blocks and does not compute
+that unused matrix.
+
+### Inject once and reset rotation errors
+
+For the gain actually applied, the posterior error factor before rotation reset
+is
+
+$$
+\mathbf L_{\mathrm{err}}=\mathbf L_e^- -\mathbf K\mathbf L_y.
+$$
+
+The correction is added to Euclidean quantities and left-multiplied into both
+quaternions. The rotation-error coordinates must then follow that changed
+nominal attitude. For either injected rotation vector $\mathbf a$, the reset
+uses the full left Jacobian
+
+$$
+\mathbf J_l(\mathbf a)
+=\mathbf I
++\frac{1-\cos\|\mathbf a\|}{\|\mathbf a\|^2}[\mathbf a\times]
++\frac{\|\mathbf a\|-\sin\|\mathbf a\|}{\|\mathbf a\|^3}
+ [\mathbf a\times]^2,
+$$
+
+with its continuous limit at zero. Insert these two $3\times3$ blocks into an
+otherwise identity reset $\mathbf J$. The stored covariance is
+
+$$
+\mathbf P^+
+=(\mathbf J\mathbf L_{\mathrm{err}})
+ (\mathbf J\mathbf L_{\mathrm{err}})^{\mathsf T}
+=\mathbf U\mathbf D\mathbf U^{\mathsf T}.
+$$
+
+Here $\mathbf U$ is unit upper triangular and $\mathbf D$ is diagonal. Its
+nonnegative entries are factor pivots, not the marginal state variances; those
+come from the diagonal of the reconstructed $\mathbf P^+$.
+
+`ScalarConditioner::finish` applies this reset to the factor and performs one
+final UDU compression. `NavigationFilter::step` commits the corrected state and
+covariance together after all calculations succeed. The UDU backend uses
+positive sums and reorthogonalized reverse modified Gram–Schmidt; it avoids a
+subtractive dense covariance update. An invalid numerical result is reported,
+without eigenvalue clipping or arbitrary diagonal noise.
 
 ## Noise and rate semantics
 
-`SpectralDensity<N>` denotes a continuous covariance intensity.
-`MeasurementCovariance<N>` denotes a covariance of one physical measurement.
-The types have separate constructors and uses.
+`SpectralDensity<N>` stores a continuous covariance intensity.
+`MeasurementCovariance<N>` stores covariance for one physical measurement.
+Neither constructor accepts a standard deviation in place of a variance or
+performs an unspecified sensor-data-sheet conversion.
 
 | Quantity | Covariance used |
 | --- | --- |
-| White IMU mean over duration $h$ | $Q_I/h$ |
-| Integrated white constraint over $h$ | $\mathcal R h$ |
-| The same constraint expressed as an average | $\mathcal R/h$, with every residual/factor row divided by $h$ |
-| Bias random-walk increment | Integral of the characterized driving intensity through the dynamics |
-| One GNSS receiver solution | Supplied per-fix covariance, including correlations; no inter-fix scaling |
+| White IMU mean over duration $h$ | $\mathbf Q_I/h$ |
+| Integrated white constraint over $h$ | $\boldsymbol{\mathcal R}h$ |
+| The same constraint expressed as an average | $\boldsymbol{\mathcal R}/h$, after dividing the residual and every factor row by $h$ |
+| Bias/clock random-walk increment | Driving intensity integrated through the dynamics |
+| One GNSS solution | Supplied per-fix covariance, including correlations; no inter-fix scaling |
 
-Allan white and random-walk coefficients can define the corresponding physical
+A shorter IMU averaging interval has a noisier mean, while its integrated
+velocity contribution becomes smaller. These two changes are accounted for
+together; changing sample rate does not justify multiplying receiver covariance
+by the new rate.
+
+Allan white-noise and random-walk coefficients can define the corresponding
 intensities under the paper's spectral and sampling convention. Bias instability
 is not interchangeable with a random-walk intensity or a startup covariance.
-Receiver, clock and motion-constraint errors need their own characterization.
+See [](../development/recorded-noise-profile.md) for the measured baseline and
+its limits.
 
-The held-mean input approximation does not recover unresolved within-aperture
-noise. For white acceleration, its position covariance differs from an ideal
-continuous source by $qh^3/12$ per aperture, while velocity covariance is $qh$.
-Tests check this expected remainder and its convergence with sample refinement.
-Rate scaling cannot whiten sustained sideslip, bank or suspension motion.
+Holding one measured mean over an interval cannot recover unresolved motion or
+noise within it. For white acceleration of intensity $q$, its position
+covariance differs from an ideal continuous source by $qh^3/12$ per aperture,
+while velocity covariance is $qh$. Tests check that expected difference and
+its decrease with shorter intervals. Rate scaling also cannot make sustained
+slip, bank, suspension motion or receiver smoothing into independent white noise.
 
 ## Failure and support boundaries
 
 A core step is transactional: invalid epochs, noncontiguous intervals,
-unsupported aperture length, invalid input or numerical failure leave its prior
-unchanged. Statistical rejection removes that physical observation block while
-prediction and other valid observations can proceed.
+unsupported duration, invalid input or numerical failure leave its prior
+unchanged. Statistical rejection is different: it removes a physical
+observation while allowing prediction and other accepted observations.
 
-The core supports one GNSS PVT solution inside the unconsumed interval. If the
-computed delay correction changes its aperture association, the receiver block
-is omitted and the same prior recomputed. General retrospective trajectory
-relinearization is not implemented. The streaming adapter reports bounded-buffer
-and lateness failures separately.
+The core supports one GNSS solution in an unconsumed interval. If the estimated
+delay correction would move that fix outside the interval, the receiver is
+omitted and the step is recomputed from the same prior. It is not corrected a
+second time from the first candidate posterior. Arbitrary out-of-sequence
+trajectory replay is outside this core; the streaming facade provides bounded
+latency handling described in [](../runtime-state-and-persistence.md).
 
-The input contract assumes independent accepted receiver errors and a qualified
-white approximation for active constraints. Strongly correlated outputs need a
-separately derived observation model. The conditional Gauss–Markov correction
-model in the paper is not selected by the baseline runtime.
+The baseline assumes independent accepted receiver errors and a qualified white
+approximation for active constraints. The paper also derives a conditional
+Gauss–Markov correction model. The current runtime does not implement that
+extension or expose a correlation-time setting.
 
-See [](initialization.md), [](observability.md),
-[](../runtime-state-and-persistence.md) and [](../testing.md).
+## Find the implementation
+
+| Part of this page | Source |
+| --- | --- |
+| Nominal/error ordering and injection | [`state.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/state.rs) |
+| Heun map, compact derivatives and dense epochs | [`prediction.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/prediction.rs) |
+| Physical values and Jacobians | [`measurement/`](https://github.com/yongkyuns/imu_gnss_fusion/tree/main/sensor_fusion/src/navigation/measurement) |
+| Shared sources, interval association and atomic commit | [`filter.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/filter.rs) |
+| Block gates, scalar innovations and calibration policy | [`estimation.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/estimation.rs) |
+| Physical noise and configuration types | [`config.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/config.rs) |
+
+Continue with [](initialization.md) to see how the initial distribution is
+constructed, or [](../testing.md) to inspect the independent equation and
+recording checks.

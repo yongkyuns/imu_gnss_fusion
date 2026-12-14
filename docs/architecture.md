@@ -1,57 +1,186 @@
 # Architecture
 
-The workspace separates navigation estimation from sensor transport, replay,
-visualization and road-event interpretation. Applications use `SensorFusion`
-for bounded streaming input handling. Callers that already own a validated
-initial distribution and physical interval schedule can use `NavigationFilter`
-directly. Both paths use the same navigation equations and covariance update.
+IMU/GNSS Fusion turns timestamped inertial and satellite measurements into one
+vehicle navigation estimate. The same Rust estimator runs beneath native replay,
+the browser demo and the iOS wrapper. Sensor collection, file formats and screen
+layout sit outside the estimator, so an application can change how it obtains or
+displays data without changing the navigation equations.
+
+This page explains those boundaries and follows one measurement interval through
+the implementation. Read [frames and notation](algorithms/frames.md) first if the
+sensor, car and Earth frames are unfamiliar. The [codebase guide](codebase-guide.md)
+maps each step to its source files.
 
 ## Runtime ownership
 
-| Boundary | Responsibility |
+```{figure} _static/diagrams/overall-runtime-architecture.svg
+:target: _static/diagrams/overall-runtime-architecture.svg
+:alt: Replay and live sensor adapters feed SensorFusion, which schedules one NavigationFilter. Its outputs serve applications and optional road-event detection. Shared algebra provides numerical operations.
+:class: framed
+
+Applications own acquisition and presentation. The navigation crate owns the
+state, timing rules and physical measurement models.
+```
+
+There are two supported entry points:
+
+| Entry point | What the caller supplies | What it owns |
+| --- | --- | --- |
+| `SensorFusion` | Timestamped `ImuSample` and geodetic `GnssSample` records; one construction `Config`. | Bounded input queues, automatic startup or a supplied prior, physical-time association, local reporting and health. |
+| `NavigationFilter` | A validated `NominalState`, joint `Udu<21>` prior, exact starting epoch, contiguous `ImuInterval` values and their `Observations`. | Prediction, physical observation models, statistical editing, joint correction and atomic commits. |
+
+Use `SensorFusion` when integrating ordinary sensor streams. Use
+`NavigationFilter` when the application already controls initialization and
+association of each observation with an unconsumed IMU interval. Both entry
+points use the same core. Direct callers also own lifecycle reporting: calling
+`set_phase()` changes the phase label without changing a gain or covariance.
+
+The `sensor_fusion` crate has fixed storage and no allocator dependency. Its
+construction configuration remains immutable. The top-level configuration has
+five owners: `filter` for physical noise and models, `initialization` for the
+starting distribution, `timing` for buffering, `constraints` for applicability,
+and `health` for output usability. See [API and conventions](api-and-conventions.md)
+for input units and configuration contracts.
+
+## One state and its views
+
+The persistent core state is expressed in the Earth-centered, Earth-fixed frame
+($e$). It describes the **IMU origin**: position, velocity and sensor attitude,
+plus additive IMU corrections, sensor-to-car mounting, GNSS time offset, antenna
+height and rear-axle distance. Two unit quaternions bring the stored nominal
+representation to 23 scalars. Their local rotation errors have three coordinates
+each, so the covariance has 21 rows and columns.
+
+The code's `q_es` represents the paper's computed sensor attitude
+$\mathbf C_{\tilde e s}$, and `q_cs` represents the computed mounting
+$\mathbf C_{\tilde c s}$. Car attitude is derived by composing sensor attitude
+with inverse mounting. The core retains all sensor/mount cross-covariances;
+these matter when deriving car-attitude uncertainty.
+
+`SensorFusion` exposes two on-demand views in the fixed initial north-east-down
+frame ($n$):
+
+| Query | Result | Intended use |
+| --- | --- | --- |
+| `motion()` | `Option<NavigationMotion>`: epoch, nominal position, velocity, car attitude, mounting and IMU corrections. | Frequent motion consumers that do not need a full covariance. |
+| `solution()` | `Option<NavigationSolution>`: the same quantities plus the transformed 21-by-21 covariance. | Uncertainty plots, detailed inspection and consumers that use cross-covariances. |
+
+Both return `None` before a state exists. These are projections of the same ECEF
+state. Neither creates another running filter. The reporting anchor stays fixed
+after initialization; an application
+that needs latitude/longitude can query `position_lla_f64()` instead of treating
+the reporting frame as a moving local tangent plane.
+
+## Physical interval processing
+
+An *aperture* is the physical time interval represented by one IMU mean. For an
+interval $[t_k,t_{k+1}]$, the core uses that same measured mean in both stages of
+Heun's second-order Runge–Kutta prediction. Any measurement that uses its gyro
+also shares the associated sample-noise coordinates.
+
+```{figure} _static/diagrams/interval-conditioning.svg
+:target: _static/diagrams/interval-conditioning.svg
+:alt: One IMU mean and the prior produce a predicted trajectory and common noise factors. Available physical observation blocks are gated and scalar conditioned, followed by one rotation reset, factorization and state commit.
+:class: framed
+
+Blocks determine which physical measurements are accepted. Scalar innovations
+perform the numerical conditioning; every block keeps the same noise columns.
+```
+
+A successful `NavigationFilter::step()` performs this sequence:
+
+1. **Validate the interval and observation epoch.** The interval must start at
+   the current core epoch. A GNSS fix must lie inside it after subtracting the
+   estimated time offset.
+2. **Predict the nominal trajectory and uncertainty.** `Prediction` computes the
+   endpoint and the trajectory within the interval, with analytic derivatives
+   of the implemented integration map.
+3. **Build the common noise factors.** The prior, the six IMU sample-noise
+   coordinates and the continuous correction/clock drives feed the predicted
+   error factor. Observation factors refer to those same source columns.
+4. **Evaluate and gate each available physical block.** GNSS position, available
+   GNSS velocity, rear-axle velocity and gyro-turn each have their own residual,
+   covariance and statistical gate. An inapplicable or rejected block contributes
+   no correction.
+5. **Condition accepted rows one at a time.** Earlier scalar innovation
+   directions remain available when processing later correlated rows. One
+   accumulated 21-coordinate correction contains their combined contribution.
+6. **Reset error coordinates and commit.** The two rotation-error blocks are
+   reset on the error factor, the factor is compressed once to $\mathbf P=\mathbf U\mathbf D\mathbf U^{\mathsf T}$, and
+   the correction is injected into the predicted nominal state. The persistent
+   state, covariance and epoch change only after the full calculation succeeds.
+
+GNSS uses its physical epoch within the predicted trajectory. Constraints use
+their integrated physical-interval models. The current implementation processes
+eligible constraints on each raw interval; observation availability determines
+which blocks participate. The [navigation formulation](algorithms/navigation-filter.md)
+gives the corresponding equations and assumptions.
+
+### Why the noise columns are shared
+
+The same gyro reading can affect the predicted attitude, antenna lever velocity,
+rear-axle velocity and turn constraint. Its uncertainty therefore appears in
+several places in the calculation. Keeping one set of columns makes that
+relationship explicit.
+
+Using the mathematical reference's notation, the factors give
+
+$$
+\mathbf P^- = \mathbf L_e\mathbf L_e^{\mathsf T},\qquad
+\mathbf C_{ey} = \mathbf L_e\mathbf L_y^{\mathsf T},\qquad
+\mathbf S = \mathbf L_y\mathbf L_y^{\mathsf T}.
+$$
+
+Here $\mathbf L_e$ maps the common independent noise sources to the predicted
+state error, and $\mathbf L_y$ maps them to observation residuals. The same column
+in both factors represents the same source. This also preserves receiver
+position/velocity correlation and indirect corrections through the prior.
+
+The runtime builds one physical block at a time, with at most three raw rows.
+That bound is a **block size**, not a total observation limit. Source-factor
+capacity is a separate dimension: the temporary workspace reserves up to 45
+source columns without GNSS and 65 with GNSS. These columns are uncertainty
+sources for the current interval, not additional estimated states. See
+[algebra and typed quantities](algebra-migration.md) for storage and conditioning
+details.
+
+### Timing rejection and errors
+
+A correction to the clock offset can move a GNSS fix outside the interval that
+was used to evaluate it. In that case the core recomputes from the original
+prior without the receiver block and reports `timing_rejected`. This avoids
+applying a correction based on an inconsistent time association.
+
+A statistical rejection can still leave prediction and other measurements
+usable. A numerical or model failure aborts the core step. The streaming wrapper
+also distinguishes recoverable packet admission errors from a stopped processing
+stream; see [timing and lifecycle](runtime-state-and-persistence.md).
+
+## Numerical and model responsibilities
+
+| Area | Responsibility |
 | --- | --- |
-| `fusion_types.rs` | Typed samples, one hierarchical construction configuration, runtime errors and presentation outputs. |
-| `fusion.rs` | Stationary startup collection, physical-epoch buffering, input dispatch, initialization and lifecycle. |
-| `navigation/state.rs` | The 21-coordinate error layout, 23-scalar nominal state, additive corrections, left rotation injection and reset. |
-| `stack-algebra` | Fixed algebra, named/static access, covariance factorization/conditioning and optional frame-aware robotics operations. |
-| `navigation/math.rs` | Application frame names, shared algebra re-exports, WGS84 conversions and a gravity orientation seed. |
-| `navigation/prediction.rs` | ECEF mechanization, Heun RK2, analytic transition/input derivatives and the dense trajectory. |
-| `navigation/measurement/` | Separate antenna position, antenna velocity, rear-axle velocity, gyro-turn and startup gravity models. Each owns its prediction and complete Jacobians. |
-| `navigation/initialization.rs` | One stationary gravity likelihood applied to a supplied local joint prior. |
-| `navigation/initialization/motion.rs` | Global gravity and matched-velocity alignment, bounded preintegration and shared initial uncertainty. |
-| `navigation/initialization/motion/geometry.rs` | Coupled sensor orientation, car course and lever geometry with analytic derivatives. |
-| `navigation/filter.rs` | One joint physical-interval factor, process/measurement noise correlation, acquisition epochs and atomic state commits. |
-| `navigation/estimation.rs` | Physical-block editing, considered-parameter selection, rotation reset and diagnostics; shared numerical conditioning preserves the full accepted joint correction. |
-| `navigation/covariance.rs` | Re-exports the shared fixed-size covariance types; no duplicate numerical implementation. |
-| `diagnostics.rs` | Lifecycle and uncertainty reporting; no separate estimation equations. |
+| `navigation/state.rs` | Nominal state, local error order, additive corrections, left rotation injection and reset. |
+| `navigation/prediction.rs` | ECEF dynamics, Heun integration, compact analytic Jacobian blocks and within-interval evaluation. |
+| `navigation/measurement/` | Antenna position/velocity, rear-axle velocity, gyro-turn and startup gravity predictions and Jacobians. |
+| `navigation/filter.rs` | Common factor assembly, physical epochs, correlation, timing retry and commit. |
+| `navigation/estimation.rs` | Physical-block gates, scalar innovation history, considered-parameter policy and diagnostics. |
+| `navigation/initialization/` and `initialization.rs` | Gravity/motion acquisition and refinement of an existing local prior. |
+| `navigation/math.rs` | Application frame names, WGS84 conversions, gravity alignment and re-exported algebra types. |
+| `stack-algebra` | Fixed matrices and vectors, frame-aware rotations, numerical factorization and scalar covariance operations. |
 
-The estimator has no heap dependency. Position and absolute epochs use `f64`;
-velocity, rotations, calibration states, local errors, Jacobians and covariance
-factors use `f32`. WGS84 coordinate conversion retains double precision; effective
-gravity uses single-precision normalized-radius and unit-vector expressions.
-`motion()` provides nominal quantities in a fixed local NED reporting frame;
-`solution()` additionally transforms the complete covariance on demand. Neither
-creates a second persistent navigation state. The default `std` feature selects
-the standard target math implementation through `stack-algebra::Float`, including
-on NXRS/NuttX. Square roots, norms and trigonometry share this selection with the
-algebra dependency. Bare-metal consumers must explicitly select `portable-math`
-when disabling `std`; a build with neither feature is rejected. If dependency
-feature unification enables both, `std` takes precedence. Bare WebAssembly also
-requires `portable-math` to permit its runtime software transcendentals while
-retaining standard square-root instructions. This choice selects a math
-implementation; available instructions still depend on the target and toolchain.
-See [](development/embedded-performance.md).
+Position and absolute epochs use `f64`. Local errors, velocity, rotations,
+Jacobians and covariance factors use `f32`. WGS84 coordinate conversion retains
+double precision. Compact prediction stores the structurally nonzero blocks of
+the integration derivative while retaining every prior correlation. Full
+transition and input matrices can still be materialized for inspection.
 
-The [algebra dependency guide](algebra-migration.md) describes typed public
-quantities, frame checks, constant-coordinate access and array boundaries.
-
-Configuration is supplied at creation. Continuous intensities, receiver
-covariance, installed geometry, initial uncertainty, considered parameters and
-motion applicability have explicit owners. The default IMU white and gyro-drift
-intensities are a baseline supported by the committed automotive recordings;
-receiver, installation and constraint models still require deployment-specific
-characterization. See [](development/recorded-noise-profile.md). There are no
-hidden per-observation tuning multipliers or repeated input smoothing inside the core.
+The default `std` feature and explicit `portable-math` option select the math
+implementation together with `stack-algebra`. A build with neither is rejected.
+This selection controls available software; the target and toolchain determine
+which operations become hardware instructions. See [math selection](algebra-migration.md#math-implementation)
+and [embedded measurements](development/embedded-performance.md) for the
+configuration and evidence limits.
 
 (target-navigation-filter-formulation)=
 ## Navigation filter formulation
@@ -59,90 +188,44 @@ hidden per-observation tuning multipliers or repeated input smoothing inside the
 {download}`Mathematical formulation PDF <navigation-filter-formulation.pdf>` ·
 {download}`LaTeX source <navigation-filter-formulation.tex>`
 
-The paper is the self-contained mathematical specification. It defines the
-state, notation, mechanization, prediction and observation Jacobians, timing,
-noise semantics and observability limits. The
-[navigation implementation reference](algorithms/navigation-filter.md) connects
-those equations to the production modules and their numerical realization.
+The paper defines the selected state, signs, mechanization, observation models,
+timing and noise semantics. The site explains those equations in
+[frames](algorithms/frames.md), [prediction and correction](algorithms/navigation-filter.md),
+[startup](algorithms/initialization.md) and [observability](algorithms/observability.md),
+so a reader can follow the implementation without another repository.
 
-The nominal state contains ECEF IMU position and velocity, sensor-to-ECEF
-attitude, additive accelerometer and gyro corrections, sensor-to-car mounting,
-GNSS/IMU time offset, antenna height and rear-axle distance. Two unit quaternions
-require 23 stored scalars; uncertainty has 21 local coordinates.
-
-The implementation follows the paper's baseline random-walk correction model.
-Rigid mounting and installed lengths are uncertain constants with zero process
-noise. Scale factors and persistent constraint-discrepancy states are omitted.
-The paper's conditional Gauss–Markov alternative remains a separately specified
-model extension; selecting a correlation time does not silently activate it.
-
-## Physical interval processing
-
-One nonoverlapping IMU interval contributes one measured mean. Prediction and
-all observations using that input share its six noise coordinates. The runtime
-constructs a common factor for the endpoint error and accepted observations,
-including correlated receiver position/velocity, constraint-error intensities
-and bias/clock drift. A single correction is injected after statistical editing.
-
-Receiver velocity may be three-dimensional, horizontal only, or unavailable.
-The selected rows of the physical antenna model and every shared factor are
-projected together. Missing velocity components contribute no likelihood.
-The geodetic facade accepts an optional full NED velocity covariance; the core
-also preserves supplied position/velocity cross-covariance in the selected
-observation coordinates.
-
-Every estimated coordinate uses the full accepted joint gain. Gyro-turn has
-direct mounting-tilt sensitivity in an ideal vertical-axis turn, while its full
-physical Jacobian and state cross-covariances can update other estimated
-coordinates. Coarse alignment is lifecycle metadata and does not change the
-gain. An explicit considered-parameter policy may hold selected means fixed;
-the covariance uses the gain actually applied and retains their uncertainty.
-
-The covariance is stored as $P=UDU^T$. After physical-block editing, accepted
-observations are orthogonalized and conditioned one scalar innovation at a time.
-Every row retains the common noise columns, including process/observation and
-receiver position/velocity correlation. The rotation reset acts on the resulting
-error factor before one final reverse modified Gram–Schmidt factorization with
-reorthogonalization. The streaming path does not construct an unused full gain
-or refactor the covariance a second time. It does not form a dense posterior by
-subtracting nearly equal covariance matrices, clip eigenvalues, or add arbitrary
-diagonal loading.
-
-## Timing and bounded resources
-
-The core accepts GNSS at the physical epoch $t_g-\hat\tau$ within a supplied
-unconsumed IMU aperture. The streaming facade buffers a fixed number of raw
-intervals and receiver fixes to accommodate configured delivery latency. The
-reported solution epoch identifies the lag explicitly.
-
-This is bounded acquisition-time processing. It does not provide arbitrary
-out-of-sequence replay. Too-late input, capacity exhaustion, multiple fixes in
-one aperture and unsupported gaps are explicit outcomes. A delay correction
-that would change the current aperture association causes the receiver block
-to be omitted and the same prior recomputed without it. No observation is
-silently moved to packet arrival time or conditioned twice.
-
-See [](runtime-state-and-persistence.md) for the streaming contract and
-[](api-and-conventions.md) for typed inputs and errors.
+The implemented bias-correction model is a random walk. Rigid mounting and
+installed lengths are uncertain constants with zero process noise. Scale
+factors and persistent constraint-error states are not part of this state.
+The paper also derives a conditional Gauss–Markov extension. The current runtime
+does not implement it or expose a correlation-time setting.
 
 ## Host and tool boundaries
 
-| Component | Owns | Does not own |
-| --- | --- | --- |
-| `sensor_fusion` | Navigation state, initialization, timing policy, measurement models, covariance and health. | Device drivers, network transport or UI state. |
-| `fusion_tools` | CSV parsing, replay event order, synthetic trajectories, reference comparisons and trace construction. | A second navigation implementation. |
-| `web/` | Browser hosting, worker transport and dataset selection. | Navigation mathematics. |
-| `mobile/ios/` | Core Motion/Core Location collection, C ABI adaptation, recording and presentation. | A Swift navigation estimator. |
-| `road_events` | Streaming event detection from vehicle-motion quantities. | Navigation state correction. |
-| `tools/navigation_validation/` | Independent SymPy equations, theoretical comparisons and reference fixtures. | Runtime code generation or production dependencies. |
+| Component | Owns |
+| --- | --- |
+| `sensor_fusion` | Navigation state, startup, timing policy, physical observations, covariance and health. |
+| `fusion_tools` | CSV parsing, replay order, synthetic trajectories, reference comparisons and recorded traces. |
+| `tools/src/visualizer/ui/` and `web/` | Shared Rust presentation, browser hosting, worker transport and dataset selection. |
+| `mobile/ios/` | Core Motion/Core Location collection, C ABI adaptation, recording and iOS presentation. |
+| `road_events` | Event detection from derived vehicle-motion quantities; it does not feed navigation corrections back into the filter. |
+| `tools/navigation_validation/` | Independent equations and reference fixtures used to check production behavior. |
 
-The same Rust navigation implementation is linked by native tools, the browser
-and mobile wrappers. Reference data and diagnostic tools must preserve the
-sensor-to-car convention when converting older dataset formats.
+The symbolic model verifies the production model; it is not a code generator in
+the runtime build. Replay and UI code consume navigation results and can retain
+fewer display samples without changing the estimator's input schedule.
 
 ## Qualification boundary
 
-Symbolic and synthetic tests establish agreement with the equations and their
-stated assumptions. They do not establish physical sensor noise, slip/bank
-applicability, global orientation convergence or target timing. See
-[](testing.md) and [](development/embedded-performance.md).
+Tests establish agreement with equations, synthetic cases and the committed
+reference recordings under stated assumptions. They do not establish physical
+sensor noise, road/slip applicability, global orientation convergence or device
+execution time. Use [testing](testing.md), the
+[recorded noise profile](development/recorded-noise-profile.md) and the
+[performance reports](development/embedded-performance.md) to judge that evidence.
+
+Implementation sources:
+[`fusion.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/fusion.rs),
+[`filter.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/filter.rs),
+[`estimation.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/estimation.rs)
+and [`prediction.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/prediction.rs).

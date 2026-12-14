@@ -1661,6 +1661,149 @@ fn render_geographic_workspace_screenshots() -> Result<()> {
     Ok(())
 }
 
+/// Reproducible documentation media from the same UI used by native and web.
+/// Synthetic data illustrates controls; these images are not accuracy evidence.
+#[test]
+#[ignore = "requires a native wgpu adapter; writes documentation animation frames"]
+fn render_documentation_walkthrough() -> Result<()> {
+    let output_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/docs-media");
+    let frames_dir = output_dir.join("linked-inspection");
+    if frames_dir.exists() {
+        std::fs::remove_dir_all(&frames_dir)?;
+    }
+    std::fs::create_dir_all(&frames_dir)?;
+    let viewport = [1440, 760];
+    let (data, replay) = synthetic_result()?;
+    let mut renderer = pollster::block_on(OffscreenRenderer::new())?;
+    let (mut app, context) = workspace(
+        data.clone(),
+        replay.clone(),
+        UiTheme::Dark,
+        WorkspaceLayout::SideBySide,
+    );
+    let mut output = settled_frame(&mut app, &context, viewport);
+    let transform = plot_memory(&context, AnalysisPlot::Heading).transform();
+    let plot = *transform.frame();
+    let at = |fraction| {
+        egui::pos2(
+            plot.left() + plot.width() * fraction,
+            plot.top() + plot.height() * 0.65,
+        )
+    };
+    let mut tick = 0;
+    output.append(input_frame_for_viewport(
+        &mut app,
+        &context,
+        &mut tick,
+        viewport,
+        egui::Modifiers::NONE,
+        vec![egui::Event::PointerMoved(at(0.25))],
+    ));
+    renderer.save(
+        &context,
+        output,
+        viewport,
+        &output_dir.join("demo-workspace-dark.png"),
+    )?;
+
+    let mut frame_index = 0;
+    let mut capture = |app: &mut App, events| -> Result<()> {
+        let output = input_frame_for_viewport(
+            app,
+            &context,
+            &mut tick,
+            viewport,
+            egui::Modifiers::NONE,
+            events,
+        );
+        renderer.save(
+            &context,
+            output,
+            viewport,
+            &frames_dir.join(format!("frame_{frame_index:04}.png")),
+        )?;
+        frame_index += 1;
+        Ok(())
+    };
+    for _ in 0..8 {
+        capture(&mut app, Vec::new())?;
+    }
+    for index in 0..24 {
+        let fraction = 0.25 + 0.4 * index as f32 / 23.0;
+        capture(&mut app, vec![egui::Event::PointerMoved(at(fraction))])?;
+    }
+    // Click to pin, then move away while the inspected time remains fixed.
+    for pressed in [true, false] {
+        capture(
+            &mut app,
+            vec![egui::Event::PointerButton {
+                pos: at(0.65),
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        )?;
+    }
+    let pinned = app
+        .workspace
+        .pinned_t_s
+        .context("click must pin inspection")?;
+    for _ in 0..12 {
+        capture(
+            &mut app,
+            vec![egui::Event::PointerMoved(egui::pos2(400.0, 65.0))],
+        )?;
+        anyhow::ensure!(app.active_cursor() == Some(pinned), "pin must stay fixed");
+    }
+    for pressed in [true, false] {
+        capture(
+            &mut app,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: Some(egui::Key::Escape),
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        )?;
+    }
+    anyhow::ensure!(
+        app.workspace.pinned_t_s.is_none(),
+        "Escape must release the pin"
+    );
+    for index in 0..24 {
+        let fraction = 0.65 - 0.4 * index as f32 / 23.0;
+        capture(&mut app, vec![egui::Event::PointerMoved(at(fraction))])?;
+    }
+    for _ in 0..8 {
+        capture(&mut app, Vec::new())?;
+    }
+
+    let (mut light_app, light_context) =
+        workspace(data, replay, UiTheme::Light, WorkspaceLayout::SideBySide);
+    let mut light_output = settled_frame(&mut light_app, &light_context, viewport);
+    let mut light_tick = 0;
+    light_output.append(input_frame_for_viewport(
+        &mut light_app,
+        &light_context,
+        &mut light_tick,
+        viewport,
+        egui::Modifiers::NONE,
+        vec![egui::Event::PointerMoved(at(0.25))],
+    ));
+    renderer.save(
+        &light_context,
+        light_output,
+        viewport,
+        &output_dir.join("demo-workspace-light.png"),
+    )?;
+    println!(
+        "Rendered documentation screenshots and {frame_index} frames to {}",
+        output_dir.display()
+    );
+    Ok(())
+}
+
 struct OffscreenRenderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
