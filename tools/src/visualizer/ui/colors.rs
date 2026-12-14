@@ -44,6 +44,10 @@ pub(super) fn trace_color(name: &str, visuals: &egui::Visuals) -> Color32 {
     palette[hash as usize % palette.len()]
 }
 
+pub(super) fn baseline_color(color: Color32) -> Color32 {
+    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 144)
+}
+
 pub(super) fn uncertainty_fill(color: Color32, visuals: &egui::Visuals) -> Color32 {
     Color32::from_rgba_unmultiplied(
         color.r(),

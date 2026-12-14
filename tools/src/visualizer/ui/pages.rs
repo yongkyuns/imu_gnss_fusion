@@ -4,7 +4,7 @@ use eframe::egui;
 use egui_plot::{Legend, Line, Plot, PlotPoint, PlotPoints, Points};
 use walkers::{Map, Tiles};
 
-use crate::visualizer::model::{HeadingSample, MapCursorSample, Page, Trace};
+use crate::visualizer::model::{HeadingSample, MapCursorSample, Page, PlotData, Trace};
 
 use super::maps::{
     BasemapTheme, MapColorSource, TrackOverlay, decimate_trajectory_points, draw_map_attribution,
@@ -12,8 +12,9 @@ use super::maps::{
 };
 use super::orthogonal::OrthogonalViewKind;
 use super::plots::{
-    PlotEventMarker, PlotEventMarkerEdge, PlotInteraction, draw_analysis_sections_page,
-    plot_section, plot_spec, subdued_plot_grid_marks, subtle_plot_grid_spacing,
+    PlotEventMarker, PlotEventMarkerEdge, PlotInteraction, PlotResponse, clip_polyline,
+    draw_analysis_sections_page, plot_section, plot_spec, subdued_plot_grid_marks,
+    subtle_plot_grid_spacing,
 };
 use super::state::{DataOrigin, display_filter_trace_name, is_reference_trace_name};
 use super::trace_query::{
@@ -24,18 +25,16 @@ use super::{App, LOG_Y_FLOOR, SYNTHETIC_TRAJECTORY_MAX_POINTS};
 
 impl App {
     pub(super) fn draw_current_page(&mut self, ctx: &egui::Context) {
-        let imu_cal_gyro: Vec<&Trace> = self
-            .data
-            .imu_cal_gyro
-            .iter()
-            .filter(|t| !t.name.starts_with("IMU measurement "))
-            .collect();
-        let imu_cal_accel: Vec<&Trace> = self
-            .data
-            .imu_cal_accel
-            .iter()
-            .filter(|t| !t.name.starts_with("IMU measurement "))
-            .collect();
+        let baseline = self
+            .ghost_data
+            .as_ref()
+            .filter(|_| self.workspace.show_baseline);
+        // Apply each page's existing selector to both results. A missing
+        // current estimate must not remove its saved baseline from the page.
+        let run_plot = |title, select: fn(&PlotData) -> Vec<&Trace>, show_legend| {
+            plot_spec(title, select(&self.data), show_legend)
+                .with_ghost_traces(baseline.map(select).unwrap_or_default())
+        };
 
         match self.page {
             Page::Overview => {
@@ -44,10 +43,6 @@ impl App {
                 });
             }
             Page::Motion => {
-                let baseline = self
-                    .ghost_data
-                    .as_ref()
-                    .filter(|_| self.workspace.show_baseline);
                 let car_velocity = vehicle_body_velocity_traces(&self.data);
                 let baseline_car_velocity = baseline
                     .map(vehicle_body_velocity_traces)
@@ -64,10 +59,10 @@ impl App {
                 let ghost_yaw_attitude_error = baseline
                     .map(|data| attitude_error_traces(data, "yaw"))
                     .unwrap_or_default();
-                let mut hovered_t_s = None;
+                let mut plot_response = PlotResponse::default();
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let event_markers = self.timeseries_event_markers();
-                    hovered_t_s = draw_analysis_sections_page(
+                    plot_response = draw_analysis_sections_page(
                         ui,
                         "Motion",
                         "Car-frame motion, velocity, attitude errors, and attitude comparisons.",
@@ -76,14 +71,14 @@ impl App {
                                 "Car Motion",
                                 true,
                                 vec![
-                                    plot_spec(
+                                    run_plot(
                                         "Angular Velocity",
-                                        trace_refs(&self.data.vehicle_motion_gyro),
+                                        |data| trace_refs(&data.vehicle_motion_gyro),
                                         true,
                                     ),
-                                    plot_spec(
+                                    run_plot(
                                         "Gravity-compensated Acceleration",
-                                        trace_refs(&self.data.vehicle_motion_accel),
+                                        |data| trace_refs(&data.vehicle_motion_accel),
                                         true,
                                     ),
                                 ],
@@ -140,28 +135,34 @@ impl App {
                                 "NED Velocity",
                                 true,
                                 vec![
-                                    plot_spec(
+                                    run_plot(
                                         "North Velocity",
-                                        concat_trace_refs_matching(
-                                            [self.data.navigation_cmp_vel.as_slice()],
-                                            &["velN", "vN "],
-                                        ),
+                                        |data| {
+                                            concat_trace_refs_matching(
+                                                [data.navigation_cmp_vel.as_slice()],
+                                                &["velN", "vN "],
+                                            )
+                                        },
                                         true,
                                     ),
-                                    plot_spec(
+                                    run_plot(
                                         "East Velocity",
-                                        concat_trace_refs_matching(
-                                            [self.data.navigation_cmp_vel.as_slice()],
-                                            &["velE", "vE "],
-                                        ),
+                                        |data| {
+                                            concat_trace_refs_matching(
+                                                [data.navigation_cmp_vel.as_slice()],
+                                                &["velE", "vE "],
+                                            )
+                                        },
                                         true,
                                     ),
-                                    plot_spec(
+                                    run_plot(
                                         "Down Velocity",
-                                        concat_trace_refs_matching(
-                                            [self.data.navigation_cmp_vel.as_slice()],
-                                            &["velD", "vD "],
-                                        ),
+                                        |data| {
+                                            concat_trace_refs_matching(
+                                                [data.navigation_cmp_vel.as_slice()],
+                                                &["velD", "vD "],
+                                            )
+                                        },
                                         true,
                                     ),
                                 ],
@@ -186,15 +187,17 @@ impl App {
                                 "Car Attitude",
                                 false,
                                 vec![
-                                    plot_spec(
+                                    run_plot(
                                         "Car Attitude · Roll, Pitch, Yaw",
-                                        concat_trace_refs_matching(
-                                            [
-                                                self.data.navigation_cmp_att.as_slice(),
-                                                self.data.orientation.as_slice(),
-                                            ],
-                                            &["roll [deg]", "pitch [deg]", "yaw [deg]"],
-                                        ),
+                                        |data| {
+                                            concat_trace_refs_matching(
+                                                [
+                                                    data.navigation_cmp_att.as_slice(),
+                                                    data.orientation.as_slice(),
+                                                ],
+                                                &["roll [deg]", "pitch [deg]", "yaw [deg]"],
+                                            )
+                                        },
                                         true,
                                     )
                                     .with_interaction(
@@ -203,37 +206,43 @@ impl App {
                                             kind: OrthogonalViewKind::Vehicle,
                                         },
                                     ),
-                                    plot_spec(
+                                    run_plot(
                                         "Roll",
-                                        concat_trace_refs_matching(
-                                            [
-                                                self.data.navigation_cmp_att.as_slice(),
-                                                self.data.orientation.as_slice(),
-                                            ],
-                                            &["roll"],
-                                        ),
+                                        |data| {
+                                            concat_trace_refs_matching(
+                                                [
+                                                    data.navigation_cmp_att.as_slice(),
+                                                    data.orientation.as_slice(),
+                                                ],
+                                                &["roll"],
+                                            )
+                                        },
                                         true,
                                     ),
-                                    plot_spec(
+                                    run_plot(
                                         "Pitch",
-                                        concat_trace_refs_matching(
-                                            [
-                                                self.data.navigation_cmp_att.as_slice(),
-                                                self.data.orientation.as_slice(),
-                                            ],
-                                            &["pitch"],
-                                        ),
+                                        |data| {
+                                            concat_trace_refs_matching(
+                                                [
+                                                    data.navigation_cmp_att.as_slice(),
+                                                    data.orientation.as_slice(),
+                                                ],
+                                                &["pitch"],
+                                            )
+                                        },
                                         true,
                                     ),
-                                    plot_spec(
+                                    run_plot(
                                         "Yaw",
-                                        concat_trace_refs_matching(
-                                            [
-                                                self.data.navigation_cmp_att.as_slice(),
-                                                self.data.orientation.as_slice(),
-                                            ],
-                                            &["yaw"],
-                                        ),
+                                        |data| {
+                                            concat_trace_refs_matching(
+                                                [
+                                                    data.navigation_cmp_att.as_slice(),
+                                                    data.orientation.as_slice(),
+                                                ],
+                                                &["yaw"],
+                                            )
+                                        },
                                         true,
                                     ),
                                 ],
@@ -242,28 +251,34 @@ impl App {
                                 "NED Position",
                                 false,
                                 vec![
-                                    plot_spec(
+                                    run_plot(
                                         "North Position",
-                                        concat_trace_refs_matching(
-                                            [self.data.navigation_cmp_pos.as_slice()],
-                                            &["posN"],
-                                        ),
+                                        |data| {
+                                            concat_trace_refs_matching(
+                                                [data.navigation_cmp_pos.as_slice()],
+                                                &["posN"],
+                                            )
+                                        },
                                         true,
                                     ),
-                                    plot_spec(
+                                    run_plot(
                                         "East Position",
-                                        concat_trace_refs_matching(
-                                            [self.data.navigation_cmp_pos.as_slice()],
-                                            &["posE"],
-                                        ),
+                                        |data| {
+                                            concat_trace_refs_matching(
+                                                [data.navigation_cmp_pos.as_slice()],
+                                                &["posE"],
+                                            )
+                                        },
                                         true,
                                     ),
-                                    plot_spec(
+                                    run_plot(
                                         "Down Position",
-                                        concat_trace_refs_matching(
-                                            [self.data.navigation_cmp_pos.as_slice()],
-                                            &["posD"],
-                                        ),
+                                        |data| {
+                                            concat_trace_refs_matching(
+                                                [data.navigation_cmp_pos.as_slice()],
+                                                &["posD"],
+                                            )
+                                        },
                                         true,
                                     ),
                                 ],
@@ -276,13 +291,13 @@ impl App {
                         &event_markers,
                     );
                 });
-                self.remember_plot_hover(ctx, hovered_t_s);
+                self.remember_plot_response(ctx, plot_response);
             }
             Page::Mount => {
-                let mut hovered_t_s = None;
+                let mut plot_response = PlotResponse::default();
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let event_markers = self.timeseries_event_markers();
-                    hovered_t_s = draw_analysis_sections_page(
+                    plot_response = draw_analysis_sections_page(
                         ui,
                         "Mount",
                         "Mounting rotation and its marginal uncertainty in the navigation filter.",
@@ -291,12 +306,14 @@ impl App {
                                 "Sensor-to-car Orientation",
                                 false,
                                 vec![
-                                    plot_spec(
+                                    run_plot(
                                         "Mount Orientation · Roll, Pitch, Yaw",
-                                        concat_trace_refs_matching(
-                                            [self.data.navigation_misalignment.as_slice()],
-                                            &["roll [deg]", "pitch [deg]", "yaw [deg]"],
-                                        ),
+                                        |data| {
+                                            concat_trace_refs_matching(
+                                                [data.navigation_misalignment.as_slice()],
+                                                &["roll [deg]", "pitch [deg]", "yaw [deg]"],
+                                            )
+                                        },
                                         true,
                                     )
                                     .with_interaction(
@@ -311,36 +328,44 @@ impl App {
                                 "Mount Estimates",
                                 true,
                                 vec![
-                                    plot_spec(
+                                    run_plot(
                                         "Mount Roll",
-                                        concat_trace_refs_matching(
-                                            [self.data.navigation_misalignment.as_slice()],
-                                            &["mount roll", "Reference mount roll"],
-                                        ),
+                                        |data| {
+                                            concat_trace_refs_matching(
+                                                [data.navigation_misalignment.as_slice()],
+                                                &["mount roll", "Reference mount roll"],
+                                            )
+                                        },
                                         true,
                                     ),
-                                    plot_spec(
+                                    run_plot(
                                         "Mount Pitch",
-                                        concat_trace_refs_matching(
-                                            [self.data.navigation_misalignment.as_slice()],
-                                            &["mount pitch", "Reference mount pitch"],
-                                        ),
+                                        |data| {
+                                            concat_trace_refs_matching(
+                                                [data.navigation_misalignment.as_slice()],
+                                                &["mount pitch", "Reference mount pitch"],
+                                            )
+                                        },
                                         true,
                                     ),
-                                    plot_spec(
+                                    run_plot(
                                         "Mount Yaw",
-                                        concat_trace_refs_matching(
-                                            [self.data.navigation_misalignment.as_slice()],
-                                            &["mount yaw", "Reference mount yaw"],
-                                        ),
+                                        |data| {
+                                            concat_trace_refs_matching(
+                                                [data.navigation_misalignment.as_slice()],
+                                                &["mount yaw", "Reference mount yaw"],
+                                            )
+                                        },
                                         true,
                                     ),
-                                    plot_spec(
+                                    run_plot(
                                         "Mount Quaternion Error [deg]",
-                                        concat_trace_refs_matching(
-                                            [self.data.navigation_misalignment.as_slice()],
-                                            &["quaternion error"],
-                                        ),
+                                        |data| {
+                                            concat_trace_refs_matching(
+                                                [data.navigation_misalignment.as_slice()],
+                                                &["quaternion error"],
+                                            )
+                                        },
                                         true,
                                     )
                                     .with_log_y(LOG_Y_FLOOR, Some("deg")),
@@ -350,9 +375,9 @@ impl App {
                                 "Mounting Uncertainty",
                                 true,
                                 vec![
-                                    plot_spec(
+                                    run_plot(
                                         "Mounting Standard Deviation [deg]",
-                                        trace_refs(&self.data.navigation_mount_sigma),
+                                        |data| trace_refs(&data.navigation_mount_sigma),
                                         true,
                                     )
                                     .with_log_y(LOG_Y_FLOOR, Some("deg")),
@@ -369,13 +394,13 @@ impl App {
                         &event_markers,
                     );
                 });
-                self.remember_plot_hover(ctx, hovered_t_s);
+                self.remember_plot_response(ctx, plot_response);
             }
             Page::Calibration => {
-                let mut hovered_t_s = None;
+                let mut plot_response = PlotResponse::default();
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let event_markers = self.timeseries_event_markers();
-                    hovered_t_s = draw_analysis_sections_page(
+                    plot_response = draw_analysis_sections_page(
                         ui,
                         "Calibration",
                         "Additive IMU corrections and navigation uncertainty.",
@@ -384,20 +409,22 @@ impl App {
                                 "Calibration States",
                                 true,
                                 vec![
-                                    plot_spec(
+                                    run_plot(
                                         "Gyro Correction",
-                                        concat_trace_refs([self
-                                            .data
-                                            .navigation_bias_gyro
-                                            .as_slice()]),
+                                        |data| {
+                                            concat_trace_refs([data
+                                                .navigation_bias_gyro
+                                                .as_slice()])
+                                        },
                                         true,
                                     ),
-                                    plot_spec(
+                                    run_plot(
                                         "Accelerometer Correction",
-                                        concat_trace_refs([self
-                                            .data
-                                            .navigation_bias_accel
-                                            .as_slice()]),
+                                        |data| {
+                                            concat_trace_refs([data
+                                                .navigation_bias_accel
+                                                .as_slice()])
+                                        },
                                         true,
                                     ),
                                 ],
@@ -406,21 +433,21 @@ impl App {
                                 "Covariance Diagonals",
                                 false,
                                 vec![
-                                    plot_spec(
+                                    run_plot(
                                         "Bias Sigma",
-                                        concat_trace_refs([self
-                                            .data
-                                            .navigation_cov_bias
-                                            .as_slice()]),
+                                        |data| {
+                                            concat_trace_refs([data.navigation_cov_bias.as_slice()])
+                                        },
                                         true,
                                     )
                                     .with_log_y(LOG_Y_FLOOR, None),
-                                    plot_spec(
+                                    run_plot(
                                         "Non-bias Sigma",
-                                        concat_trace_refs([self
-                                            .data
-                                            .navigation_cov_nonbias
-                                            .as_slice()]),
+                                        |data| {
+                                            concat_trace_refs([data
+                                                .navigation_cov_nonbias
+                                                .as_slice()])
+                                        },
                                         true,
                                     )
                                     .with_log_y(LOG_Y_FLOOR, None),
@@ -437,13 +464,13 @@ impl App {
                         &event_markers,
                     );
                 });
-                self.remember_plot_hover(ctx, hovered_t_s);
+                self.remember_plot_response(ctx, plot_response);
             }
             Page::Sensors => {
-                let mut hovered_t_s = None;
+                let mut plot_response = PlotResponse::default();
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let event_markers = self.timeseries_event_markers();
-                    hovered_t_s = draw_analysis_sections_page(
+                    plot_response = draw_analysis_sections_page(
                         ui,
                         "Sensors",
                         "Raw and calibrated sensor signals.",
@@ -451,23 +478,45 @@ impl App {
                             "Source Sensors",
                             true,
                             vec![
-                                plot_spec(
+                                run_plot(
                                     "GNSS Signal Strength",
-                                    trace_refs(&self.data.sat_cn0),
+                                    |data| trace_refs(&data.sat_cn0),
                                     false,
                                 ),
-                                plot_spec(
+                                run_plot(
                                     "Raw IMU Gyro",
-                                    trace_refs(&self.data.imu_raw_gyro),
+                                    |data| trace_refs(&data.imu_raw_gyro),
                                     true,
                                 ),
-                                plot_spec(
+                                run_plot(
                                     "Raw IMU Accel",
-                                    trace_refs(&self.data.imu_raw_accel),
+                                    |data| trace_refs(&data.imu_raw_accel),
                                     true,
                                 ),
-                                plot_spec("Calibrated IMU Gyro", imu_cal_gyro, true),
-                                plot_spec("Calibrated IMU Accel", imu_cal_accel, true),
+                                run_plot(
+                                    "Calibrated IMU Gyro",
+                                    |data| {
+                                        data.imu_cal_gyro
+                                            .iter()
+                                            .filter(|trace| {
+                                                !trace.name.starts_with("IMU measurement ")
+                                            })
+                                            .collect()
+                                    },
+                                    true,
+                                ),
+                                run_plot(
+                                    "Calibrated IMU Accel",
+                                    |data| {
+                                        data.imu_cal_accel
+                                            .iter()
+                                            .filter(|trace| {
+                                                !trace.name.starts_with("IMU measurement ")
+                                            })
+                                            .collect()
+                                    },
+                                    true,
+                                ),
                             ],
                         )],
                         self.plot_render_options(),
@@ -480,13 +529,13 @@ impl App {
                         &event_markers,
                     );
                 });
-                self.remember_plot_hover(ctx, hovered_t_s);
+                self.remember_plot_response(ctx, plot_response);
             }
             Page::Diagnostics => {
-                let mut hovered_t_s = None;
+                let mut plot_response = PlotResponse::default();
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let event_markers = self.timeseries_event_markers();
-                    hovered_t_s = draw_analysis_sections_page(
+                    plot_response = draw_analysis_sections_page(
                         ui,
                         "Diagnostics",
                         "Physical-block innovation tests and the joint navigation correction.",
@@ -494,18 +543,18 @@ impl App {
                             plot_section(
                                 "Physical Observation Blocks",
                                 true,
-                                vec![plot_spec(
+                                vec![run_plot(
                                     "Constraint Normalized Innovation Squared",
-                                    trace_refs(&self.data.navigation_nhc_nis),
+                                    |data| trace_refs(&data.navigation_nhc_nis),
                                     true,
                                 )],
                             ),
                             plot_section(
                                 "Filter Update Diagnostics",
                                 true,
-                                vec![plot_spec(
+                                vec![run_plot(
                                     "Navigation Mount Correction",
-                                    trace_refs(&self.data.navigation_mount_dx),
+                                    |data| trace_refs(&data.navigation_mount_dx),
                                     true,
                                 )],
                             ),
@@ -520,48 +569,14 @@ impl App {
                         &event_markers,
                     );
                 });
-                self.remember_plot_hover(ctx, hovered_t_s);
+                self.remember_plot_response(ctx, plot_response);
             }
             Page::Events => {
                 self.draw_trip_summary_panel(ctx);
-                let bump_pitch: Vec<&Trace> = self
-                    .data
-                    .navigation_bump_pitch_speed
-                    .iter()
-                    .filter(|t| t.name.contains("pitch"))
-                    .collect();
-                let bump_speed: Vec<&Trace> = self
-                    .data
-                    .navigation_bump_pitch_speed
-                    .iter()
-                    .filter(|t| t.name.contains("speed"))
-                    .collect();
-                let bump_time: Vec<&Trace> = self.data.navigation_bump_diag.iter().collect();
-                let roughness: Vec<&Trace> = self.data.navigation_road_roughness.iter().collect();
-                let hill_reverse: Vec<&Trace> = concat_trace_refs_matching(
-                    [self.data.navigation_road_event_motion.as_slice()],
-                    &[
-                        "Event vehicle pitch",
-                        "Event forward velocity",
-                        "Event speed",
-                    ],
-                );
-                let harsh_longitudinal: Vec<&Trace> = concat_trace_refs_matching(
-                    [self.data.navigation_road_event_motion.as_slice()],
-                    &[
-                        "Event forward velocity",
-                        "Event longitudinal accel raw",
-                        "Event longitudinal accel EMA",
-                    ],
-                );
-                let harsh_cornering: Vec<&Trace> = concat_trace_refs_matching(
-                    [self.data.navigation_road_event_motion.as_slice()],
-                    &["Event lateral accel", "Event yaw rate", "Event speed"],
-                );
-                let mut hovered_t_s = None;
+                let mut plot_response = PlotResponse::default();
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let event_markers = self.timeseries_event_markers();
-                    hovered_t_s = draw_analysis_sections_page(
+                    plot_response = draw_analysis_sections_page(
                         ui,
                         "Events",
                         "Detector signals for road-event investigation. Event markers are overlaid on each plot.",
@@ -570,38 +585,38 @@ impl App {
                                 "Speed Bumps",
                                 true,
                                 vec![
-                                    plot_spec("Navigation Bump Pitch", bump_pitch, true),
-                                    plot_spec("Navigation Bump Speed", bump_speed, true),
-                                    plot_spec("Speed Bump Detector", bump_time, true),
+                                    run_plot("Navigation Bump Pitch", |data| concat_trace_refs_matching([data.navigation_bump_pitch_speed.as_slice()], &["pitch"]), true),
+                                    run_plot("Navigation Bump Speed", |data| concat_trace_refs_matching([data.navigation_bump_pitch_speed.as_slice()], &["speed"]), true),
+                                    run_plot("Speed Bump Detector", |data| trace_refs(&data.navigation_bump_diag), true),
                                 ],
                             ),
                             plot_section(
                                 "Hills And Reverse",
                                 true,
-                                vec![plot_spec("Pitch, Speed, Forward Velocity", hill_reverse, true)],
+                                vec![run_plot("Pitch, Speed, Forward Velocity", |data| concat_trace_refs_matching([data.navigation_road_event_motion.as_slice()], &["Event vehicle pitch", "Event forward velocity", "Event speed"]), true)],
                             ),
                             plot_section(
                                 "Harsh Acceleration And Braking",
                                 true,
-                                vec![plot_spec(
+                                vec![run_plot(
                                     "Longitudinal Event Signals",
-                                    harsh_longitudinal,
+                                    |data| concat_trace_refs_matching([data.navigation_road_event_motion.as_slice()], &["Event forward velocity", "Event longitudinal accel raw", "Event longitudinal accel EMA"]),
                                     true,
                                 )],
                             ),
                             plot_section(
                                 "Harsh Cornering",
                                 true,
-                                vec![plot_spec(
+                                vec![run_plot(
                                     "Lateral Load, Yaw Rate, Speed",
-                                    harsh_cornering,
+                                    |data| concat_trace_refs_matching([data.navigation_road_event_motion.as_slice()], &["Event lateral accel", "Event yaw rate", "Event speed"]),
                                     true,
                                 )],
                             ),
                             plot_section(
                                 "Road Surface",
                                 true,
-                                vec![plot_spec("Roughness And Shocks", roughness, true)],
+                                vec![run_plot("Roughness And Shocks", |data| trace_refs(&data.navigation_road_roughness), true)],
                             ),
                         ],
                         self.plot_render_options(),
@@ -611,7 +626,7 @@ impl App {
                         &event_markers,
                     );
                 });
-                self.remember_plot_hover(ctx, hovered_t_s);
+                self.remember_plot_response(ctx, plot_response);
             }
         }
     }
@@ -762,9 +777,27 @@ impl App {
         if !self.show_navigation {
             map_traces.retain(|t| !t.name.contains("Navigation"));
         }
+        let baseline_traces: Vec<&Trace> = self
+            .ghost_data
+            .as_ref()
+            .filter(|_| self.workspace.show_baseline && self.show_navigation)
+            .map(|data| {
+                data.navigation_map
+                    .iter()
+                    .filter(|trace| trace.name.starts_with("Navigation"))
+                    .collect()
+            })
+            .unwrap_or_default();
         if !ui.ctx().will_discard()
             && std::mem::take(&mut self.workspace.recenter_requested)
-            && let Some((center, zoom)) = super::maps::fitted_route_view(&map_traces, size)
+            && let Some((center, zoom)) = super::maps::fitted_route_view(
+                &map_traces
+                    .iter()
+                    .chain(&baseline_traces)
+                    .copied()
+                    .collect::<Vec<_>>(),
+                size,
+            )
         {
             self.map_center = center;
             let _ = self.map_memory.set_zoom(zoom);
@@ -811,6 +844,7 @@ impl App {
         let basemap = BasemapTheme::new(self.ui_theme, &attribution);
         let track = TrackOverlay {
             palette: basemap.palette(),
+            baseline_traces,
             traces: map_traces,
             headings,
             cursor_samples,
@@ -878,7 +912,13 @@ impl App {
             self.show_gnss_map,
             self.show_navigation,
         );
-        if traces.is_empty() {
+        let baseline_traces = self
+            .ghost_data
+            .as_ref()
+            .filter(|_| self.workspace.show_baseline && self.show_navigation)
+            .map(|data| synthetic_trajectory_traces(data, ui.visuals(), false, false, true))
+            .unwrap_or_default();
+        if traces.is_empty() && baseline_traces.is_empty() {
             ui.allocate_ui(size, |ui| {
                 ui.centered_and_justified(|ui| {
                     ui.label(egui::RichText::new("No local trajectory").weak());
@@ -919,9 +959,30 @@ impl App {
             plot = plot.reset();
         }
         plot.show(ui, |plot_ui| {
-            for trace in traces {
+            let bounds = plot_ui.plot_bounds();
+            let auto = plot_ui.auto_bounds();
+            let resetting = plot_ui.response().double_clicked();
+            // Full geometry is needed when fitting/resetting an axis. Manual
+            // views clip before dashed strokes are expanded into screen shapes.
+            let clip_ranges = [
+                (!auto.x && !resetting).then_some([bounds.min()[0], bounds.max()[0]]),
+                (!auto.y && !resetting).then_some([bounds.min()[1], bounds.max()[1]]),
+            ];
+            for (trace, baseline) in baseline_traces
+                .into_iter()
+                .map(|trace| (trace, true))
+                .chain(traces.into_iter().map(|trace| (trace, false)))
+            {
                 for mut segment in
                     trajectory_line_segments(&trace.points, SYNTHETIC_TRAJECTORY_MAX_POINTS)
+                        .into_iter()
+                        .flat_map(|segment| {
+                            if baseline {
+                                clip_polyline(&segment, clip_ranges)
+                            } else {
+                                vec![segment]
+                            }
+                        })
                 {
                     // Distinct f64 positions can still collapse onto the same f32
                     // screen coordinate. Avoid zero-length edges in the tessellator.
@@ -929,16 +990,25 @@ impl App {
                         plot_ui.screen_from_plot(PlotPoint::new(a[0], a[1]))
                             == plot_ui.screen_from_plot(PlotPoint::new(b[0], b[1]))
                     });
-                    let name = display_filter_trace_name(&trace.name);
+                    let name = if baseline {
+                        format!("{} baseline", display_filter_trace_name(&trace.name))
+                    } else {
+                        display_filter_trace_name(&trace.name)
+                    };
+                    let color = if baseline {
+                        super::colors::baseline_color(trace.color)
+                    } else {
+                        trace.color
+                    };
                     if segment.len() == 1 {
-                        plot_ui.points(
-                            Points::new(name, segment)
-                                .radius(2.0_f32)
-                                .color(trace.color),
-                        );
+                        plot_ui.points(Points::new(name, segment).radius(2.0_f32).color(color));
                     } else {
                         let points: PlotPoints<'_> = segment.into();
-                        plot_ui.line(Line::new(name, points).color(trace.color));
+                        let mut line = Line::new(name, points).color(color);
+                        if baseline {
+                            line = line.style(egui_plot::LineStyle::Dashed { length: 8.0 });
+                        }
+                        plot_ui.line(line);
                     }
                 }
             }
@@ -1019,6 +1089,128 @@ fn format_duration(seconds: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::trajectory_line_segments;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn retained_navigation_baseline_renders_without_current_estimates_or_reference_layers() {
+        use super::*;
+        use crate::visualizer::ui::colors::{baseline_color, trace_color};
+        use crate::visualizer::ui::plots::time_series_plot_id;
+        use crate::visualizer::ui::runtime::create_app;
+        use crate::visualizer::ui::workspace_state::{AnalysisPlot, WorkspaceLayout};
+
+        fn trace(name: &str, values: [f64; 2]) -> Trace {
+            Trace {
+                name: name.into(),
+                points: vec![[0.0, values[0]], [1.0, values[1]]],
+            }
+        }
+        fn visit(shape: &egui::Shape, visitor: &mut impl FnMut(&egui::Shape)) {
+            if let egui::Shape::Vec(shapes) = shape {
+                for shape in shapes {
+                    visit(shape, visitor);
+                }
+            } else {
+                visitor(shape);
+            }
+        }
+        fn render(app: &mut App, context: &egui::Context) -> egui::FullOutput {
+            let mut output = egui::FullOutput::default();
+            for frame in 0..3 {
+                output = context.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1400.0, 900.0),
+                        )),
+                        time: Some(frame as f64 / 30.0),
+                        ..Default::default()
+                    },
+                    |ctx| app.draw_current_page(ctx),
+                );
+            }
+            output
+        }
+        fn assert_baseline_curve(
+            output: &egui::FullOutput,
+            context: &egui::Context,
+            title: &str,
+            name: &str,
+        ) {
+            let memory = egui_plot::PlotMemory::load(context, time_series_plot_id(title))
+                .expect("a baseline-only panel is still a plot");
+            let frame = *memory.transform().frame();
+            let color = baseline_color(trace_color(name, &context.style().visuals));
+            let mut painted = false;
+            for clipped in &output.shapes {
+                visit(&clipped.shape, &mut |shape| {
+                    if let egui::Shape::LineSegment { points, stroke } = shape {
+                        let midpoint = points[0].lerp(points[1], 0.5);
+                        painted |= stroke.color == color
+                            && frame.contains(points[0])
+                            && frame.contains(points[1])
+                            && (midpoint.y - frame.center().y).abs() < frame.height() * 0.25;
+                    }
+                });
+            }
+            assert!(
+                painted,
+                "the saved curve is painted inside {title}, beyond its legend"
+            );
+        }
+
+        for show_reference in [true, false] {
+            let current = PlotData {
+                navigation_cmp_pos: vec![
+                    trace("Synthetic truth posN [m]", [0.0, 1.0]),
+                    trace("Synthetic truth posE [m]", [0.0, 1.0]),
+                ],
+                navigation_cmp_vel: vec![trace("Synthetic truth vN [m/s]", [0.0, 1.0])],
+                ..Default::default()
+            };
+            let baseline = PlotData {
+                navigation_cmp_pos: vec![
+                    trace("Navigation posN [m]", [10.0, 20.0]),
+                    trace("Navigation posE [m]", [30.0, 40.0]),
+                ],
+                navigation_cmp_vel: vec![trace("Navigation velN [m/s]", [10.0, 20.0])],
+                ..Default::default()
+            };
+            let context = egui::Context::default();
+            let creation = eframe::CreationContext::_new_kittest(context.clone());
+            let mut app = create_app(&creation, current, false, None);
+            app.data_origin = DataOrigin::Synthetic;
+            app.ghost_data = Some(baseline);
+            app.workspace.show_baseline = true;
+            app.workspace.layout = WorkspaceLayout::SideBySide;
+            app.workspace.plots = vec![AnalysisPlot::PositionNorth];
+            app.show_reference = show_reference;
+            app.show_gnss_map = false;
+            let output = render(&mut app, &context);
+            assert_baseline_curve(
+                &output,
+                &context,
+                AnalysisPlot::PositionNorth.title(),
+                "Navigation posN [m]",
+            );
+            let mut trajectory = false;
+            for clipped in &output.shapes {
+                visit(&clipped.shape, &mut |shape| {
+                    if let egui::Shape::Text(text) = shape {
+                        trajectory |= text.galley.text() == "Navigation baseline";
+                    }
+                });
+            }
+            assert!(
+                trajectory,
+                "the synthetic map keeps its baseline when current navigation is absent"
+            );
+
+            app.page = Page::Motion;
+            let output = render(&mut app, &context);
+            assert_baseline_curve(&output, &context, "North Velocity", "Navigation velN [m/s]");
+        }
+    }
 
     #[test]
     fn trajectory_segments_preserve_gaps_and_route_order_without_stationary_edges() {

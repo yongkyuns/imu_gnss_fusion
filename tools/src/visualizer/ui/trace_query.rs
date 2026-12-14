@@ -1,27 +1,62 @@
 //! Pure trace lookup, filtering, interpolation, and UI-derived trace helpers.
 
-use crate::visualizer::model::{PlotData, Trace};
+use crate::visualizer::model::{PlotData, Trace, trace_time_gap_limit};
+
+/// Display domains for periodic Euler coordinates. Pitch, errors, and sigmas
+/// are not periodic trace values.
+pub(super) fn circular_range(name: &str) -> Option<[f64; 2]> {
+    let coordinate = ["Navigation ", "Reference ", "Synthetic truth "]
+        .into_iter()
+        .find_map(|prefix| name.strip_prefix(prefix))?;
+    match coordinate {
+        "yaw [deg]" => Some([0.0, 360.0]),
+        "roll [deg]" | "mount roll [deg]" | "mount yaw [deg]" => Some([-180.0, 180.0]),
+        _ => None,
+    }
+}
 
 pub(super) fn sample_trace_at(trace: &Trace, t_s: f64) -> Option<f64> {
+    sample_trace_with_gap(trace, t_s, f64::INFINITY)
+}
+
+fn sample_trace_with_gap(trace: &Trace, t_s: f64, gap_limit: f64) -> Option<f64> {
     if !t_s.is_finite() || trace.points.is_empty() {
         return None;
     }
     let points = &trace.points;
     let idx = points.partition_point(|p| p[0] < t_s);
-    if idx == 0 {
-        return points.first().map(|p| p[1]);
+    let b = *points.get(idx)?;
+    if !b[0].is_finite() || !b[1].is_finite() {
+        return None;
     }
-    if idx >= points.len() {
-        return points.last().map(|p| p[1]);
+    let range = circular_range(&trace.name);
+    let normalize = |value: f64| match range {
+        Some([start, end]) => start + (value - start).rem_euclid(end - start),
+        None => value,
+    };
+    if b[0] == t_s {
+        return Some(normalize(b[1]));
     }
-    let a = points[idx - 1];
-    let b = points[idx];
+    let a = *points.get(idx.checked_sub(1)?)?;
     let dt = b[0] - a[0];
-    if dt.abs() <= f64::EPSILON {
-        return Some(b[1]);
+    if !a[0].is_finite()
+        || !a[1].is_finite()
+        || !dt.is_finite()
+        || dt <= 0.0
+        || dt > gap_limit
+        || t_s <= a[0]
+        || t_s >= b[0]
+    {
+        return None;
     }
-    let alpha = ((t_s - a[0]) / dt).clamp(0.0, 1.0);
-    Some(a[1] + alpha * (b[1] - a[1]))
+    let start = normalize(a[1]);
+    let delta = if range.is_some() {
+        wrap_degrees(normalize(b[1]) - start)
+    } else {
+        b[1] - start
+    };
+    let value = normalize(start + ((t_s - a[0]) / dt) * delta);
+    value.is_finite().then_some(value)
 }
 
 pub(super) fn find_trace_exact<'a>(traces: &'a [Trace], name: &str) -> Option<&'a Trace> {
@@ -169,30 +204,37 @@ fn body_velocity_trace_set(
         return Vec::new();
     };
 
-    let mut longitudinal = Vec::new();
-    let mut lateral = Vec::new();
-    let mut vertical = Vec::new();
+    let mut longitudinal = Vec::with_capacity(vel_n.points.len());
+    let mut lateral = Vec::with_capacity(vel_n.points.len());
+    let mut vertical = Vec::with_capacity(vel_n.points.len());
+    let sources =
+        [vel_e, vel_d, roll, pitch, yaw].map(|trace| (trace, trace_time_gap_limit(&trace.points)));
+    let mut has_values = false;
     for p in &vel_n.points {
         let t_s = p[0];
-        let Some(ve) = sample_trace_at(vel_e, t_s) else {
-            continue;
-        };
-        let Some(vd) = sample_trace_at(vel_d, t_s) else {
-            continue;
-        };
-        let Some(roll_deg) = sample_trace_at(roll, t_s) else {
-            continue;
-        };
-        let Some(pitch_deg) = sample_trace_at(pitch, t_s) else {
-            continue;
-        };
-        let Some(yaw_deg) = sample_trace_at(yaw, t_s) else {
-            continue;
-        };
-        let body = ned_velocity_to_vehicle_body([p[1], ve, vd], roll_deg, pitch_deg, yaw_deg);
+        let mut body = [f64::NAN; 3];
+        if t_s.is_finite()
+            && p[1].is_finite()
+            && let [
+                Some(ve),
+                Some(vd),
+                Some(roll_deg),
+                Some(pitch_deg),
+                Some(yaw_deg),
+            ] = sources.map(|(trace, gap)| sample_trace_with_gap(trace, t_s, gap))
+        {
+            body = ned_velocity_to_vehicle_body([p[1], ve, vd], roll_deg, pitch_deg, yaw_deg);
+            if body.iter().any(|value| !value.is_finite()) {
+                body = [f64::NAN; 3];
+            }
+        }
+        has_values |= body[0].is_finite();
         longitudinal.push([t_s, body[0]]);
         lateral.push([t_s, body[1]]);
         vertical.push([t_s, body[2]]);
+    }
+    if !has_values {
+        return Vec::new();
     }
     [
         Trace {
@@ -209,7 +251,6 @@ fn body_velocity_trace_set(
         },
     ]
     .into_iter()
-    .filter(|trace| !trace.points.is_empty())
     .collect()
 }
 
@@ -279,20 +320,25 @@ fn attitude_error_trace(
     estimate: &Trace,
     reference: &Trace,
 ) -> Option<Trace> {
+    let reference_gap = trace_time_gap_limit(&reference.points);
+    let mut finite_points = 0;
     let points: Vec<[f64; 2]> = estimate
         .points
         .iter()
-        .filter_map(|p| {
+        .map(|p| {
             let [t_s, estimate_deg] = *p;
-            if !t_s.is_finite() || !estimate_deg.is_finite() {
-                return None;
-            }
-            sample_trace_at(reference, t_s)
-                .filter(|reference_deg| reference_deg.is_finite())
-                .map(|reference_deg| [t_s, wrap_degrees(estimate_deg - reference_deg)])
+            let error = if t_s.is_finite() && estimate_deg.is_finite() {
+                sample_trace_with_gap(reference, t_s, reference_gap)
+                    .map(|reference_deg| wrap_degrees(estimate_deg - reference_deg))
+                    .filter(|error| error.is_finite())
+            } else {
+                None
+            };
+            finite_points += usize::from(error.is_some());
+            [t_s, error.unwrap_or(f64::NAN)]
         })
         .collect();
-    (points.len() >= 2).then(|| Trace {
+    (finite_points >= 2).then(|| Trace {
         name: format!("{system} {axis} error [deg]"),
         points,
     })
@@ -300,4 +346,145 @@ fn attitude_error_trace(
 
 pub(super) fn wrap_degrees(value: f64) -> f64 {
     (value + 180.0).rem_euclid(360.0) - 180.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn trace(name: &str, points: &[[f64; 2]]) -> Trace {
+        Trace {
+            name: name.into(),
+            points: points.to_vec(),
+        }
+    }
+
+    #[test]
+    fn circular_domains_match_only_periodic_state_coordinates() {
+        for source in ["Navigation", "Reference", "Synthetic truth"] {
+            assert_eq!(
+                circular_range(&format!("{source} yaw [deg]")),
+                Some([0.0, 360.0])
+            );
+            for coordinate in ["roll", "mount roll", "mount yaw"] {
+                assert_eq!(
+                    circular_range(&format!("{source} {coordinate} [deg]")),
+                    Some([-180.0, 180.0])
+                );
+            }
+            for coordinate in ["pitch", "mount pitch", "yaw error", "mount yaw sigma"] {
+                assert_eq!(
+                    circular_range(&format!("{source} {coordinate} [deg]")),
+                    None
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn interpolation_takes_the_short_arc_only_for_periodic_coordinates() {
+        let heading = trace("Reference yaw [deg]", &[[0.0, 359.0], [2.0, 1.0]]);
+        assert_eq!(sample_trace_at(&heading, 1.0), Some(0.0));
+        let mount = trace("Navigation mount yaw [deg]", &[[0.0, 179.0], [2.0, -179.0]]);
+        assert_eq!(sample_trace_at(&mount, 1.0), Some(-180.0));
+        let pitch = trace("Navigation pitch [deg]", &[[0.0, 89.0], [2.0, -89.0]]);
+        assert_eq!(sample_trace_at(&pitch, 1.0), Some(0.0));
+        let scalar = trace("Speed [m/s]", &[[0.0, 359.0], [2.0, 1.0]]);
+        assert_eq!(sample_trace_at(&scalar, 1.0), Some(180.0));
+    }
+
+    #[test]
+    fn interpolation_does_not_extrapolate_or_bridge_nonfinite_samples() {
+        let values = trace("Speed [m/s]", &[[1.0, 2.0], [2.0, f64::NAN], [3.0, 6.0]]);
+        assert_eq!(sample_trace_at(&values, 0.0), None);
+        assert_eq!(sample_trace_at(&values, 1.0), Some(2.0));
+        assert_eq!(sample_trace_at(&values, 1.5), None);
+        assert_eq!(sample_trace_at(&values, 2.0), None);
+        assert_eq!(sample_trace_at(&values, 2.5), None);
+        assert_eq!(sample_trace_at(&values, 3.0), Some(6.0));
+        assert_eq!(sample_trace_at(&values, 4.0), None);
+        assert_eq!(sample_trace_at(&values, f64::NAN), None);
+    }
+
+    #[test]
+    fn heading_errors_use_short_arc_reference_and_its_actual_coverage() {
+        let estimate = trace(
+            "Navigation yaw [deg]",
+            &[
+                [0.0, 359.0],
+                [1.0, 359.0],
+                [2.0, 0.0],
+                [3.0, 1.0],
+                [4.0, 1.0],
+            ],
+        );
+        let reference = trace("Reference yaw [deg]", &[[1.0, 359.0], [3.0, 1.0]]);
+        let errors = attitude_error_trace("Navigation", "yaw", &estimate, &reference).unwrap();
+        assert!(errors.points[0][1].is_nan());
+        assert_eq!(&errors.points[1..4], &[[1.0, 0.0], [2.0, 0.0], [3.0, 0.0]]);
+        assert!(errors.points[4][1].is_nan());
+    }
+
+    #[test]
+    fn heading_errors_preserve_explicit_and_missing_reference_gaps() {
+        let estimate = trace(
+            "Navigation yaw [deg]",
+            &[
+                [0.0, 0.0],
+                [0.5, 0.0],
+                [1.0, 0.0],
+                [2.0, 0.0],
+                [6.0, 0.0],
+                [10.0, 0.0],
+                [11.0, 0.0],
+            ],
+        );
+        let reference = trace(
+            "Reference yaw [deg]",
+            &[
+                [0.0, 0.0],
+                [1.0, f64::NAN],
+                [2.0, 0.0],
+                [3.0, 0.0],
+                [10.0, 0.0],
+                [11.0, 0.0],
+            ],
+        );
+        let errors = attitude_error_trace("Navigation", "yaw", &estimate, &reference).unwrap();
+        for index in [1, 2, 4] {
+            assert!(errors.points[index][1].is_nan());
+        }
+        for index in [0, 3, 5, 6] {
+            assert_eq!(errors.points[index][1], 0.0);
+        }
+    }
+
+    #[test]
+    fn body_velocity_uses_circular_heading_and_preserves_missing_coverage() {
+        let data = PlotData {
+            navigation_cmp_vel: vec![
+                trace(
+                    "Navigation vN [m/s]",
+                    &[[0.0, 1.0], [1.0, 1.0], [2.0, 1.0], [3.0, 1.0], [4.0, 1.0]],
+                ),
+                trace("Navigation vE [m/s]", &[[0.0, 0.0], [4.0, 0.0]]),
+                trace("Navigation vD [m/s]", &[[0.0, 0.0], [4.0, 0.0]]),
+            ],
+            navigation_cmp_att: vec![
+                trace("Navigation roll [deg]", &[[0.0, 0.0], [4.0, 0.0]]),
+                trace("Navigation pitch [deg]", &[[0.0, 0.0], [4.0, 0.0]]),
+                trace("Navigation yaw [deg]", &[[1.0, 359.0], [3.0, 1.0]]),
+            ],
+            ..PlotData::default()
+        };
+        let body = vehicle_body_velocity_traces(&data);
+        assert_eq!(body.len(), 3);
+        for component in &body {
+            assert!(component.points[0][1].is_nan());
+            assert!(component.points[4][1].is_nan());
+        }
+        assert_eq!(body[0].points[2], [2.0, 1.0]);
+        assert_eq!(body[1].points[2], [2.0, 0.0]);
+        assert_eq!(body[2].points[2], [2.0, 0.0]);
+    }
 }
