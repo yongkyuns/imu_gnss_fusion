@@ -860,7 +860,12 @@ impl SensorFusion {
 
         self.last_alignment_fix_s = Some(gnss.t_s);
         let prior = alignment
-            .finish(observation, config.motion_yaw_sigma_rad, epoch, &self.config)
+            .finish(
+                observation,
+                config.motion_yaw_sigma_rad,
+                epoch,
+                &self.config,
+            )
             .map_err(initialization_error)?;
         if let Some((state, covariance)) = prior {
             return self.install_motion_prior(state, covariance, epoch);

@@ -314,7 +314,8 @@ impl<'a> AlignmentGeometry<'a> {
         let relative = c.relative_transport * s.relative.as_vector()
             + c.relative_bias_jacobian * earth_bias.as_vector();
         let attitude = self.earth.inverse() * (dr + Vector3::from_vector(c.rotation * relative));
-        let car1 = match self.config.initialization.mount_mode {
+        let mount_mode = self.config.initialization.mount_mode;
+        let car1 = match mount_mode {
             MountMode::Auto => {
                 self.q_en * Vector3::new(s.car_tilt_n.x, s.car_tilt_n.y, parameters.w)
             }
@@ -361,10 +362,7 @@ impl<'a> AlignmentGeometry<'a> {
             beta.as_vector(),
         )
         .ok_or(InitializationError::InvalidObservation)?;
-        let next_course = if matches!(
-            self.config.initialization.mount_mode,
-            MountMode::Auto
-        ) {
+        let next_course = if matches!(mount_mode, MountMode::Auto) {
             let dv = self.q_en.inverse() * rear_velocity;
             let v = c.rear_velocity_n;
             (-v.y * dv.x + v.x * dv.y) / (v.x * v.x + v.y * v.y)
@@ -407,23 +405,17 @@ impl<'a> AlignmentGeometry<'a> {
     }
 
     fn course_from_velocity(&self, velocity_n: Vector3<Ned>) -> Option<f32> {
-        if matches!(
-            self.config.initialization.mount_mode,
-            MountMode::Manual(_)
-        ) {
+        if matches!(self.config.initialization.mount_mode, MountMode::Manual(_)) {
             return Some(0.);
         }
         let speed_squared = velocity_n.x * velocity_n.x + velocity_n.y * velocity_n.y;
         if !speed_squared.is_finite() || speed_squared <= 0. {
             return None;
         }
-        Some(
-            velocity_n.y.atan2(velocity_n.x)
-                + match self.config.initialization.initial_travel_direction
-                {
-                    InitialTravelDirection::Forward => 0.,
-                    InitialTravelDirection::Reverse => core::f32::consts::PI,
-                },
-        )
+        let direction_offset = match self.config.initialization.initial_travel_direction {
+            InitialTravelDirection::Forward => 0.,
+            InitialTravelDirection::Reverse => core::f32::consts::PI,
+        };
+        Some(velocity_n.y.atan2(velocity_n.x) + direction_offset)
     }
 }
