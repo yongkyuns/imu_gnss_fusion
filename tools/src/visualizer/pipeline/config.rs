@@ -62,9 +62,15 @@ pub struct FusionTuningConfig {
     pub constraints: ConstraintProfile,
     pub buffer_latency_s: f64,
     pub max_interval_s: f32,
+    #[serde(default = "default_pseudo_measurement_stride")]
+    pub pseudo_measurement_stride: u16,
     pub antenna_fixed_car: [f32; 3],
     pub rear_fixed_car: [f32; 3],
     pub harsh_behavior_preset: HarshBehaviorPreset,
+}
+
+fn default_pseudo_measurement_stride() -> u16 {
+    Config::default().filter.pseudo_measurement_stride.get()
 }
 
 impl Default for FusionTuningConfig {
@@ -104,6 +110,7 @@ impl Default for FusionTuningConfig {
             },
             buffer_latency_s: config.timing.buffer_latency_s,
             max_interval_s: config.filter.max_interval_s,
+            pseudo_measurement_stride: config.filter.pseudo_measurement_stride.get(),
             antenna_fixed_car: config.filter.geometry.antenna_fixed_car.into_array(),
             rear_fixed_car: config.filter.geometry.rear_fixed_car.into_array(),
             harsh_behavior_preset: HarshBehaviorPreset::Balanced,
@@ -128,6 +135,9 @@ impl FusionTuningConfig {
             SpectralDensity::correlated(Matrix::from_rows(self.noise.gyro_turn))
                 .map_err(failure)?;
         config.filter.max_interval_s = self.max_interval_s;
+        config.filter.pseudo_measurement_stride =
+            core::num::NonZeroU16::new(self.pseudo_measurement_stride)
+                .ok_or_else(|| anyhow!("pseudo measurement stride must be positive"))?;
         config.filter.geometry.antenna_fixed_car = Vector3::from_array(self.antenna_fixed_car);
         config.filter.geometry.rear_fixed_car = Vector3::from_array(self.rear_fixed_car);
         config.initialization.prior_std = Vector::from_array(self.initialization.prior_std);
@@ -192,10 +202,12 @@ mod tests {
         profile.initialization.heading_prior_rad = Some(0.7);
         profile.initialization.stationary_gyro_change_gate = 12.5;
         profile.noise.imu[0][0] = 4e-5;
+        profile.pseudo_measurement_stride = 5;
         let serialized = serde_json::to_string(&profile).unwrap();
         let restored: FusionTuningConfig = serde_json::from_str(&serialized).unwrap();
         let config = restored.runtime_config(None).unwrap();
         assert_eq!(config.filter.noise.imu.intensity()[(0, 0)], 4e-5);
+        assert_eq!(config.filter.pseudo_measurement_stride.get(), 5);
         assert_eq!(config.initialization.antenna_height_m, 1.2);
         assert_eq!(config.initialization.delay_s, 0.025);
         assert_eq!(config.initialization.heading_prior_rad, Some(0.7));
