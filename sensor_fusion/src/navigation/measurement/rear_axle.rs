@@ -32,7 +32,7 @@ pub fn rear_axle_velocity(state: &NominalState, input: ImuInput, geometry: &Geom
     result
         .h
         .block_mut_at::<2, 1, 0, 20>()
-        .copy_from(&length.as_vector().block_at::<2, 1, 1, 0>());
+        .copy_from(length.as_vector().segment_at::<2, 1>());
     result
         .d
         .block_mut_at::<2, 3, 0, 3>()

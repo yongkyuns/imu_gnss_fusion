@@ -66,12 +66,9 @@ pub fn refine_gravity_prior_with_policy(
     }
     let model = gravity_initialization(state, observation.mean_specific_force_s);
     let mut joint = JointFactor::<24>::zero();
-    prior.write_square_root(&mut joint.error, 0)?;
+    joint.error.copy_square_root_at::<0>(prior);
     let noise = observation.covariance.factor();
-    joint
-        .residual
-        .block_mut_at::<3, 1, 0, 0>()
-        .copy_from(&(-model.value.cast::<f32>()));
+    *joint.residual.segment_mut_at::<3, 0>() = -model.value.cast::<f32>();
     matmul_view_into(
         &model.h,
         &joint.error.block_at::<21, 21, 0, 0>(),

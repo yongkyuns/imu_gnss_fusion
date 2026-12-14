@@ -71,10 +71,7 @@ impl VelocityProjection {
     }
     fn apply(self, model: &mut Model<6>) {
         if self.dimensions() == 0 {
-            model
-                .value
-                .block_mut_at::<3, 1, 3, 0>()
-                .copy_from(&Vector::<3, f64>::zeros());
+            *model.value.segment_mut_at::<3, 3>() = Vector::<3, f64>::zeros();
             model
                 .h
                 .block_mut_at::<3, 21, 3, 0>()
@@ -86,13 +83,10 @@ impl VelocityProjection {
             return;
         }
         let projection = self.matrix();
-        let velocity: Vector<3> = Matrix::from_view(&model.value.block_at::<3, 1, 3, 0>()).cast();
+        let velocity: Vector<3> = model.value.segment_at::<3, 3>().cast();
         let h = Matrix::from_view(&model.h.block_at::<3, 21, 3, 0>());
         let d = Matrix::from_view(&model.d.block_at::<3, 6, 3, 0>());
-        model
-            .value
-            .block_mut_at::<3, 1, 3, 0>()
-            .copy_from(&(projection * velocity).cast::<f64>());
+        *model.value.segment_mut_at::<3, 3>() = (projection * velocity).cast::<f64>();
         matmul_view_into(&projection, &h, &mut model.h.block_mut_at::<3, 21, 3, 0>());
         matmul_view_into(&projection, &d, &mut model.d.block_mut_at::<3, 6, 3, 0>());
     }

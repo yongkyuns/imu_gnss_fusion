@@ -6,7 +6,7 @@ license = "MIT"
 default-run = "visualizer"
 
 [dependencies]
-stack-algebra = { git = "https://github.com/yongkyuns/stack-algebra", rev = "fd7d820d20641e8337d99350730e31e07fffeb2f", default-features = false, features = ["robotics"] }
+stack-algebra = { git = "https://github.com/yongkyuns/stack-algebra", rev = "3f7ab1b0c764a4299e584d6b0f544a4fb9a9206f", default-features = false, features = ["robotics"] }
 anyhow = "1"
 clap = { version = "4.5", features = ["derive"] }
 eframe = { version = "0.33.3", default-features = false, features = [
