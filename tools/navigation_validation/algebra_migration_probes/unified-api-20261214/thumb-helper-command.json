@@ -1,0 +1,19 @@
+[
+  "python3",
+  "/workspace/scratch/eee170e46df8/checks/unified-qualification/sources/final/fusion/tools/navigation_validation/algebra_migration_probes/build_thumb.py",
+  "--baseline",
+  "/workspace/scratch/eee170e46df8/checks/unified-qualification/manifests/baseline/fusion/Cargo.toml",
+  "--baseline-fixture",
+  "/workspace/scratch/eee170e46df8/checks/unified-qualification/sources/baseline/fusion/tools/navigation_validation/algebra_migration_probes/migrated.rs",
+  "--migrated",
+  "/workspace/scratch/eee170e46df8/checks/unified-qualification/manifests/final/fusion/Cargo.toml",
+  "--out",
+  "/tmp/stack-api-qualification-20261214/thumb-final",
+  "--target-dir",
+  "/tmp/stack-api-qualification-20261214/target",
+  "--fat-lto",
+  "--baseline-features",
+  "portable-math",
+  "--migrated-features",
+  "portable-math"
+]

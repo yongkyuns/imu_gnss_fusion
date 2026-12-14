@@ -6,11 +6,15 @@ use super::estimation::{
     self, InnovationHistory, MeasurementKind, ObservationBlock, ScalarConditioner,
     UpdateDiagnostics,
 };
-use super::math::{EARTH_RATE, Ecef, IDENTITY3, Mat3, Ned, Position, Rotation, Vector3};
+use super::geodetic::{EARTH_RATE, Ecef, Mat3, Ned, Position};
 use super::measurement::{self, Model};
 use super::prediction::{ImuInput, Prediction};
 use super::state::{ErrorState, ModelError, NominalState};
-use stack_algebra::{MapMut, Matrix, MatrixWrite, Vector};
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)] // Tests or unified dependencies can also link std.
+use stack_algebra::Float as _;
+use stack_algebra::robotics::{Rotation, Vector3};
+use stack_algebra::{MapMut, Matrix, MatrixWrite, Vector, eye};
 
 /// Maximum common factor: prior21 + IMU6 + four Gauss nodes*latent7 + receiver6
 /// + constraint4. None of these temporary noise coordinates are filter states.
@@ -64,7 +68,7 @@ impl VelocityProjection {
     }
     pub(crate) fn matrix(self) -> Mat3 {
         match self {
-            Self::Ecef => IDENTITY3,
+            Self::Ecef => eye!(3),
             Self::HorizontalNed(q) => {
                 let mut projection = q.matrix();
                 projection
@@ -76,7 +80,10 @@ impl VelocityProjection {
         }
     }
     fn apply(self, model: &mut Model<6>) {
-        if self.dimensions() == 0 {
+        if matches!(self, Self::Ecef) {
+            return;
+        }
+        if matches!(self, Self::Unavailable) {
             *model.value.segment_mut_at::<3, 3>() = Vector::<3, f64>::zeros();
             model
                 .h
@@ -355,7 +362,7 @@ impl NavigationFilter {
         let mut update = ScalarConditioner::<C>::new(self.config.calibration.considered());
         let prior = self.covariance.square_root();
         let white = self.config.noise.imu.factor();
-        let mean_scale = 1.0 / crate::float::sqrtf(measured_aperture_s);
+        let mean_scale = 1.0 / measured_aperture_s.sqrt();
         prediction.propagate_factors(&prior, &white, &mut update.error);
         for row in update.error.rows_mut().take(9) {
             for value in &mut row[21..27] {
@@ -509,7 +516,7 @@ impl NavigationFilter {
         } else {
             Matrix::zeros()
         };
-        let scale = crate::float::sqrtf(prediction.dt);
+        let scale = prediction.dt.sqrt();
         let gates = self.config.gates.limits();
 
         // Reverse physical and scalar order matches the existing conditioner.
@@ -714,7 +721,7 @@ impl LatentQuadrature {
                 if hi <= lo {
                     continue;
                 }
-                let scale = crate::float::sqrtf((hi - lo) * 0.5);
+                let scale = ((hi - lo) * 0.5).sqrt();
                 for node in [0.211_324_87_f32, 0.788_675_1_f32] {
                     result.nodes[result.node_count] = (lo + node * (hi - lo), scale);
                     result.node_count += 1;
@@ -775,6 +782,49 @@ impl LatentQuadrature {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn velocity_projection_preserves_ecef_and_selects_observed_rows() {
+        let original = Model::<6> {
+            value: Vector::from_fn(|r, _| r as f64 + 1.),
+            h: Matrix::from_fn(|r, c| (r * 21 + c + 1) as f32),
+            d: Matrix::from_fn(|r, c| (r * 6 + c + 1) as f32),
+        };
+        let mut ecef = original;
+        // Identity projection must not narrow the f64 model value through f32.
+        ecef.value[3] += 1.0e-10;
+        let exact_ecef = ecef;
+        VelocityProjection::Ecef.apply(&mut ecef);
+        assert_eq!(ecef.value, exact_ecef.value);
+        assert_eq!(ecef.h, original.h);
+        assert_eq!(ecef.d, original.d);
+
+        for (projection, retained) in [
+            (VelocityProjection::HorizontalNed(Rotation::identity()), 5),
+            (VelocityProjection::Unavailable, 3),
+        ] {
+            let mut projected = original;
+            projection.apply(&mut projected);
+            for r in 0..6 {
+                assert_eq!(
+                    projected.value[r],
+                    if r < retained { original.value[r] } else { 0. }
+                );
+                for c in 0..21 {
+                    assert_eq!(
+                        projected.h[(r, c)],
+                        if r < retained { original.h[(r, c)] } else { 0. }
+                    );
+                }
+                for c in 0..6 {
+                    assert_eq!(
+                        projected.d[(r, c)],
+                        if r < retained { original.d[(r, c)] } else { 0. }
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn imu_only_workspace_matches_full_capacity() {

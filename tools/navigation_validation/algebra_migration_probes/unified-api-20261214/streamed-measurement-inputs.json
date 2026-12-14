@@ -1,0 +1,304 @@
+{
+  "baseline": {
+    "compiler": "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.0\nLLVM version: 23.1.5\n",
+    "environment": {
+      "RUSTUP_HOME": "/workspace/scratch/d54c5d78d54f/rust-tools/rustup",
+      "CARGO_HOME": "/workspace/scratch/d54c5d78d54f/rust-tools/cargo",
+      "CARGO_TARGET_DIR": "/tmp/stack-api-review-20261214/unified-probe-target",
+      "CARGO_BUILD_JOBS": "1",
+      "CARGO_INCREMENTAL": "0",
+      "CARGO_PROFILE_RELEASE_OPT_LEVEL": "3",
+      "CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "1",
+      "CARGO_PROFILE_RELEASE_LTO": "fat",
+      "CARGO_PROFILE_RELEASE_PANIC": "abort",
+      "CARGO_PROFILE_RELEASE_DEBUG": "0",
+      "CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS": "false",
+      "CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS": "false",
+      "RUSTFLAGS": "",
+      "CARGO_ENCODED_RUSTFLAGS": ""
+    },
+    "thumb.command": [
+      "cargo",
+      "rustc",
+      "--offline",
+      "--locked",
+      "--manifest-path",
+      "/workspace/scratch/eee170e46df8/checks/unified-library-codegen/streamed-qualification/manifests/baseline/thumb/Cargo.toml",
+      "--release",
+      "--target",
+      "thumbv7em-none-eabihf",
+      "--message-format=json",
+      "--",
+      "-C",
+      "link-arg=--entry=_start"
+    ],
+    "thumb-registry": {
+      "approx": "0.5.1",
+      "autocfg": "1.5.0",
+      "libm": "0.2.16",
+      "num-traits": "0.2.19",
+      "proc-macro2": "1.0.106",
+      "quote": "1.0.40",
+      "stride": "0.3.0",
+      "syn": "1.0.109",
+      "unicode-ident": "1.0.24",
+      "vectrix-macro": "0.3.0"
+    },
+    "thumb-resolved-features": {
+      "registry+https://github.com/rust-lang/crates.io-index#approx@0.5.1": [
+        "default",
+        "std"
+      ],
+      "registry+https://github.com/rust-lang/crates.io-index#autocfg@1.5.0": [],
+      "path+file:///workspace/scratch/eee170e46df8/checks/unified-library-codegen/streamed-qualification/manifests/baseline/thumb#baseline-fusion-thumb-probe@0.0.0": [],
+      "registry+https://github.com/rust-lang/crates.io-index#libm@0.2.16": [
+        "arch",
+        "default"
+      ],
+      "registry+https://github.com/rust-lang/crates.io-index#num-traits@0.2.19": [
+        "libm"
+      ],
+      "registry+https://github.com/rust-lang/crates.io-index#proc-macro2@1.0.106": [
+        "default",
+        "proc-macro"
+      ],
+      "registry+https://github.com/rust-lang/crates.io-index#quote@1.0.40": [
+        "default",
+        "proc-macro"
+      ],
+      "path+file:///workspace/scratch/eee170e46df8/checks/unified-library-codegen/streamed-qualification/manifests/baseline/fusion#sensor_fusion@0.1.0": [
+        "portable-math"
+      ],
+      "path+file:///workspace/scratch/eee170e46df8/checks/unified-library-codegen/streamed-qualification/manifests/baseline/algebra#stack-algebra@0.4.0": [
+        "portable-math",
+        "robotics"
+      ],
+      "registry+https://github.com/rust-lang/crates.io-index#stride@0.3.0": [],
+      "registry+https://github.com/rust-lang/crates.io-index#syn@1.0.109": [
+        "clone-impls",
+        "default",
+        "derive",
+        "parsing",
+        "printing",
+        "proc-macro",
+        "quote"
+      ],
+      "registry+https://github.com/rust-lang/crates.io-index#unicode-ident@1.0.24": [],
+      "registry+https://github.com/rust-lang/crates.io-index#vectrix-macro@0.3.0": []
+    },
+    "thumb-summary": {
+      "fusion_revision": "9be33dfec980dbbaf318963bf9887f994bbef403",
+      "algebra_revision": "1b56af6c405ebca63554683be78f2456662e61bf",
+      "allocated_sections": {
+        ".ARM.exidx": 16,
+        ".rodata": 854,
+        ".text": 252650
+      },
+      "allocated_total": 253520,
+      "elf_sha256": "32a0b4f7d918138b0976b3cf8a44821c4b66a66d631a259661ff8f2b62ae68ba",
+      "layout_types": {
+        "SensorFusion": "sensor_fusion::SensorFusion",
+        "Config": "sensor_fusion::Config",
+        "NavigationFilter": "sensor_fusion::navigation::NavigationFilter",
+        "FilterConfig": "sensor_fusion::navigation::FilterConfig",
+        "NominalState": "sensor_fusion::navigation::NominalState",
+        "MotionAlignment": "sensor_fusion::navigation::initialization::motion::MotionAlignment",
+        "Prediction": "sensor_fusion::navigation::prediction::Prediction",
+        "Udu21": "sensor_fusion::navigation::covariance::Udu<21>",
+        "JointFactor65x10": "sensor_fusion::navigation::estimation::JointFactor<65, 10>"
+      },
+      "scope": "Matched linked Cortex-M4 Thumb probe and constant-only object layouts; no host timing, frame measurement, or physical MCU execution."
+    },
+    "runtime-object-layouts": {
+      "thumbv7em-none-eabihf": {
+        "SensorFusion": {
+          "bytes": 15120,
+          "alignment": 8
+        },
+        "Config": {
+          "bytes": 640,
+          "alignment": 8
+        },
+        "NavigationFilter": {
+          "bytes": 2408,
+          "alignment": 8
+        },
+        "FilterConfig": {
+          "bytes": 428,
+          "alignment": 4
+        },
+        "NominalState": {
+          "bytes": 104,
+          "alignment": 8
+        },
+        "MotionAlignment": {
+          "bytes": 4192,
+          "alignment": 8
+        },
+        "Prediction": {
+          "bytes": 1160,
+          "alignment": 8
+        },
+        "Udu21": {
+          "bytes": 1848,
+          "alignment": 4
+        },
+        "JointFactor65x10": {
+          "bytes": 8120,
+          "alignment": 4
+        }
+      }
+    }
+  },
+  "candidate": {
+    "compiler": "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.0\nLLVM version: 23.1.5\n",
+    "environment": {
+      "RUSTUP_HOME": "/workspace/scratch/d54c5d78d54f/rust-tools/rustup",
+      "CARGO_HOME": "/workspace/scratch/d54c5d78d54f/rust-tools/cargo",
+      "CARGO_TARGET_DIR": "/tmp/stack-api-review-20261214/unified-probe-target",
+      "CARGO_BUILD_JOBS": "1",
+      "CARGO_INCREMENTAL": "0",
+      "CARGO_PROFILE_RELEASE_OPT_LEVEL": "3",
+      "CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "1",
+      "CARGO_PROFILE_RELEASE_LTO": "fat",
+      "CARGO_PROFILE_RELEASE_PANIC": "abort",
+      "CARGO_PROFILE_RELEASE_DEBUG": "0",
+      "CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS": "false",
+      "CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS": "false",
+      "RUSTFLAGS": "",
+      "CARGO_ENCODED_RUSTFLAGS": ""
+    },
+    "thumb.command": [
+      "cargo",
+      "rustc",
+      "--offline",
+      "--locked",
+      "--manifest-path",
+      "/workspace/scratch/eee170e46df8/checks/unified-library-codegen/streamed-qualification/manifests/candidate/thumb/Cargo.toml",
+      "--release",
+      "--target",
+      "thumbv7em-none-eabihf",
+      "--message-format=json",
+      "--",
+      "-C",
+      "link-arg=--entry=_start"
+    ],
+    "thumb-registry": {
+      "approx": "0.5.1",
+      "autocfg": "1.5.0",
+      "libm": "0.2.16",
+      "num-traits": "0.2.19",
+      "proc-macro2": "1.0.106",
+      "quote": "1.0.40",
+      "stride": "0.3.0",
+      "syn": "1.0.109",
+      "unicode-ident": "1.0.24",
+      "vectrix-macro": "0.3.0"
+    },
+    "thumb-resolved-features": {
+      "registry+https://github.com/rust-lang/crates.io-index#approx@0.5.1": [
+        "default",
+        "std"
+      ],
+      "registry+https://github.com/rust-lang/crates.io-index#autocfg@1.5.0": [],
+      "path+file:///workspace/scratch/eee170e46df8/checks/unified-library-codegen/streamed-qualification/manifests/candidate/thumb#candidate-fusion-thumb-probe@0.0.0": [],
+      "registry+https://github.com/rust-lang/crates.io-index#libm@0.2.16": [
+        "arch",
+        "default"
+      ],
+      "registry+https://github.com/rust-lang/crates.io-index#num-traits@0.2.19": [
+        "libm"
+      ],
+      "registry+https://github.com/rust-lang/crates.io-index#proc-macro2@1.0.106": [
+        "default",
+        "proc-macro"
+      ],
+      "registry+https://github.com/rust-lang/crates.io-index#quote@1.0.40": [
+        "default",
+        "proc-macro"
+      ],
+      "path+file:///workspace/scratch/eee170e46df8/checks/unified-library-codegen/streamed-qualification/manifests/candidate/fusion#sensor_fusion@0.1.0": [
+        "portable-math"
+      ],
+      "path+file:///workspace/scratch/eee170e46df8/checks/unified-library-codegen/streamed-qualification/manifests/candidate/algebra#stack-algebra@0.4.0": [
+        "portable-math",
+        "robotics"
+      ],
+      "registry+https://github.com/rust-lang/crates.io-index#stride@0.3.0": [],
+      "registry+https://github.com/rust-lang/crates.io-index#syn@1.0.109": [
+        "clone-impls",
+        "default",
+        "derive",
+        "parsing",
+        "printing",
+        "proc-macro",
+        "quote"
+      ],
+      "registry+https://github.com/rust-lang/crates.io-index#unicode-ident@1.0.24": [],
+      "registry+https://github.com/rust-lang/crates.io-index#vectrix-macro@0.3.0": []
+    },
+    "thumb-summary": {
+      "fusion_revision": "9b66eb8b3e1111104a35a3be88d28f62177cdea7",
+      "algebra_revision": "1b56af6c405ebca63554683be78f2456662e61bf",
+      "allocated_sections": {
+        ".ARM.exidx": 16,
+        ".rodata": 818,
+        ".text": 252570
+      },
+      "allocated_total": 253404,
+      "elf_sha256": "886d1a47d849169601c85e7df706ed21d66ed96f1121ac875db2f9d050555cb9",
+      "layout_types": {
+        "SensorFusion": "sensor_fusion::SensorFusion",
+        "Config": "sensor_fusion::Config",
+        "NavigationFilter": "sensor_fusion::navigation::NavigationFilter",
+        "FilterConfig": "sensor_fusion::navigation::FilterConfig",
+        "NominalState": "sensor_fusion::navigation::NominalState",
+        "MotionAlignment": "sensor_fusion::navigation::initialization::motion::MotionAlignment",
+        "Prediction": "sensor_fusion::navigation::prediction::Prediction",
+        "Udu21": "sensor_fusion::navigation::covariance::Udu<21>",
+        "JointFactor65x10": "sensor_fusion::navigation::estimation::JointFactor<65, 10>"
+      },
+      "scope": "Matched linked Cortex-M4 Thumb probe and constant-only object layouts; no host timing, frame measurement, or physical MCU execution."
+    },
+    "runtime-object-layouts": {
+      "thumbv7em-none-eabihf": {
+        "SensorFusion": {
+          "bytes": 15120,
+          "alignment": 8
+        },
+        "Config": {
+          "bytes": 640,
+          "alignment": 8
+        },
+        "NavigationFilter": {
+          "bytes": 2408,
+          "alignment": 8
+        },
+        "FilterConfig": {
+          "bytes": 428,
+          "alignment": 4
+        },
+        "NominalState": {
+          "bytes": 104,
+          "alignment": 8
+        },
+        "MotionAlignment": {
+          "bytes": 4192,
+          "alignment": 8
+        },
+        "Prediction": {
+          "bytes": 1160,
+          "alignment": 8
+        },
+        "Udu21": {
+          "bytes": 1848,
+          "alignment": 4
+        },
+        "JointFactor65x10": {
+          "bytes": 8120,
+          "alignment": 4
+        }
+      }
+    }
+  }
+}

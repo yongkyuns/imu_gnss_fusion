@@ -16,20 +16,23 @@ estimator policy. Both use fixed storage and support builds without an allocator
 | Checked normalization, square-system solves and inversion, including numerical failure detection | `stack-algebra` core |
 | Common-noise factor storage and compression, UDU factorization, triangular solves, semidefinite distances, marginalization, projected covariance, numerical conditioning | `stack-algebra::covariance` |
 | Quaternion algebra, unit rotations, frame-aware vectors/points, skew, Euler conversion/Jacobians, rotation derivatives, two-vector attitude alignment | `stack-algebra::robotics` and geometry exports |
-| Meaning of ECEF, NED, sensor and car frames; WGS84 conversion and gravity initialization seed | `navigation::math` |
+| Meaning of ECEF, NED, sensor and car frames; WGS84 conversion | `navigation::geodetic` |
+| Gravity orientation seed | `navigation::initialization` |
 | State/error ordering, mechanization, noise units, Jacobians of physical observations | Navigation state, prediction, config and measurement modules |
 | Observation gates, considered-parameter selection, diagnostics, aperture retries and state commits | Navigation estimation/filter and streaming facade |
 
 `navigation::covariance` is a compatibility re-export of the shared numerical
-types. `navigation::math` re-exports shared types alongside this application's
-frame names. There is no second quaternion, matrix multiply, or UDU algorithm
+types. `navigation::geodetic` owns the application frame names and WGS84 conversions.
+Shared algebra operations are imported directly in the implementation; the module
+also re-exports shared types for consumers. Use `eye!(3)` for a literal identity
+and `diag![variance; 3]` for a diagonal of repeated values. There is no second quaternion, matrix multiply, or UDU algorithm
 in the production navigation implementation. Independent test calculations
 remain separate so regressions cannot pass by comparing a function with itself.
 
 ## Mathematical values in the public API
 
 ```rust
-use sensor_fusion::navigation::math::{Car, Rotation, Sensor, Vector3};
+use sensor_fusion::navigation::geodetic::{Car, Rotation, Sensor, Vector3};
 
 let angular_rate_s = Vector3::<Sensor>::new(0.01, -0.02, 0.3);
 let q_cs = Rotation::<Car, Sensor>::from_euler_zyx(0.0, 0.0, 0.1).unwrap();
@@ -60,7 +63,10 @@ covariance and Jacobians use fixed `Matrix` values. Typical code uses `.x`,
 `.y`, `.z`, `a * b`, `a + b`, `a.T()`, and borrowed constant-size blocks.
 Large factor products write into destination blocks to control temporary
 storage. Raw arrays remain at explicit CSV, configuration, state serialization,
-LLA and C ABI boundaries. The iOS C ABI layout is unchanged.
+LLA and C ABI boundaries. The algebra cleanup preserves the mathematical value
+fields in the iOS C ABI. The separately integrated coarse-alignment readiness
+update adds `tilt_ready` and `yaw_ready` to alignment progress, with matching
+Rust, C, and Swift definitions.
 
 ## Quaternion work and validation
 
@@ -134,14 +140,15 @@ input boundaries. Output adapters use `into_array`, `to_rows`, or
 a validated `Rotation<Car, Sensor>`.
 
 The source change deliberately consumes the library's `0.4` API, including the
-optional geometry feature. The dependency revision and lockfiles identify the
+optional `robotics` feature. The dependency revision and lockfiles identify the
 exact implementation. The symbolic references, test tolerances, recorded-data
 expectations and independent dense covariance calculations are retained.
 
-See [the measured migration results](algebra-migration-performance.md) for
-object sizes, linked Cortex-M code, compiler stack frames, host timing, and the
-limits of those measurements. Fixed storage and zero-cost field access do not
-by themselves establish whole-application execution time or peak stack usage.
+See the [current algebra cleanup measurements](algebra-api-performance.md) for
+linked Cortex-M code, compiler stack frames, host timing, and the limits of
+those measurements. The [earlier typed migration results](algebra-migration-performance.md)
+document the preceding migration. Fixed storage and zero-cost field access do
+not by themselves establish whole-application execution time or peak stack usage.
 
 ## Compact prediction and observation work
 
@@ -155,7 +162,10 @@ IMU-input Jacobian reuses the correction columns.
 
 `Prediction::transition()` and `input_jacobian()` (also on
 `DensePrediction`) materialize the full matrices for reference tests and
-inspection. Runtime products skip absent blocks and preserve all prior factor
+inspection. Callers replace the former public matrix fields with these methods.
+Construct dense predictions through `Prediction::dense(offset)`; their compact
+storage is private, so external `DensePrediction` struct literals are no longer
+supported. Runtime products skip absent blocks and preserve all prior factor
 columns, including correlations with calibration states. The stored Jacobian
 coefficients decrease from 2,268 to 396 bytes (99 single-precision values);
 the intermediate dense 9-by-15 representation would use 540 bytes. This
@@ -181,6 +191,11 @@ previous accepted blocks retained as innovation directions until the final
 correlated update. This change removes the combined observation matrix and
 aggregate row-capacity constant; it is not a claim that the worst-case
 combined history occupies only three scalar rows.
+
+The dense/reference `JointFactor<C, M>` takes both its source-column capacity
+and observation-row capacity explicitly. Callers supply the row count in place
+of the former aggregate capacity constant. The streamed runtime does not use
+that combined reference workspace.
 
 GNSS observation transport uses one product for both the dynamic error and
 shared sample-noise derivatives. Process-noise quadrature retains one source

@@ -1,5 +1,10 @@
 # Algebra migration probes
 
+The 2026-12-14 unified-product and compact-prediction comparison is documented
+in [the algebra cleanup report](../../../docs/algebra-api-performance.md).
+Its raw samples and build inputs are retained in `unified-api-20261214/`.
+The older measurements below describe the earlier typed API migration.
+
 `baseline.rs` targets navigation commit
 `2cc28efef6d483f1523d84a278f788fa4f7be362`; `migrated.rs` supplies typed inputs
 for migration `2ce83b82e5792a78460e3136ecde77ba4ed75bb3`.

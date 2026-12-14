@@ -106,5 +106,6 @@ development/embedded-performance
 development/replay-performance
 algebra-migration
 algebra-migration-performance
+algebra-api-performance
 reference/workspace
 ```

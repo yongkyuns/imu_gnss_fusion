@@ -1,0 +1,9 @@
+variant,section,bytes
+baseline,.ARM.exidx,16
+baseline,.rodata,828
+baseline,.text,218586
+baseline,total,219430
+final,.ARM.exidx,16
+final,.rodata,792
+final,.text,215658
+final,total,216466
