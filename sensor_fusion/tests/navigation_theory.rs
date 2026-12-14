@@ -490,8 +490,8 @@ mod scenarios {
         });
         // Every calibration coordinate has covariance with evolving states.
         // Copying only a diagonal or dropping the last prior columns must fail.
-        for calibration in 9..21 {
-            assert!((0..9).any(|row| p[row][calibration] != 0.));
+        for calibration in &p[9..] {
+            assert!(calibration[..9].iter().any(|&cross| cross != 0.));
         }
         let mut scratch = source;
         let prior = Udu::from_factor_in_place(&mut scratch, 21).unwrap();
