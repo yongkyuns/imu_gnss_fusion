@@ -60,8 +60,8 @@ A completed gravity window stores force and gyro means, its actual duration and
 end epoch. Before a navigation prior exists, the raw startup history can replace
 its oldest entry when full. Once navigation has started, a full IMU queue returns
 `BufferFull` rather than discarding an unprocessed interval. All of this storage
-is fixed; object and stack measurements belong to the versioned
-[embedded performance report](development/embedded-performance.md).
+is fixed. The [embedded qualification guide](development/embedded-performance.md)
+describes how to measure object and stack usage on a target.
 
 ### One fix per aperture
 

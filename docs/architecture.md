@@ -192,7 +192,7 @@ trait for the portable operations. The default `std` feature and explicit
 A build with neither is rejected.
 This selection controls available software; the target and toolchain determine
 which operations become hardware instructions. See [math selection](algebra-migration.md#math-implementation)
-and [embedded measurements](development/embedded-performance.md) for the
+and [embedded qualification guide](development/embedded-performance.md) for the
 configuration and evidence limits.
 
 (target-navigation-filter-formulation)=
@@ -235,7 +235,7 @@ reference recordings under stated assumptions. They do not establish physical
 sensor noise, road/slip applicability, global orientation convergence or device
 execution time. Use [testing](testing.md), the
 [recorded noise profile](development/recorded-noise-profile.md) and the
-[performance reports](development/embedded-performance.md) to judge that evidence.
+[embedded qualification guide](development/embedded-performance.md) to judge that evidence.
 
 Implementation sources:
 [`fusion.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/fusion.rs),
