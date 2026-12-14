@@ -50,6 +50,10 @@ pub(super) fn draw_navigation_tuning(
         );
     });
     ui.collapsing("Qualified vehicle constraints", |ui| {
+        ui.horizontal(|ui| {
+            ui.label("Pseudo measurement stride [IMU intervals]");
+            ui.add(egui::DragValue::new(&mut cfg.pseudo_measurement_stride).range(1..=u16::MAX));
+        });
         ui.checkbox(&mut cfg.constraints.rear_axle, "Rear-axle no-slip model");
         ui.checkbox(&mut cfg.constraints.gyro_turn, "Gyro-turn mounting tilt model");
         ui.label("Use only for a supported motion profile. Small innovations alone do not establish absence of slip or bank.");
