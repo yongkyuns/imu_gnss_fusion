@@ -12,6 +12,10 @@ use stack_algebra::{MapMut, Matrix, MatrixWrite, Vector};
 /// Maximum common factor: prior21 + IMU6 + four Gauss nodes*latent7 + receiver6
 /// + constraint4. None of these temporary noise coordinates are filter states.
 pub const FACTOR_COLUMNS: usize = 65;
+// Without a receiver fix there are two quadrature nodes, four constraint
+// rows, and no receiver-noise columns.
+const IMU_FACTOR_COLUMNS: usize = 21 + 6 + 2 * 7 + 4;
+const IMU_OBSERVATION_ROWS: usize = 4;
 
 /// Initialization lifecycle status. Both phases condition the same complete
 /// joint state on all accepted observations; phase never masks gain entries.
@@ -313,10 +317,6 @@ impl NavigationFilter {
         })
     }
 
-    #[expect(
-        clippy::op_ref,
-        reason = "borrow large Copy matrices to avoid transient input storage"
-    )]
     fn condition(
         &self,
         prediction: &Prediction,
@@ -324,7 +324,37 @@ impl NavigationFilter {
         gnss_offset: Option<f32>,
         measured_aperture_s: f32,
     ) -> Result<estimation::Correction<0>, FilterError> {
-        let mut joint = JointFactor::<FACTOR_COLUMNS>::zero();
+        if observations.gnss.is_some() {
+            self.condition_with_capacity::<FACTOR_COLUMNS, { estimation::MAX_JOINT_ROWS }>(
+                prediction,
+                observations,
+                gnss_offset,
+                measured_aperture_s,
+            )
+        } else {
+            self.condition_with_capacity::<IMU_FACTOR_COLUMNS, IMU_OBSERVATION_ROWS>(
+                prediction,
+                observations,
+                None,
+                measured_aperture_s,
+            )
+        }
+    }
+
+    // Keep the large receiver workspace out of the common IMU-only stack frame.
+    #[inline(never)]
+    #[expect(
+        clippy::op_ref,
+        reason = "borrow large Copy matrices to avoid transient input storage"
+    )]
+    fn condition_with_capacity<const C: usize, const R: usize>(
+        &self,
+        prediction: &Prediction,
+        observations: Observations,
+        gnss_offset: Option<f32>,
+        measured_aperture_s: f32,
+    ) -> Result<estimation::Correction<0>, FilterError> {
+        let mut joint = JointFactor::<C, R>::zero();
         let prior = self.covariance.square_root();
         let white = self.config.noise.imu.factor();
         let mean_scale = 1.0 / crate::float::sqrtf(measured_aperture_s);
@@ -467,8 +497,8 @@ impl NavigationFilter {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn append_row<const M: usize>(
-    joint: &mut JointFactor<FACTOR_COLUMNS>,
+fn append_row<const M: usize, const C: usize, const R: usize>(
+    joint: &mut JointFactor<C, R>,
     model: &Model<M>,
     axis: usize,
     residual: f32,
@@ -506,8 +536,8 @@ fn append_row<const M: usize>(
 
 /// Positive second-order frozen-system quadrature. Partitioning at the receiver
 /// epoch preserves the clock/bias chronology and every shared latent column.
-fn append_latent(
-    joint: &mut JointFactor<FACTOR_COLUMNS>,
+fn append_latent<const C: usize, const R: usize>(
+    joint: &mut JointFactor<C, R>,
     prediction: &Prediction,
     config: &FilterConfig,
     constraint_rows: [Option<usize>; 4],
