@@ -63,12 +63,32 @@ struct Args {
     consistency_covariance_stride: u16,
     #[arg(long, default_value_t = 10)]
     consistency_pseudo_stride: u16,
+    /// Select the active white-noise family in both truth and filter intensity.
+    #[arg(long, value_enum, default_value = "both")]
+    consistency_imu_white_noise: fusion_tools::eval::consistency::ImuWhiteNoiseFamily,
+    /// Scale physical IMU density; understated_imu retains its extra factor of two.
+    #[arg(long, default_value_t = 1.0)]
+    consistency_physical_imu_noise_scale: f64,
     /// Scale assumed IMU white-noise standard deviation; truth is unchanged.
     #[arg(long, default_value_t = 1.0)]
     consistency_imu_noise_scale: f64,
     /// Scale the filter's assumed receiver standard deviation; truth is unchanged.
     #[arg(long, default_value_t = 1.0)]
     consistency_gnss_noise_scale: f64,
+    /// Diagnostic: withhold the GNSS velocity likelihood while retaining its noise draws.
+    /// This isolation experiment does not change the default receiver recommendation.
+    #[arg(long)]
+    consistency_position_only: bool,
+    /// Fix acquisition time precedes each half-second boundary by this many seconds.
+    /// Must lie inside an IMU aperture; omitted uses that rate's aperture midpoint.
+    #[arg(long)]
+    consistency_gnss_phase_s: Option<f64>,
+    /// Override the physical duration of every selected case, in whole seconds.
+    #[arg(long)]
+    consistency_duration_s: Option<u16>,
+    /// Scale the 0.1 rad roll and 0.15 rad pitch amplitudes in tilted cases.
+    #[arg(long, default_value_t = 1.0)]
+    consistency_roll_pitch_amplitude_scale: f64,
     /// Hold height's mean while retaining its uncertainty and correlations.
     #[arg(long)]
     consistency_consider_height: bool,
@@ -171,8 +191,14 @@ fn main() -> Result<()> {
             imu_hz: args.synthetic_imu_hz as u16,
             covariance_stride: args.consistency_covariance_stride,
             pseudo_stride: args.consistency_pseudo_stride,
+            imu_white_noise_family: args.consistency_imu_white_noise,
+            physical_imu_noise_scale: args.consistency_physical_imu_noise_scale,
             assumed_imu_noise_scale: args.consistency_imu_noise_scale,
             assumed_gnss_noise_scale: args.consistency_gnss_noise_scale,
+            use_gnss_velocity: !args.consistency_position_only,
+            gnss_phase_s: args.consistency_gnss_phase_s,
+            duration_s: args.consistency_duration_s,
+            roll_pitch_amplitude_scale: args.consistency_roll_pitch_amplitude_scale,
             estimate_antenna_height: !args.consistency_consider_height,
             cases: args.consistency_cases,
         })?;

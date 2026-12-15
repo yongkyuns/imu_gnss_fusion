@@ -54,6 +54,7 @@ independent runs.
 | `accel_brake` | Repeated smooth forward acceleration and braking | Accelerometer correction, attitude/force coupling, timing sensitivity |
 | `left_turn`, `right_turn` | Constant-speed circles in opposite directions | Axis signs, heading/gyro correction, antenna velocity |
 | `figure_eight` | Changing curvature and speed | Joint attitude, bias, mounting, and geometry correlations |
+| `figure_eight_pitch_roll` | The same reference translation and yaw with sustained roll/pitch | Paired planar/3D height-learning and attitude-coupling contrast |
 | `outage_120` | Figure eight with GNSS withheld from 30 to 150 s | Drift covariance, pre-reacquisition uncertainty, and recovery |
 | `pitch_roll` | Smooth three-axis rotation | Attitude charts and antenna/IMU lever motion in 3D |
 | `gnss_correlated` | Correlated position/velocity receiver errors | Complete 6x6 receiver covariance and shared update conditioning |
@@ -93,8 +94,9 @@ scaling. The correlated GNSS case supplies cross-covariance between receiver
 position and velocity to the navigation core.
 
 A receiver timestamp is physical acquisition time plus the true clock offset.
-Known-prior fixes occur near the middle of their IMU apertures, with a small
-Gaussian clock prior that tests local estimation. This does not qualify
+Known-prior fixes default to the middle of their IMU apertures, with a small
+Gaussian clock prior that tests local estimation. An explicit acquisition phase
+can retain common receiver epochs across IMU rates. This does not qualify
 arbitrarily large initial clock errors. Timing retries are counted separately
 from ordinary statistical rejection.
 
@@ -234,6 +236,66 @@ state blocks, coverage, and innovation structure as well as trajectory RMSE.
 Strides need not produce identical nonlinear trajectories; they should retain
 appropriate uncertainty within the approximation's valid motion regime.
 
+### Separate noise, excitation, and sampling rate
+
+The following controls distinguish a physical noise-model error from a noisy
+measurement sensitivity or insufficient excitation. They affect the host
+campaign and add no state or history to the embedded filter.
+
+| Control | Meaning |
+| --- | --- |
+| `--consistency-imu-white-noise both\|gyro-only\|accelerometer-only` | Select the active white-noise family in both truth and filter intensity; bias priors remain present |
+| `--consistency-physical-imu-noise-scale` | Scale physical IMU standard deviation independently of the assumed scale; `understated_imu` retains its additional factor of two |
+| `--consistency-gnss-phase-s` | Physical acquisition time before each half-second boundary; must lie strictly inside the final IMU aperture |
+| `--consistency-duration-s` | Override the selected cases' physical duration in whole seconds |
+| `--consistency-roll-pitch-amplitude-scale` | Scale the sinusoidal 0.1 rad roll and 0.15 rad pitch amplitudes in tilted cases |
+| `--consistency-position-only` | Omit GNSS velocity through the existing unavailable-velocity interface; retain position and the same generated receiver noise |
+
+For example, compare planar and tilted motion with matched, doubled noise:
+
+```bash
+cargo run -p fusion_tools --release --bin visualizer --locked -- \
+  --consistency-suite --profile-only \
+  --consistency-cases figure_eight,figure_eight_pitch_roll \
+  --consistency-runs 500 --synthetic-seed 30001 --synthetic-imu-hz 100 \
+  --consistency-physical-imu-noise-scale 2 --consistency-imu-noise-scale 2 \
+  --consistency-gnss-phase-s 0.0025 --consistency-duration-s 600 \
+  --consistency-roll-pitch-amplitude-scale 3 \
+  --consistency-output target/covariance-height-long
+```
+
+Repeat at 50 and 200 Hz with the same continuous intensities. The common phase
+keeps GNSS epochs fixed, but is not the aperture midpoint at every rate. IMU
+sample variance changes as `Q / dt`; samples at different rates represent
+different apertures and are not the same noise realization. At a fixed rate,
+all six white-noise draws are retained when a family is disabled, so policy and
+noise-family comparisons preserve paired streams. The position-only control
+also retains all six receiver draws. It diagnoses the effect of velocity
+observations; it is not a recommendation to discard valid receiver velocity.
+
+The report records effective physical and assumed IMU intensities, acquisition
+phase, and noiseless height-excitation indicators. Transverse angular-rate RMS
+and change of the height-axis direction describe the trajectory's sensitivity;
+they are not full-state observability certificates.
+
+The phase condition concerns physical acquisition time. The sampled or estimated
+clock offset must also place the fix inside its selected aperture. An unsupported
+initial offset fails that run; a correction-window retry is counted separately.
+Duration overrides preserve maneuver timing: the outage window remains
+30–150 s, so a shortened run may omit part of the outage or its recovery.
+Automatic motion initialization requires receiver velocity. A position-only
+startup run may consume its whole stream without producing navigation; inspect
+the availability and missing-checkpoint counts as well as completed runs.
+
+Known-prior cases retain each seed's initial and final height error and
+variance in `height_learning`, including explicit missing endpoints on failed
+runs. Compare actual error reduction with variance contraction. Regressing final
+error on initial error and comparing paired mean-squared errors distinguishes
+learning from preservation of an uncertain prior. A considered height has an
+unchanged error, while covariance contraction alone does not establish useful
+learning. Automatic startup has a different initialization population and is
+not included in these paired endpoint records.
+
 ### Height estimation under weak excitation
 
 The matched doubled-noise experiment can have a plausible full-state NEES and
@@ -273,6 +335,11 @@ filter learned the true height. Sustained physical pitch/roll excitation and a
 justified angular-rate likelihood need separate qualification before enabling
 height learning in that operating regime. The campaign does not change the
 production profile's default calibration policy.
+
+The [follow-up height study](height-learning-study.md) exercises that physical
+excitation and longer durations. It reports both successful error reduction and
+remaining covariance failures, including a rejected position-supported gain
+prototype and mounting-tilt overconfidence.
 
 Persistent colored GNSS errors call for receiver error-state modeling, physical
 quality handling, or defensible thinning/correlation-aware uncertainty. A

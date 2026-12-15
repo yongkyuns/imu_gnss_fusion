@@ -77,6 +77,25 @@ physical sensitivity and cross-covariances remain. This applies to accelerometer
 correction, gyro correction, mounting, time offset, antenna height and rear-axle
 distance. A held mean is not an exact known parameter.
 
+For predominantly planar road motion, supply a measured installation-height
+prior and consider that height when online calibration is unsupported:
+
+```rust
+let mut config = sensor_fusion::Config::default();
+config.initialization.antenna_height_m = measured_antenna_height_above_imu_m;
+config.initialization.prior_std[19] = installation_height_sigma_m;
+config.filter.calibration.antenna_height = false;
+```
+
+The height is the antenna's vertical offset above the IMU, not height above the
+road. Both the mean and standard deviation need to describe the installation.
+Holding the illustrative default of zero with 0.25 m uncertainty does not
+characterize an unknown installation. This policy prevents unsupported height
+corrections while preserving its uncertainty and cross-covariances; it does not
+learn a new height. The [height study](development/height-learning-study.md)
+explains the noisy angular-rate sensitivity and tested alternatives. Existing
+production defaults and `CalibrationPolicy::estimate_all()` remain unchanged.
+
 ### Geometry and prior uncertainty
 
 `filter.geometry.antenna_fixed_car.z` and

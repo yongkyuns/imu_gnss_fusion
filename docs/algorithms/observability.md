@@ -114,6 +114,16 @@ excitation or independent geometry information that distinguishes height from
 the other state errors. The length remains an uncertain constant; the filter
 does not add artificial process noise to make it appear adaptive.
 
+Excitation is necessary but does not by itself establish calibrated online
+height uncertainty. The velocity sensitivity uses measured angular rate, whose
+noise also enters the residual. The [height consistency study](../development/height-learning-study.md)
+finds biased height corrections under both planar and excited motion. A tested
+position-supported gain reduces the direct effect but leaves an indirect path
+through navigation cross-covariances across successive updates. For weak road
+motion, use a credible installation prior with
+`config.filter.calibration.antenna_height = false`; see the
+[configuration example](../api-and-conventions.md#noise-units-and-calibration-policy).
+
 ## Clock offset
 
 A positive offset moves the observation to $t_g-\hat\tau$. At constant velocity,
