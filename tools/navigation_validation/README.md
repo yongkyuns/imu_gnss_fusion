@@ -5,6 +5,64 @@ It adds no production dependency. The runtime uses fixed-size `f32` matrices and
 local errors, with `f64` global ECEF position and epochs. The reference evaluates
 independently differentiated equations in double precision.
 
+## Joint angular-rate covariance study
+
+[joint_rate_model.md](joint_rate_model.md) describes the separate host reference
+that models uncertain angular rate jointly with the 21 navigation errors.
+[joint_rate_findings.md](joint_rate_findings.md) records the frozen experiments,
+500-run validation, transition failures and independent explanation of rate
+tracking lag. The candidate improves antenna-height estimates but does not yet
+qualify the complete covariance. Its option is explicit, and it adds no state
+or runtime work to the embedded filter.
+
+`run_joint_rate_discovery.py` preserves campaign inputs and completion records;
+`summarize_joint_rate.py` checks populations before computing intervals.
+`plot_joint_rate.py` draws the discovery, final-state and transition figures.
+`plot_rate_lag.py` compares observed ensemble means with the unfitted lag
+prediction. These optional figures require Matplotlib (study version 3.10.8).
+The archived study contains the exact executed sources, binaries, raw reports,
+protocols and independent mathematical checks.
+
+## Joint angular acceleration experiment
+
+[rate_acceleration_model.md](rate_acceleration_model.md) extends the host
+reference with endpoint rate and angular acceleration. It treats the gyro
+sample as an aperture average with exact shared motion-process factors and
+keeps the receiver's interior-time cross covariance. It does not modify the
+embedded filter.
+
+[rate_acceleration_findings.md](rate_acceleration_findings.md) records the
+matched-population checks, numerical limits, frozen maneuver comparison,
+fresh-seed replication, and exact-likelihood control for motion-prior-induced
+height drift. The full covariance is not qualified for deployment.
+
+The experiment has separate layers: an exact linear Gaussian reference,
+independent stochastic navigation truth, numerical refinement, deterministic
+maneuver discovery and conditional held-out validation. The physical priors,
+noise levels, seeds, tuning grid and selection gates are recorded in
+[rate_acceleration_host_protocol.json](rate_acceleration_host_protocol.json).
+The exact executed [selection](rate_acceleration_selection_protocol.json),
+[held-out comparison](rate_acceleration_held_out_protocol.json),
+[broader numerical refinement](rate_acceleration_population_refinement.json),
+and [height replication](rate_acceleration_replication_protocol.json) protocols
+are retained separately; later evidence does not rewrite earlier decisions.
+`run_rate_acceleration.py` retains commands, executable hashes and failed
+populations. `summarize_rate_acceleration.py` independently reconstructs the
+matched full 27-dimensional covariance score from the exported blocks.
+
+The frozen rate/acceleration covariance uses the full navigation/motion cross
+covariance; summing separate state-block scores is not a joint test. Reported
+intervals count independent seeds. Time samples within each trial remain
+dependent, including the innovation lag summaries.
+
+`check_rate_acceleration_refinement.py` applies the declared numerical gates.
+`compare_rate_acceleration_controls.py` compares height learning and state
+diagnostics against the production and rate-only controls without treating
+different rate definitions as identical. `rate_height_likelihood_check.py`
+isolates motion-prior mismatch using exact scalar posterior quadrature.
+`plot_rate_acceleration.py` renders the retained summaries with their numerical
+qualification status; its optional figures require Matplotlib.
+
 ## Run
 
 ```sh

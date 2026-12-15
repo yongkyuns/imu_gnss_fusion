@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "stage": "Fresh-seed replication of a discovered matched-height coverage deficit",
+  "written_before_replication_trials": true,
+  "parent_study_commit": "2b24d564d16ba8aa4d1d6afce073ef780135205c",
+  "reason": "High-q height coverage at4s was110/128 and remained110/128 at both8 and32 integration subdivisions, with no coverage flips. A fresh independent population is required before attributing a model defect. The broader8-step numerical gate failure remains unresolved.",
+  "binary": "/workspace/scratch/3e3bc7ee9d8b/host-candidate/target/rate-acceleration-study/frozen-v2/rate_acceleration_validation",
+  "binary_sha256": "753537c5656e3a849a76194c449d2a0e10b4d04edca604cb5ce45791146f07a4",
+  "source_manifest": "/workspace/scratch/3e3bc7ee9d8b/host-candidate/target/rate-acceleration-study/frozen-v2/manifest.json",
+  "source_manifest_sha256": "b5b7ed28a5b9a6382823cc7b51346f96faa871cf4a282ea16c8022e545aa6976",
+  "base_protocol": "/workspace/scratch/3e3bc7ee9d8b/host-candidate/target/rate-acceleration-study/host-protocol-v1.json",
+  "base_protocol_sha256": "e41c1c086f35f25c697b10bad7dbc00dec21fb302f68ee09f7f19b7bd5c52930",
+  "preceding_statistical_contrast": "/workspace/scratch/3e3bc7ee9d8b/host-candidate/target/rate-acceleration-study/matched-refinement-statistics-v1/summary.json",
+  "preceding_statistical_contrast_sha256": "6997db6b5530c123384d1672da20e25213756556911e94d3e79744b9e58bbcf3",
+  "preceding_population_gate": "/workspace/scratch/3e3bc7ee9d8b/host-candidate/target/rate-acceleration-study/numerical-population-extension-gate-v1.json",
+  "preceding_population_gate_sha256": "26db98e296ab7a844c43c119264a4bca711926287ce470b437a3f33d69e60d75",
+  "settings": {
+    "jerk_density_rad2_s5": 0.1,
+    "integration_substeps": 32,
+    "runs": 500,
+    "first_seed": 57001,
+    "last_seed": 57500,
+    "duration_s": 5,
+    "imu_hz": 100,
+    "truth_hz": 4000,
+    "gnss_phase_s": 0.0025
+  },
+  "physical_assumptions": {
+    "initial_physical_rate_sigma_rad_s": 1.0,
+    "initial_component_acceleration_sigma_rad_s2": 1.0,
+    "gyro_intensity_rad2_s": 4e-07,
+    "accelerometer_intensity_m2_s3": 0.0004,
+    "gnss_hz": 2
+  },
+  "navigation_prior": "Sample true navigation about a fixed nominal in left SO(3) coordinates, using PRIOR_STD. Initial physical rate and acceleration are independent N(0,I), independent of navigation.",
+  "force": "One deterministic sensor-frame force chosen from the fixed reference before all prior draws; no state-dependent force feedback.",
+  "primary": {
+    "quantity": "Marginal antenna-height95% coverage",
+    "epoch_s": 4.0,
+    "error_field": "checkpoints.navigation_error[19]",
+    "variance_field": "checkpoints.navigation_covariance[19][19]",
+    "coverage_multiplier": 1.959963984540054,
+    "nominal_probability": 0.95,
+    "confidence_method": "Two-sided95% Wilson interval across500 independent seeds",
+    "engineering_probability_interval": [
+      0.92,
+      0.98
+    ],
+    "interpretation": "Report count and Wilson interval; flag nominal inconsistency if0.95 is excluded, and resolved engineering undercoverage only if the upper Wilson bound is below0.92. This single fixed checkpoint is primary; other coordinates/times remain descriptive or secondary."
+  },
+  "secondary": {
+    "quantity": "Third whitened GNSS-velocity innovation component, index2",
+    "statistic": "Mean within each seed across all10 pre-gate GNSS velocity innovations, then mean and two-sided95% Student-t interval across500 independent seed means",
+    "null_mean": 0.0,
+    "scope": "Secondary replication diagnostic; time samples are not independent experimental units."
+  },
+  "truth_refinement_limits": {
+    "truth_refinement_max_position_m": 0.0001,
+    "truth_refinement_max_velocity_mps": 1e-05,
+    "truth_refinement_max_rotation_rad": 1e-06,
+    "truth_refinement_max_gnss_acceleration_mps2": 0.0001
+  },
+  "numerical_scope": "32 is the finest previously compared reference, not independently qualified against finer integration. This replication cannot establish full-navigation numerical convergence or blanket covariance qualification.",
+  "failure_policy": "Preserve every requested seed, incomplete run, timing rejection and truth-refinement failure. No resampling or successful-subset inference; incomplete or failed physical-truth population suppresses inferential conclusions.",
+  "model_changes": "None: same frozen executable, physical motion law, initial priors, noise intensities, aperture, fixed-force command and thresholds.",
+  "no_retuning": "No model or threshold retuning from this fresh replication."
+}

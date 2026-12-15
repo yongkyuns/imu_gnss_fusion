@@ -1,6 +1,11 @@
 pub mod consistency;
 pub mod consistency_stats;
 pub mod gnss_ins;
+pub mod joint_rate;
+pub mod motion_innovations;
+pub mod rate_acceleration;
+pub mod rate_acceleration_campaign;
+pub mod rate_acceleration_truth;
 pub mod replay;
 pub mod state_summary;
 pub mod trace;

@@ -1,0 +1,26 @@
+{
+  "stage": "frozen provisional held-out maneuver evaluation",
+  "selection_report_sha256": "096242dc36ebb639781b0f1e360b1a4412bf2196897851e5551d3d61f4b51e85",
+  "selected_q_j_rad2_s5": 0.0031622776601683794,
+  "integration_substeps": 8,
+  "runs": 256,
+  "first_seed": 53001,
+  "duration_s": 600,
+  "cases": [
+    "figure_eight",
+    "figure_eight_pitch_roll",
+    "rate_transitions"
+  ],
+  "physical_settings": {
+    "imu_hz": 100,
+    "gyro_intensity_rad2_s": 4e-07,
+    "accelerometer_intensity_m2_s3": 0.0004,
+    "gnss_hz": 2,
+    "gnss_physical_phase_s": 0.0025
+  },
+  "roll_pitch_amplitude_scale": 3,
+  "tuning_is_frozen": true,
+  "production_qualified": false,
+  "additional_known_constraint": "The original eight-seed numerical extension passed, but a later 128-seed matched free-body population exposed attitude/clock integration sensitivity at much faster rotations. Full nonlinear covariance qualification is blocked. These held-out vehicle maneuvers remain conditional stress evidence; do not interpret them as unrestricted model qualification. Height/rate paired numerical sensitivity was separately small and the observed height coverage flag did not change.",
+  "interpretation": "Evaluate the already selected candidate without retuning. Preserve all seed failures, state-level bias/coverage, quiet height drift and innovation color. No silent substitution of an easier population; no merging or deployment."
+}

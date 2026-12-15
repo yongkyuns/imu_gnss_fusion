@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "parent_study_commit": "2b24d564d16ba8aa4d1d6afce073ef780135205c",
+  "q_j_grid_rad2_s5": [
+    0.0001,
+    0.0031622776601683794,
+    0.1
+  ],
+  "initial_physical_rate_sigma_rad_s": 1.0,
+  "initial_component_acceleration_sigma_rad_s2": 1.0,
+  "imu_hz": 100,
+  "gyro_intensity_rad2_s": 4e-07,
+  "accelerometer_intensity_m2_s3": 0.0004,
+  "gnss_hz": 2,
+  "gnss_physical_phase_s": 0.0025,
+  "matched": {
+    "first_seed": 51001,
+    "runs": 128,
+    "duration_s": 5,
+    "truth_hz": 4000,
+    "navigation_prior": "Sample true navigation about a fixed nominal in left SO(3) coordinates, using PRIOR_STD. Initial physical rate and acceleration are independent N(0,I), independent of navigation.",
+    "force": "One deterministic sensor-frame force chosen from the fixed reference before all prior draws; no state-dependent force feedback.",
+    "scope": "Matched continuous linear angular-motion law and sensor likelihoods; navigation integration, uncertain clock and nonlinear EKF remain approximate. Exact chi-square values are reference diagnostics, not a proof of nonlinear Gaussianity."
+  },
+  "numerical_gate": {
+    "first_seed": 51001,
+    "runs": 8,
+    "duration_s": 5,
+    "densities": [
+      0.0001,
+      0.1
+    ],
+    "paired_substeps": [
+      8,
+      16,
+      32
+    ],
+    "maximum_state_change_in_reported_sigma": 0.02,
+    "maximum_whitened_covariance_change_spectral_norm": 0.01,
+    "choose": "Use the smallest of 8 or16 subdivisions meeting both unchanged gates against32 at all saved checkpoints. If neither passes, investigate again before model selection or long campaigns.",
+    "truth_refinement_max_position_m": 0.0001,
+    "truth_refinement_max_velocity_mps": 1e-05,
+    "truth_refinement_max_rotation_rad": 1e-06,
+    "truth_refinement_max_gnss_acceleration_mps2": 0.0001,
+    "interpretation": "Paired coarse/fine truth uses shared Brownian endpoint/integral draws. This bounds observed mesh sensitivity; it is not an analytic bound on every omitted microbridge fluctuation."
+  },
+  "discovery": {
+    "first_seed": 52001,
+    "runs": 32,
+    "duration_s": 600,
+    "cases": [
+      "figure_eight",
+      "figure_eight_pitch_roll",
+      "rate_transitions"
+    ],
+    "roll_pitch_amplitude_scale": 3,
+    "selection_protocol": "target/rate-acceleration-study/selection-protocol-v1.json",
+    "selection": "Disqualify numerical/population failures, resolved rate marginal undercoverage (upper pointwise Wilson bound below 0.92), or a height mean-change interval wholly outside [-0.02,0.02] m. Among eligible cases minimize the worst fixed-checkpoint physical rate squared-norm MSE across the three maneuvers. No candidate if all fail.",
+    "scope": "Fixed deterministic maneuvers are deliberately outside the stochastic motion-prior population. Under/overcoverage and innovation color diagnose this mismatch; they are not a matched-Gaussian null."
+  },
+  "held_out": {
+    "first_seed": 53001,
+    "runs": 256,
+    "duration_s": 600,
+    "rule": "Only run a frozen eligible discovery choice. Do not retune using held-out results. Expand to 500 only to resolve a specific confidence-interval ambiguity, with the reason recorded before expansion."
+  },
+  "statistics": {
+    "independent_units": "seeds, not axes, timestamps or paired methods",
+    "fixed_checkpoints": "matched: initial/every second/final; deterministic: existing fixed 10 s campaign checkpoints",
+    "reported": "bias, actual RMS, reported sigma, marginal coverage/Wilson interval, motion 6D NEES, full 27D NEES including cross-covariance, antenna-height learning, and per-seed innovation moments/lag correlations",
+    "multiple_comparisons": "Intervals are pointwise; retain all checkpoints and flag multiplicity. Do not claim familywise qualification from pointwise intervals.",
+    "failure_handling": "Keep incomplete runs and timing rejections; never silently discard invalid covariance or regularize scoring matrices."
+  },
+  "written_before_extension_trials": true,
+  "amendment": {
+    "base_protocol_sha256": "e41c1c086f35f25c697b10bad7dbc00dec21fb302f68ee09f7f19b7bd5c52930",
+    "reason": "Original 2/4/8 gate failed the unchanged 0.02-sigma nominal-error sensitivity limit at high-rate matched seed 51006. Differences decreased by about five from 2vs8 to4vs8, consistent with the second-order mechanization. Extend numerical resolution only; no motion/sensor/prior tuning or statistical threshold changes. Original failed gate remains evidence.",
+    "observed_original_max_state_change": {
+      "q0.0001_substeps2": 0.14614148745378985,
+      "q0.0001_substeps4": 0.030382833420543848,
+      "q0.1_substeps2": 0.10927318893465425,
+      "q0.1_substeps4": 0.023165648811112393
+    }
+  }
+}
