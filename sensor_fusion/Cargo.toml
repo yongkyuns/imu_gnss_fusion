@@ -14,6 +14,8 @@ default = ["std"]
 std = ["stack-algebra/std"]
 # Explicit fallback for targets whose runtime does not provide standard math.
 portable-math = ["stack-algebra/portable-math"]
+# Host consistency reports; absent from default embedded report layouts/work.
+diagnostic-innovations = ["std"]
 
 [[example]]
 name = "navigation_wasm_profile"

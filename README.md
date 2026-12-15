@@ -121,6 +121,13 @@ controlled synthetic cases, and committed recorded-data references. These
 establish different kinds of evidence; [Testing](docs/testing.md) explains the
 scope and commands.
 
+The [covariance consistency suite](docs/development/covariance-consistency.md)
+compares all 21 state uncertainties with independent synthetic truth across
+maneuvers, outages, startup, and controlled sensor-model errors. Its
+[measured findings](docs/development/covariance-results.md) distinguish
+calibrated uncertainty from noise-scale errors, biased calibration, and invalid
+vehicle constraints.
+
 Build the documentation with warnings treated as errors:
 
 ```bash

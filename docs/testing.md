@@ -12,6 +12,22 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 
 ## Navigation mathematics and behavior
 
+The [covariance consistency campaign](development/covariance-consistency.md)
+tests reported uncertainty against independent synthetic truth. It reports
+state and block NEES, marginal coverage, innovation structure, and explicit
+failure counts through the existing evaluation tool:
+
+```bash
+cargo run -p fusion_tools --release --bin visualizer --locked -- \
+  --consistency-suite --consistency-cases all --consistency-runs 500 \
+  --profile-only --consistency-output target/covariance-consistency
+```
+
+These statistical experiments complement trajectory accuracy and mathematical
+checks. The guide explains which scenarios have matched noise, which contain
+deliberate model errors, and how pointwise confidence differs from qualification
+of an entire campaign.
+
 ```bash
 python -m pip install -r tools/navigation_validation/requirements.txt
 python tools/navigation_validation/verify.py --check --report target/navigation-validation.json

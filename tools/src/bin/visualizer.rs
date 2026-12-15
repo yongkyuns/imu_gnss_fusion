@@ -45,6 +45,33 @@ use fusion_tools::visualizer::ui::{LaunchSettings, ReplayState, run_visualizer};
 #[derive(Parser, Debug)]
 #[command(name = "visualizer")]
 struct Args {
+    /// Run independent synthetic covariance trials through the production filter.
+    #[arg(long, conflicts_with_all = ["logfile", "generic_replay_dir", "synthetic_motion_def", "navigation_profile"])]
+    consistency_suite: bool,
+    /// Comma-separated covariance scenarios, or all.
+    #[arg(
+        long,
+        value_delimiter = ',',
+        default_value = "stationary,accel_brake,figure_eight"
+    )]
+    consistency_cases: Vec<String>,
+    #[arg(long, default_value_t = 100)]
+    consistency_runs: usize,
+    #[arg(long, default_value = "target/covariance-consistency")]
+    consistency_output: PathBuf,
+    #[arg(long, default_value_t = 1)]
+    consistency_covariance_stride: u16,
+    #[arg(long, default_value_t = 10)]
+    consistency_pseudo_stride: u16,
+    /// Scale assumed IMU white-noise standard deviation; truth is unchanged.
+    #[arg(long, default_value_t = 1.0)]
+    consistency_imu_noise_scale: f64,
+    /// Scale the filter's assumed receiver standard deviation; truth is unchanged.
+    #[arg(long, default_value_t = 1.0)]
+    consistency_gnss_noise_scale: f64,
+    /// Hold height's mean while retaining its uncertainty and correlations.
+    #[arg(long)]
+    consistency_consider_height: bool,
     #[arg(value_name = "LOGFILE")]
     logfile: Option<PathBuf>,
     #[arg(long, value_name = "DIR")]
@@ -131,6 +158,35 @@ impl From<SyntheticNoiseArg> for SyntheticNoiseMode {
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> Result<()> {
     let args = Args::parse();
+    if args.consistency_suite {
+        use fusion_tools::eval::consistency::{ConsistencyConfig, run_campaign};
+        anyhow::ensure!(
+            args.synthetic_imu_hz.fract() == 0.0
+                && (20.0..=1000.0).contains(&args.synthetic_imu_hz),
+            "consistency IMU rate must be an integer from 20 to 1000 Hz"
+        );
+        let report = run_campaign(ConsistencyConfig {
+            runs: args.consistency_runs,
+            first_seed: args.synthetic_seed,
+            imu_hz: args.synthetic_imu_hz as u16,
+            covariance_stride: args.consistency_covariance_stride,
+            pseudo_stride: args.consistency_pseudo_stride,
+            assumed_imu_noise_scale: args.consistency_imu_noise_scale,
+            assumed_gnss_noise_scale: args.consistency_gnss_noise_scale,
+            estimate_antenna_height: !args.consistency_consider_height,
+            cases: args.consistency_cases,
+        })?;
+        report.write(&args.consistency_output)?;
+        println!(
+            "{}\nReport: {}",
+            report.summary(),
+            args.consistency_output.display()
+        );
+        if !args.profile_only {
+            run_visualizer(report.plot_data(), false, None, None)?;
+        }
+        return Ok(());
+    }
     let t0 = Instant::now();
     let filter_cfg = if let Some(path) = &args.navigation_profile {
         serde_json::from_str::<FusionTuningConfig>(&std::fs::read_to_string(path)?)?

@@ -535,30 +535,69 @@ impl App {
                 let mut plot_response = PlotResponse::default();
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let event_markers = self.timeseries_event_markers();
+                    let mut sections = vec![
+                        plot_section(
+                            "Physical Observation Blocks",
+                            true,
+                            vec![run_plot(
+                                "Constraint Normalized Innovation Squared",
+                                |data| trace_refs(&data.navigation_nhc_nis),
+                                true,
+                            )],
+                        ),
+                        plot_section(
+                            "Filter Update Diagnostics",
+                            true,
+                            vec![run_plot(
+                                "Navigation Mount Correction",
+                                |data| trace_refs(&data.navigation_mount_dx),
+                                true,
+                            )],
+                        ),
+                    ];
+                    let has_points = |select: fn(&PlotData) -> &[Trace]| {
+                        select(&self.data)
+                            .iter()
+                            .chain(baseline.map(select).unwrap_or_default())
+                            .any(|trace| !trace.points.is_empty())
+                    };
+                    let mut calibration_plots = Vec::new();
+                    if has_points(|data| &data.consistency_nees) {
+                        calibration_plots.push(run_plot(
+                            "Ensemble NEES / State Dimension (target 1)",
+                            |data| trace_refs(&data.consistency_nees),
+                            true,
+                        ));
+                    }
+                    if has_points(|data| &data.consistency_coverage) {
+                        calibration_plots.push(run_plot(
+                            "Marginal 95% Coverage (target 0.95)",
+                            |data| trace_refs(&data.consistency_coverage),
+                            true,
+                        ));
+                    }
+                    if has_points(|data| &data.consistency_error_scale) {
+                        calibration_plots.push(run_plot(
+                            "RMSE / Predicted RMS Sigma (target 1)",
+                            |data| trace_refs(&data.consistency_error_scale),
+                            true,
+                        ));
+                    }
+                    if !calibration_plots.is_empty() {
+                        sections.insert(
+                            0,
+                            plot_section(
+                                "Covariance Calibration at Fixed Checkpoints",
+                                true,
+                                calibration_plots,
+                            ),
+                        );
+                    }
                     plot_response = draw_analysis_sections_page(
                         ui,
                         "Diagnostics",
-                        "Physical-block innovation tests and the joint navigation correction.",
-                        vec![
-                            plot_section(
-                                "Physical Observation Blocks",
-                                true,
-                                vec![run_plot(
-                                    "Constraint Normalized Innovation Squared",
-                                    |data| trace_refs(&data.navigation_nhc_nis),
-                                    true,
-                                )],
-                            ),
-                            plot_section(
-                                "Filter Update Diagnostics",
-                                true,
-                                vec![run_plot(
-                                    "Navigation Mount Correction",
-                                    |data| trace_refs(&data.navigation_mount_dx),
-                                    true,
-                                )],
-                            ),
-                        ],
+                        "Physical observation tests, navigation corrections, and available covariance calibration results.",
+                        sections,
                         self.plot_render_options(),
                         self.trace_visibility(),
                         self.active_cursor(),

@@ -127,6 +127,122 @@ fn assert_same_navigation(stream: &SensorFusion, direct: &NavigationFilter) {
 }
 
 #[test]
+fn current_epoch_outputs_forecast_pending_covariance_without_committing_it() {
+    assert!(SensorFusion::new().navigation_snapshot().unwrap().is_none());
+    let (config, state, prior, raw) = fixture(0., 0., 0.);
+    let mut observed = SensorFusion::from_prior(config, state, prior, 0.).unwrap();
+    let mut commit_config = config;
+    commit_config.filter.covariance_stride = core::num::NonZeroU16::new(3).unwrap();
+    let mut committed = SensorFusion::from_prior(commit_config, state, prior, 0.).unwrap();
+    for step in 1..=3 {
+        let sample = imu(f64::from(step) * 0.01, raw);
+        assert_eq!(observed.process_imu(sample).error, None);
+        assert_eq!(committed.process_imu(sample).error, None);
+    }
+    let stored = observed.navigation().unwrap().covariance().to_covariance();
+    assert_eq!(stored, prior.to_covariance());
+    let snapshot = observed.navigation_snapshot().unwrap().unwrap();
+    assert_eq!(snapshot.epoch_s, 0.03);
+    assert_eq!(snapshot.state, *observed.navigation().unwrap().state());
+    assert_eq!(
+        snapshot.covariance,
+        committed.navigation().unwrap().covariance().to_covariance()
+    );
+    assert_ne!(snapshot.covariance, stored);
+    let output = observed.solution().unwrap();
+    let expected = committed.solution().unwrap();
+    assert_eq!(output.epoch_s, snapshot.epoch_s);
+    assert_eq!(output.covariance, expected.covariance);
+    assert_eq!(
+        observed.navigation().unwrap().covariance().to_covariance(),
+        stored
+    );
+}
+
+#[test]
+fn observer_sees_each_committed_interval_once_without_changing_the_filter() {
+    let (config, state, prior, raw) = fixture(0., 0.05, 0.);
+    let mut observed = SensorFusion::from_prior(config, state, prior, 0.).unwrap();
+    let mut ordinary = SensorFusion::from_prior(config, state, prior, 0.).unwrap();
+    let mut snapshots = Vec::new();
+    let gnss = fix(0.025);
+    for step in 0..=12 {
+        if step == 4 {
+            assert_eq!(observed.process_gnss(gnss).error, None);
+            assert_eq!(ordinary.process_gnss(gnss).error, None);
+        }
+        let sample = imu(f64::from(step) * 0.01, raw);
+        let update = observed.process_imu_with_observer(sample, |fusion, report| {
+            let snapshot = fusion.navigation_snapshot().unwrap().unwrap();
+            assert_eq!(snapshot.epoch_s, report.epoch_s);
+            assert_eq!(fusion.diagnostics().unwrap().epoch_s, report.epoch_s);
+            snapshots.push((snapshot, *report));
+        });
+        assert_eq!(update.error, None);
+        assert_eq!(ordinary.process_imu(sample).error, None);
+        assert_same_navigation(&observed, ordinary.navigation().unwrap());
+        if step == 3 {
+            assert_eq!(
+                observed
+                    .process_imu_with_observer(sample, |_, _| panic!("duplicate emitted a step"))
+                    .error,
+                Some(RuntimeError::NonMonotonicInput)
+            );
+        }
+    }
+    assert!(
+        snapshots.len() < 12,
+        "latency must leave buffered intervals"
+    );
+    assert_eq!(
+        observed
+            .end_trip_with_observer(|fusion, report| {
+                snapshots.push((fusion.navigation_snapshot().unwrap().unwrap(), *report));
+            })
+            .error,
+        None
+    );
+    assert_eq!(ordinary.end_trip().error, None);
+    assert_same_navigation(&observed, ordinary.navigation().unwrap());
+    assert_eq!(snapshots.len(), 12);
+    assert_eq!(
+        observed
+            .end_trip_with_observer(|_, _| panic!("drained stream emitted twice"))
+            .error,
+        None
+    );
+
+    let mut direct = NavigationFilter::new(config.filter, state, prior, 0.).unwrap();
+    for (index, (snapshot, report)) in snapshots.iter().enumerate() {
+        let interval = ImuInterval {
+            start_s: index as f64 * 0.01,
+            end_s: (index + 1) as f64 * 0.01,
+            input: raw,
+        };
+        let expected = direct
+            .step(
+                interval,
+                Observations {
+                    gnss: (index == 2).then_some(receiver(gnss)),
+                    constraints: ConstraintValidity::default(),
+                },
+            )
+            .unwrap();
+        assert_eq!(report.epoch_s, expected.epoch_s);
+        assert_eq!(report.correction, expected.correction);
+        assert_eq!(
+            report.diagnostics.accepted_mask(),
+            expected.diagnostics.accepted_mask()
+        );
+        assert_eq!(snapshot.state, *direct.state());
+        assert_eq!(
+            snapshot.covariance,
+            direct.current_covariance().unwrap().to_covariance()
+        );
+    }
+}
+
+#[test]
 fn late_arrival_inside_buffer_matches_direct_physical_epoch_processing() {
     for delay in [0., 0.005, -0.005] {
         let (config, state, prior, raw) = fixture(0., 0.05, delay);
@@ -419,7 +535,9 @@ fn failed_core_aperture_latches_its_cause_and_requires_an_explicit_new_prior() {
         ..raw
     };
     assert!(unrepresentable.is_finite());
-    let failed = stream.process_imu(imu(0.01, unrepresentable));
+    let failed = stream.process_imu_with_observer(imu(0.01, unrepresentable), |_, _| {
+        panic!("failed core interval emitted a completed step");
+    });
     let cause = failed.error.expect("finite but unrepresentable aperture");
     assert!(matches!(cause, RuntimeError::Filter(_)));
     assert!(!failed.navigation_usable);

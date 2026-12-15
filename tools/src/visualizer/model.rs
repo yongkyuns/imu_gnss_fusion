@@ -152,6 +152,13 @@ pub struct PlotData {
     pub align_yaw_contrib: Vec<Trace>,
     pub align_cov: Vec<Trace>,
     pub update_inspector: Vec<UpdateInspectorSample>,
+    /// Ensemble statistics evaluated at fixed physical checkpoints.
+    #[cfg_attr(target_arch = "wasm32", serde(default))]
+    pub consistency_nees: Vec<Trace>,
+    #[cfg_attr(target_arch = "wasm32", serde(default))]
+    pub consistency_coverage: Vec<Trace>,
+    #[cfg_attr(target_arch = "wasm32", serde(default))]
+    pub consistency_error_scale: Vec<Trace>,
 }
 
 impl PlotData {
@@ -169,7 +176,7 @@ impl PlotData {
             .any(|trace| !trace.points.is_empty())
     }
 
-    fn trace_groups(&self) -> [&[Trace]; 40] {
+    fn trace_groups(&self) -> [&[Trace]; 43] {
         [
             &self.speed,
             &self.vehicle_motion_gyro,
@@ -211,6 +218,9 @@ impl PlotData {
             &self.align_pitch_contrib,
             &self.align_yaw_contrib,
             &self.align_cov,
+            &self.consistency_nees,
+            &self.consistency_coverage,
+            &self.consistency_error_scale,
         ]
     }
 }

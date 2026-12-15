@@ -7,7 +7,7 @@ use super::estimation::{self, MeasurementKind, ObservationBlock, UpdateDiagnosti
 use super::geodetic::{EARTH_RATE, Ecef, Mat3, Ned, Position};
 use super::measurement::{self, Model};
 use super::prediction::{ImuInput, Prediction, nominal_end};
-use super::state::{ErrorState, ModelError, NominalState};
+use super::state::{ErrorMatrix, ErrorState, ModelError, NominalState};
 #[cfg(not(feature = "std"))]
 #[allow(unused_imports)] // Tests or unified dependencies can also link std.
 use stack_algebra::Float as _;
@@ -165,6 +165,17 @@ pub struct StepReport {
     pub correction: ErrorState,
 }
 
+/// Complete state and covariance at one physical epoch, in the coordinates
+/// defined by [`NominalState`] and [`super::state::ErrorIndex`]. Constructed
+/// only when requested; no history is kept.
+#[derive(Clone, Copy, Debug)]
+pub struct NavigationSnapshot {
+    pub epoch_s: f64,
+    pub state: NominalState,
+    pub covariance: ErrorMatrix,
+    pub phase: Phase,
+}
+
 /// Apertures without accepted observation opportunities can accumulate their
 /// duration and IMU mean for one covariance forecast. Their nominal states
 /// still use individual inputs.
@@ -255,8 +266,32 @@ impl NavigationFilter {
     }
     /// The most recent materialized covariance. In a prediction-only batch
     /// this can precede the nominal epoch. Aiding always consumes a flushed prior.
+    /// Use [`Self::current_covariance`] when pairing uncertainty with `state()`.
     pub fn covariance(&self) -> &DenseCovariance {
         &self.covariance
+    }
+
+    /// Covariance at [`Self::epoch_s`], including any pending prediction batch.
+    /// Forecasting is observational: it does not commit or split the batch, so
+    /// requesting output cannot change later filter estimates or scheduling.
+    /// It uses the same batch prediction approximation as a normal commit.
+    pub fn current_covariance(&self) -> Result<DenseCovariance, FilterError> {
+        let Some(batch) = &self.pending_covariance else {
+            return Ok(self.covariance);
+        };
+        let mut covariance = DenseCovariance(Matrix::zeros());
+        self.flush_covariance(batch, &mut covariance)?;
+        Ok(covariance)
+    }
+
+    /// Read the complete nominal state and its 21-dimensional error covariance.
+    pub fn snapshot(&self) -> Result<NavigationSnapshot, FilterError> {
+        Ok(NavigationSnapshot {
+            epoch_s: self.epoch_s,
+            state: self.state,
+            covariance: self.current_covariance()?.to_covariance(),
+            phase: self.phase,
+        })
     }
     pub fn config(&self) -> &FilterConfig {
         &self.config
@@ -1059,6 +1094,60 @@ mod tests {
             angular_rate: Vector3::new(0.01, -0.02, 0.1),
         };
         (filter, input)
+    }
+
+    #[test]
+    fn snapshot_forecast_matches_a_commit_without_splitting_the_live_batch() {
+        let (mut observed, input) = prediction_flush_fixture();
+        let mut untouched = observed.clone();
+        let mut committed = observed.clone();
+        committed.config.covariance_stride = core::num::NonZeroU16::new(3).unwrap();
+        let original = observed.covariance().to_covariance();
+        assert_eq!(
+            observed.current_covariance().unwrap().to_covariance(),
+            original
+        );
+        for sample in 1..=3 {
+            let interval = ImuInterval {
+                start_s: f64::from(sample - 1) * 0.01,
+                end_s: f64::from(sample) * 0.01,
+                input: ImuInput {
+                    specific_force: input.specific_force,
+                    angular_rate: input.angular_rate * sample as f32,
+                },
+            };
+            for filter in [&mut observed, &mut untouched, &mut committed] {
+                filter.step(interval, Observations::default()).unwrap();
+            }
+        }
+        assert!(committed.pending_covariance.is_none());
+        assert_eq!(observed.pending_covariance.as_ref().unwrap().apertures, 3);
+        let snapshot = observed.snapshot().unwrap();
+        assert_eq!(snapshot.epoch_s, observed.epoch_s());
+        assert_eq!(snapshot.state, *committed.state());
+        assert_eq!(snapshot.phase, observed.phase());
+        assert_eq!(snapshot.covariance, committed.covariance().to_covariance());
+        assert_ne!(snapshot.covariance, original);
+        assert_eq!(observed.covariance().to_covariance(), original);
+        assert_eq!(observed.pending_covariance.as_ref().unwrap().apertures, 3);
+
+        // Further samples must take exactly the same production path whether
+        // or not the intermediate snapshot was requested.
+        for sample in 4..=5 {
+            let interval = ImuInterval {
+                start_s: f64::from(sample - 1) * 0.01,
+                end_s: f64::from(sample) * 0.01,
+                input,
+            };
+            observed.step(interval, Observations::default()).unwrap();
+            untouched.step(interval, Observations::default()).unwrap();
+        }
+        assert!(observed.pending_covariance.is_none());
+        assert_eq!(observed.state(), untouched.state());
+        assert_eq!(
+            observed.covariance().to_covariance(),
+            untouched.covariance().to_covariance()
+        );
     }
 
     #[test]
