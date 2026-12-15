@@ -5,6 +5,24 @@ It adds no production dependency. The runtime uses fixed-size `f32` matrices and
 local errors, with `f64` global ECEF position and epochs. The reference evaluates
 independently differentiated equations in double precision.
 
+## Joint angular-rate covariance study
+
+[joint_rate_model.md](joint_rate_model.md) describes the separate host reference
+that models uncertain angular rate jointly with the 21 navigation errors.
+[joint_rate_findings.md](joint_rate_findings.md) records the frozen experiments,
+500-run validation, transition failures and independent explanation of rate
+tracking lag. The candidate improves antenna-height estimates but does not yet
+qualify the complete covariance. Its option is explicit, and it adds no state
+or runtime work to the embedded filter.
+
+`run_joint_rate_discovery.py` preserves campaign inputs and completion records;
+`summarize_joint_rate.py` checks populations before computing intervals.
+`plot_joint_rate.py` draws the discovery, final-state and transition figures.
+`plot_rate_lag.py` compares observed ensemble means with the unfitted lag
+prediction. These optional figures require Matplotlib (study version 3.10.8).
+The archived study contains the exact executed sources, binaries, raw reports,
+protocols and independent mathematical checks.
+
 ## Run
 
 ```sh

@@ -102,6 +102,11 @@ pub struct ConsistencyConfig {
     pub roll_pitch_amplitude_scale: f64,
     /// A considered height retains its prior uncertainty and cross-covariance.
     pub estimate_antenna_height: bool,
+    /// Host experiment only: model a persistent noiseless raw gyro rate jointly
+    /// with navigation. Density is the held-rate random walk, in rad^2/s^3.
+    /// None retains the production filter and its original stochastic model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub joint_rate_density: Option<f64>,
     pub cases: Vec<String>,
 }
 impl Default for ConsistencyConfig {
@@ -121,6 +126,7 @@ impl Default for ConsistencyConfig {
             duration_s: None,
             roll_pitch_amplitude_scale: 1.0,
             estimate_antenna_height: true,
+            joint_rate_density: None,
             cases: vec![
                 "stationary".into(),
                 "accel_brake".into(),
@@ -159,6 +165,7 @@ pub enum Scenario {
     RightTurn,
     FigureEight,
     FigureEightPitchRoll,
+    RateTransitions,
     #[serde(rename = "outage_120")]
     Outage120,
     PitchRoll,
@@ -173,7 +180,7 @@ pub enum Scenario {
     Startup,
 }
 impl Scenario {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::Propagation,
         Self::Stationary,
         Self::AccelBrake,
@@ -181,6 +188,7 @@ impl Scenario {
         Self::RightTurn,
         Self::FigureEight,
         Self::FigureEightPitchRoll,
+        Self::RateTransitions,
         Self::Outage120,
         Self::PitchRoll,
         Self::VehicleConstraints,
@@ -202,6 +210,7 @@ impl Scenario {
             Self::RightTurn => "right_turn",
             Self::FigureEight => "figure_eight",
             Self::FigureEightPitchRoll => "figure_eight_pitch_roll",
+            Self::RateTransitions => "rate_transitions",
             Self::Outage120 => "outage_120",
             Self::PitchRoll => "pitch_roll",
             Self::VehicleConstraints => "vehicle_constraints",
@@ -220,6 +229,7 @@ impl Scenario {
             Self::Propagation | Self::Stationary => 30,
             Self::Outage120 => 170,
             Self::Startup => 90,
+            Self::RateTransitions => 600,
             _ => 60,
         }
     }
@@ -242,6 +252,9 @@ impl Scenario {
             }
             Self::FigureEightPitchRoll => {
                 "The planar figure-eight reference translation and yaw are retained, with sustained sinusoidal roll/pitch and complete rigid-body lever kinematics. Known Gaussian prior, constant calibration, independent sensor noise, no vehicle pseudo observations."
+            }
+            Self::RateTransitions => {
+                "Deterministic motion-prior stress: quiet until 120 s, a 30 s smooth ramp into the 3D figure eight, sustained motion until 450 s, a 30 s smooth stop, then quiet until 600 s. The physical time warp transforms translation, angular rate and angular acceleration together. No truth-based estimator mode switch."
             }
             Self::GnssCorrelated => {
                 "Known Gaussian prior and white sensor noise; receiver position/velocity errors have 0.6 cross-correlation per ECEF axis, and the complete 6x6 covariance is supplied to the production core."
@@ -302,6 +315,9 @@ pub struct CaseReport {
     /// Known-prior runs only, including incomplete runs with missing endpoints.
     /// Automatic startup has a different initialization population and is omitted.
     pub height_learning: Vec<HeightLearningRecord>,
+    /// Corrected physical aperture-mean rate; absent for the production filter.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub joint_rate_checkpoints: Vec<RateCheckpoint>,
     pub checkpoints: Vec<CheckpointReport>,
     pub innovations: [InnovationSummary; 4],
 }
@@ -341,6 +357,19 @@ pub struct HeightLearningRecord {
     pub completed: bool,
     pub initial: Option<HeightEndpoint>,
     pub final_state: Option<HeightEndpoint>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub checkpoints: Vec<HeightEndpoint>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct RateCheckpoint {
+    pub seed: u64,
+    pub epoch_s: f64,
+    pub error_rad_s: [f64; 3],
+    pub covariance_rad2_s2: [[f64; 3]; 3],
+    /// Full navigation/rate quadratic form; requires positive definite joint
+    /// covariance and never adds jitter or drops cross terms.
+    pub joint_nees: f64,
 }
 #[derive(Debug, Serialize)]
 pub struct SeededStartupEvents {
@@ -527,6 +556,16 @@ pub fn run_campaign(config: ConsistencyConfig) -> Result<CampaignReport> {
         );
     }
     ensure!(!config.cases.is_empty(), "select at least one case");
+    if let Some(density) = config.joint_rate_density {
+        ensure!(
+            density.is_finite() && density >= 0.0,
+            "joint rate density must be finite and nonnegative"
+        );
+        ensure!(
+            config.covariance_stride == 1,
+            "joint rate reference propagates the full covariance every aperture"
+        );
+    }
     let selected = if config.cases.iter().any(|name| name == "all") {
         ensure!(config.cases.len() == 1, "use all alone");
         Scenario::ALL.to_vec()
@@ -543,6 +582,11 @@ pub fn run_campaign(config: ConsistencyConfig) -> Result<CampaignReport> {
             })
             .collect::<Result<Vec<_>>>()?
     };
+    ensure!(
+        config.joint_rate_density.is_none()
+            || !selected.iter().any(|s| matches!(s, Scenario::Startup)),
+        "joint rate reference does not support the production startup scenario"
+    );
     let mut cases = Vec::new();
     for scenario in selected {
         eprintln!(
@@ -630,6 +674,7 @@ fn run_case(scenario: Scenario, settings: &ConsistencyConfig) -> Result<CaseRepo
     let mut completed = 0;
     let mut startup_events = Vec::new();
     let mut height_learning = Vec::new();
+    let mut joint_rate_checkpoints = Vec::new();
     let config = filter_config(scenario, settings)?;
     let samples = ideal_inputs(scenario, settings)?;
     for run in 0..settings.runs {
@@ -668,6 +713,7 @@ fn run_case(scenario: Scenario, settings: &ConsistencyConfig) -> Result<CaseRepo
                 completed: false,
                 initial: None,
                 final_state: None,
+                checkpoints: Vec::new(),
             };
             let result = run_known_prior(
                 scenario,
@@ -682,6 +728,7 @@ fn run_case(scenario: Scenario, settings: &ConsistencyConfig) -> Result<CaseRepo
                 &mut timing_rejections,
                 &mut rng,
                 &mut height,
+                &mut joint_rate_checkpoints,
             );
             height.completed = result.is_ok();
             height_learning.push(height);
@@ -715,6 +762,7 @@ fn run_case(scenario: Scenario, settings: &ConsistencyConfig) -> Result<CaseRepo
         timing_rejections,
         startup_events,
         height_learning,
+        joint_rate_checkpoints,
         checkpoints: epochs
             .iter()
             .zip(accumulators)
@@ -734,6 +782,77 @@ fn run_case(scenario: Scenario, settings: &ConsistencyConfig) -> Result<CaseRepo
     })
 }
 
+/// Both methods receive exactly the same prior and physical sensor draws.
+/// The experiment changes the estimator, never the truth generator.
+enum CampaignFilter {
+    Production(Box<NavigationFilter>),
+    JointRate(Box<super::joint_rate::JointRateFilter>),
+}
+
+impl CampaignFilter {
+    fn new(
+        config: FilterConfig,
+        nominal: NominalState,
+        prior: Udu<21>,
+        density: Option<f64>,
+    ) -> Result<Self> {
+        match density {
+            Some(density) => Ok(Self::JointRate(Box::new(
+                super::joint_rate::JointRateFilter::new(config, nominal, prior, 0.0, density)?,
+            ))),
+            None => NavigationFilter::new(config, nominal, prior, 0.0)
+                .map(|filter| Self::Production(Box::new(filter)))
+                .map_err(|error| anyhow!("production construction: {error:?}")),
+        }
+    }
+
+    fn snapshot(&self) -> Result<NavigationSnapshot> {
+        match self {
+            Self::Production(filter) => filter
+                .snapshot()
+                .map_err(|error| anyhow!("production snapshot: {error:?}")),
+            Self::JointRate(filter) => filter.snapshot(),
+        }
+    }
+
+    fn step(&mut self, interval: ImuInterval, observations: Observations) -> Result<StepReport> {
+        match self {
+            Self::Production(filter) => filter
+                .step(interval, observations)
+                .map_err(|error| anyhow!("production step: {error:?}")),
+            Self::JointRate(filter) => filter.step(interval, observations),
+        }
+    }
+
+    fn rate_checkpoint(
+        &self,
+        seed: u64,
+        snapshot: &NavigationSnapshot,
+        truth: &[f64; 23],
+        ideal: ImuInput,
+    ) -> Result<Option<RateCheckpoint>> {
+        match self {
+            Self::Production(_) => Ok(None),
+            Self::JointRate(filter) => {
+                let rate = filter.rate_snapshot();
+                let error_rad_s = std::array::from_fn(|axis| {
+                    f64::from(ideal.angular_rate[axis]) - rate.mean_rad_s[axis]
+                });
+                let navigation_error = state_error(truth, &snapshot.state.to_array());
+                let joint_nees =
+                    filter.physical_rate_joint_nees(&navigation_error, &error_rad_s)?;
+                Ok(Some(RateCheckpoint {
+                    seed,
+                    epoch_s: rate.epoch_s,
+                    error_rad_s,
+                    covariance_rad2_s2: rate.covariance_rad2_s2,
+                    joint_nees,
+                }))
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_known_prior(
     scenario: Scenario,
@@ -748,6 +867,7 @@ fn run_known_prior(
     timing_rejections: &mut usize,
     rng: &mut StdRng,
     height: &mut HeightLearningRecord,
+    rate_checkpoints: &mut Vec<RateCheckpoint>,
 ) -> std::result::Result<(), (f64, String)> {
     let initial_truth = truth_state(scenario, 0.0, settings.roll_pitch_amplitude_scale);
     let true_state =
@@ -758,7 +878,7 @@ fn run_known_prior(
         .map_err(|e| (0.0, format!("initial perturbation: {e:?}")))?;
     let prior = Udu::from_diagonal(Vector::from_array(PRIOR_STD.map(|s| (s * s) as f32)))
         .map_err(|e| (0.0, format!("prior: {e:?}")))?;
-    let mut filter = NavigationFilter::new(config, nominal, prior, 0.0)
+    let mut filter = CampaignFilter::new(config, nominal, prior, settings.joint_rate_density)
         .map_err(|e| (0.0, format!("construction: {e:?}")))?;
     let snapshot = filter
         .snapshot()
@@ -886,6 +1006,17 @@ fn run_known_prior(
                 .map_err(|e| (end, format!("car attitude: {e}")))?;
             if i + 1 == inputs.len() {
                 height.final_state = Some(HeightEndpoint::from_snapshot(&snapshot));
+            }
+            if matches!(scenario, Scenario::RateTransitions) {
+                height
+                    .checkpoints
+                    .push(HeightEndpoint::from_snapshot(&snapshot));
+            }
+            if let Some(rate) = filter
+                .rate_checkpoint(height.seed, &snapshot, &truth, *ideal)
+                .map_err(|error| (end, format!("joint rate score: {error}")))?
+            {
+                rate_checkpoints.push(rate);
             }
             next_checkpoint += 1;
         }
@@ -1071,6 +1202,20 @@ fn gnss_observation(
 
 /// Smooth analytic rear-axle trajectory, with yaw along its path tangent.
 fn trajectory(scenario: Scenario, t: f64, roll_pitch_scale: f64) -> RigidBodySample {
+    if matches!(scenario, Scenario::RateTransitions) {
+        let (time, speed, acceleration) = transition_time(t);
+        let mut sample = trajectory(Scenario::FigureEightPitchRoll, time, roll_pitch_scale);
+        for i in 0..3 {
+            sample.reference.acceleration_ecef_mps2[i] =
+                sample.reference.acceleration_ecef_mps2[i] * speed * speed
+                    + sample.reference.velocity_ecef_mps[i] * acceleration;
+            sample.reference.velocity_ecef_mps[i] *= speed;
+            sample.angular_accel_car_radps2[i] = sample.angular_accel_car_radps2[i] * speed * speed
+                + sample.angular_rate_car_radps[i] * acceleration;
+            sample.angular_rate_car_radps[i] *= speed;
+        }
+        return sample;
+    }
     let mut p = [0.0; 3];
     let mut v = [0.0; 3];
     let mut a = [0.0; 3];
@@ -1184,6 +1329,33 @@ fn trajectory(scenario: Scenario, t: f64, roll_pitch_scale: f64) -> RigidBodySam
         alpha,
     )
     .unwrap()
+}
+
+/// C2 physical time warp: the trajectory is held during both quiet segments.
+fn transition_time(time: f64) -> (f64, f64, f64) {
+    let duration = 30.0;
+    let frequency = std::f64::consts::PI / duration;
+    if time <= 120.0 {
+        (0.0, 0.0, 0.0)
+    } else if time < 150.0 {
+        let t = time - 120.0;
+        (
+            0.5 * (t - (frequency * t).sin() / frequency),
+            0.5 * (1.0 - (frequency * t).cos()),
+            0.5 * frequency * (frequency * t).sin(),
+        )
+    } else if time <= 450.0 {
+        (15.0 + time - 150.0, 1.0, 0.0)
+    } else if time < 480.0 {
+        let t = time - 450.0;
+        (
+            315.0 + 0.5 * (t + (frequency * t).sin() / frequency),
+            0.5 * (1.0 + (frequency * t).cos()),
+            -0.5 * frequency * (frequency * t).sin(),
+        )
+    } else {
+        (330.0, 0.0, 0.0)
+    }
 }
 
 fn height_excitation(scenario: Scenario, settings: &ConsistencyConfig) -> HeightExcitation {
@@ -1494,6 +1666,62 @@ mod tests {
     use super::*;
 
     #[test]
+    fn joint_rate_rejects_startup_before_running_any_cases() {
+        for case in ["startup", "all"] {
+            let Err(error) = run_campaign(ConsistencyConfig {
+                runs: 1,
+                cases: vec![case.into()],
+                joint_rate_density: Some(1e-4),
+                ..ConsistencyConfig::default()
+            }) else {
+                panic!("startup must not silently select production for a joint rate campaign");
+            };
+            assert!(
+                error
+                    .to_string()
+                    .contains("does not support the production startup")
+            );
+        }
+    }
+
+    #[test]
+    fn quiet_motion_transitions_keep_rigid_body_derivatives_consistent() {
+        let dt = 0.001;
+        for time in [60.0, 120.0, 133.7, 150.0, 271.2, 450.0, 469.3, 480.0, 550.0] {
+            let before = trajectory(Scenario::RateTransitions, time - dt, 3.0);
+            let now = trajectory(Scenario::RateTransitions, time, 3.0);
+            let after = trajectory(Scenario::RateTransitions, time + dt, 3.0);
+            let lever = [REAR_M + 0.7, 0.2, -HEIGHT_M];
+            let (a, b, c) = (before.point(lever), now.point(lever), after.point(lever));
+            for i in 0..3 {
+                assert!(
+                    ((c.position_ecef_m[i] - a.position_ecef_m[i]) / (2.0 * dt)
+                        - b.velocity_ecef_mps[i])
+                        .abs()
+                        < 1e-4
+                );
+                assert!(
+                    ((c.velocity_ecef_mps[i] - a.velocity_ecef_mps[i]) / (2.0 * dt)
+                        - b.acceleration_ecef_mps2[i])
+                        .abs()
+                        < 1e-4
+                );
+                assert!(
+                    ((after.angular_rate_car_radps[i] - before.angular_rate_car_radps[i])
+                        / (2.0 * dt)
+                        - now.angular_accel_car_radps2[i])
+                        .abs()
+                        < 1e-6
+                );
+            }
+            if !(120.0..480.0).contains(&time) {
+                assert_eq!(now.reference.velocity_ecef_mps, [0.0; 3]);
+                assert_eq!(now.angular_rate_car_radps, [0.0; 3]);
+            }
+        }
+    }
+
+    #[test]
     fn checkpoint_reports_track_each_population_and_downgrade_missing_coverage() {
         // This deterministic fixture exercises reporting, not Gaussian calibration.
         // Its 475/500 coverage has a Wilson interval inside the engineering range.
@@ -1587,6 +1815,7 @@ mod tests {
             timing_rejections: 0,
             startup_events: vec![],
             height_learning: vec![],
+            joint_rate_checkpoints: vec![],
             checkpoints: vec![checkpoint],
             innovations: std::array::from_fn(|_| InnovationSummary::default()),
         };

@@ -92,6 +92,10 @@ struct Args {
     /// Hold height's mean while retaining its uncertainty and correlations.
     #[arg(long)]
     consistency_consider_height: bool,
+    /// Host-only joint raw-rate reference, with rate random-walk density (rad^2/s^3).
+    /// Omit to run the production filter. The motion prior is part of this experiment.
+    #[arg(long, requires = "consistency_suite")]
+    consistency_joint_rate_density: Option<f64>,
     #[arg(value_name = "LOGFILE")]
     logfile: Option<PathBuf>,
     #[arg(long, value_name = "DIR")]
@@ -200,6 +204,7 @@ fn main() -> Result<()> {
             duration_s: args.consistency_duration_s,
             roll_pitch_amplitude_scale: args.consistency_roll_pitch_amplitude_scale,
             estimate_antenna_height: !args.consistency_consider_height,
+            joint_rate_density: args.consistency_joint_rate_density,
             cases: args.consistency_cases,
         })?;
         report.write(&args.consistency_output)?;
