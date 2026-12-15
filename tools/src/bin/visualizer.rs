@@ -94,8 +94,22 @@ struct Args {
     consistency_consider_height: bool,
     /// Host-only joint raw-rate reference, with rate random-walk density (rad^2/s^3).
     /// Omit to run the production filter. The motion prior is part of this experiment.
-    #[arg(long, requires = "consistency_suite")]
+    #[arg(
+        long,
+        requires = "consistency_suite",
+        conflicts_with = "consistency_angular_jerk_density"
+    )]
     consistency_joint_rate_density: Option<f64>,
+    /// Host-only joint endpoint rate/acceleration model; angular jerk intensity (rad^2/s^5).
+    #[arg(
+        long,
+        requires = "consistency_suite",
+        conflicts_with = "consistency_joint_rate_density"
+    )]
+    consistency_angular_jerk_density: Option<f64>,
+    /// Numerical subdivisions within one sensor aperture; used only by the acceleration model.
+    #[arg(long, default_value_t = 2)]
+    consistency_rate_integration_substeps: u16,
     #[arg(value_name = "LOGFILE")]
     logfile: Option<PathBuf>,
     #[arg(long, value_name = "DIR")]
@@ -205,6 +219,14 @@ fn main() -> Result<()> {
             roll_pitch_amplitude_scale: args.consistency_roll_pitch_amplitude_scale,
             estimate_antenna_height: !args.consistency_consider_height,
             joint_rate_density: args.consistency_joint_rate_density,
+            rate_acceleration: args
+                .consistency_angular_jerk_density
+                .map(|jerk_density_rad2_s5| {
+                    fusion_tools::eval::consistency::RateAccelerationConfig {
+                        jerk_density_rad2_s5,
+                        integration_substeps: args.consistency_rate_integration_substeps,
+                    }
+                }),
             cases: args.consistency_cases,
         })?;
         report.write(&args.consistency_output)?;

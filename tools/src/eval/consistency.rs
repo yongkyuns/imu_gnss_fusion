@@ -28,6 +28,7 @@ use std::path::Path;
 
 #[path = "consistency_attitude.rs"]
 mod attitude;
+use super::motion_innovations::{GyroInnovationAccumulator, GyroInnovationSummary};
 use attitude::CarAttitudeAccumulator;
 #[path = "consistency_startup.rs"]
 mod startup;
@@ -42,7 +43,7 @@ const DELAY_S: f64 = 0.002;
 const ACCEL_BIAS: [f64; 3] = [0.02, -0.03, 0.01];
 const GYRO_BIAS: [f64; 3] = [0.0005, -0.0003, 0.0002];
 const NOMINAL_IMU_WHITE_INTENSITY: [f64; 6] = [1e-4, 1e-4, 1e-4, 1e-7, 1e-7, 1e-7];
-const PRIOR_STD: [f64; 21] = [
+pub(crate) const PRIOR_STD: [f64; 21] = [
     1.0, 1.0, 1.0, 0.1, 0.1, 0.1, 0.003, 0.003, 0.005, 0.02, 0.02, 0.02, 0.0003, 0.0003, 0.0003,
     0.02, 0.02, 0.02, 0.0005, 0.2, 0.3,
 ];
@@ -107,7 +108,17 @@ pub struct ConsistencyConfig {
     /// None retains the production filter and its original stochastic model.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub joint_rate_density: Option<f64>,
+    /// Host reference with endpoint rate/acceleration and one gyro aperture.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rate_acceleration: Option<RateAccelerationConfig>,
     pub cases: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct RateAccelerationConfig {
+    pub jerk_density_rad2_s5: f64,
+    /// Numerical mechanization subdivisions, distinct from the sensor aperture.
+    pub integration_substeps: u16,
 }
 impl Default for ConsistencyConfig {
     fn default() -> Self {
@@ -127,6 +138,7 @@ impl Default for ConsistencyConfig {
             roll_pitch_amplitude_scale: 1.0,
             estimate_antenna_height: true,
             joint_rate_density: None,
+            rate_acceleration: None,
             cases: vec![
                 "stationary".into(),
                 "accel_brake".into(),
@@ -318,6 +330,13 @@ pub struct CaseReport {
     /// Corrected physical aperture-mean rate; absent for the production filter.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub joint_rate_checkpoints: Vec<RateCheckpoint>,
+    /// Instantaneous corrected inertial rate and its sensor-component derivative.
+    /// These endpoint quantities differ from the 24-state aperture-mean record.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rate_acceleration_checkpoints: Vec<RateAccelerationCheckpoint>,
+    /// One time-series summary per seed, without treating epochs as replicates.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub gyro_innovations: Vec<GyroInnovationSummary>,
     pub checkpoints: Vec<CheckpointReport>,
     pub innovations: [InnovationSummary; 4],
 }
@@ -369,6 +388,18 @@ pub struct RateCheckpoint {
     pub covariance_rad2_s2: [[f64; 3]; 3],
     /// Full navigation/rate quadratic form; requires positive definite joint
     /// covariance and never adds jitter or drops cross terms.
+    pub joint_nees: f64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct RateAccelerationCheckpoint {
+    pub seed: u64,
+    pub epoch_s: f64,
+    pub rate_error_rad_s: [f64; 3],
+    pub acceleration_error_rad_s2: [f64; 3],
+    /// Corrected physical [rate3, acceleration3], retaining their cross terms.
+    pub motion_covariance: [[f64; 6]; 6],
+    /// Full 27-dimensional score, including navigation/motion cross covariance.
     pub joint_nees: f64,
 }
 #[derive(Debug, Serialize)]
@@ -566,6 +597,24 @@ pub fn run_campaign(config: ConsistencyConfig) -> Result<CampaignReport> {
             "joint rate reference propagates the full covariance every aperture"
         );
     }
+    if let Some(motion) = config.rate_acceleration {
+        ensure!(
+            config.joint_rate_density.is_none(),
+            "select either the held-rate or the rate/acceleration reference"
+        );
+        ensure!(
+            motion.jerk_density_rad2_s5.is_finite() && motion.jerk_density_rad2_s5 >= 0.0,
+            "angular jerk density must be finite and nonnegative"
+        );
+        ensure!(
+            (1..=32).contains(&motion.integration_substeps),
+            "rate/acceleration integration subdivisions must be from 1 to 32"
+        );
+        ensure!(
+            config.covariance_stride == 1,
+            "rate/acceleration reference propagates covariance every aperture"
+        );
+    }
     let selected = if config.cases.iter().any(|name| name == "all") {
         ensure!(config.cases.len() == 1, "use all alone");
         Scenario::ALL.to_vec()
@@ -583,9 +632,9 @@ pub fn run_campaign(config: ConsistencyConfig) -> Result<CampaignReport> {
             .collect::<Result<Vec<_>>>()?
     };
     ensure!(
-        config.joint_rate_density.is_none()
+        (config.joint_rate_density.is_none() && config.rate_acceleration.is_none())
             || !selected.iter().any(|s| matches!(s, Scenario::Startup)),
-        "joint rate reference does not support the production startup scenario"
+        "joint motion reference does not support the production startup scenario"
     );
     let mut cases = Vec::new();
     for scenario in selected {
@@ -612,7 +661,10 @@ pub fn run_campaign(config: ConsistencyConfig) -> Result<CampaignReport> {
     })
 }
 
-fn filter_config(scenario: Scenario, settings: &ConsistencyConfig) -> Result<FilterConfig> {
+pub(crate) fn filter_config(
+    scenario: Scenario,
+    settings: &ConsistencyConfig,
+) -> Result<FilterConfig> {
     let mut config = sensor_fusion::Config::default().filter;
     config.calibration.antenna_height = settings.estimate_antenna_height;
     config.noise.imu = SpectralDensity::diagonal(Vector::from_array(
@@ -675,6 +727,8 @@ fn run_case(scenario: Scenario, settings: &ConsistencyConfig) -> Result<CaseRepo
     let mut startup_events = Vec::new();
     let mut height_learning = Vec::new();
     let mut joint_rate_checkpoints = Vec::new();
+    let mut rate_acceleration_checkpoints = Vec::new();
+    let mut gyro_innovations = Vec::new();
     let config = filter_config(scenario, settings)?;
     let samples = ideal_inputs(scenario, settings)?;
     for run in 0..settings.runs {
@@ -708,6 +762,7 @@ fn run_case(scenario: Scenario, settings: &ConsistencyConfig) -> Result<CaseRepo
             });
             result
         } else {
+            let mut gyro = GyroInnovationAccumulator::new(seed);
             let mut height = HeightLearningRecord {
                 seed,
                 completed: false,
@@ -729,7 +784,12 @@ fn run_case(scenario: Scenario, settings: &ConsistencyConfig) -> Result<CaseRepo
                 &mut rng,
                 &mut height,
                 &mut joint_rate_checkpoints,
+                &mut rate_acceleration_checkpoints,
+                &mut gyro,
             );
+            if settings.rate_acceleration.is_some() {
+                gyro_innovations.push(gyro.summarize(result.is_ok()));
+            }
             height.completed = result.is_ok();
             height_learning.push(height);
             result
@@ -763,6 +823,8 @@ fn run_case(scenario: Scenario, settings: &ConsistencyConfig) -> Result<CaseRepo
         startup_events,
         height_learning,
         joint_rate_checkpoints,
+        rate_acceleration_checkpoints,
+        gyro_innovations,
         checkpoints: epochs
             .iter()
             .zip(accumulators)
@@ -787,6 +849,7 @@ fn run_case(scenario: Scenario, settings: &ConsistencyConfig) -> Result<CaseRepo
 enum CampaignFilter {
     Production(Box<NavigationFilter>),
     JointRate(Box<super::joint_rate::JointRateFilter>),
+    RateAcceleration(Box<super::rate_acceleration::RateAccelerationFilter>),
 }
 
 impl CampaignFilter {
@@ -794,9 +857,21 @@ impl CampaignFilter {
         config: FilterConfig,
         nominal: NominalState,
         prior: Udu<21>,
-        density: Option<f64>,
+        settings: &ConsistencyConfig,
     ) -> Result<Self> {
-        match density {
+        if let Some(motion) = settings.rate_acceleration {
+            return Ok(Self::RateAcceleration(Box::new(
+                super::rate_acceleration::RateAccelerationFilter::new(
+                    config,
+                    nominal,
+                    prior,
+                    0.0,
+                    motion.jerk_density_rad2_s5,
+                    usize::from(motion.integration_substeps),
+                )?,
+            )));
+        }
+        match settings.joint_rate_density {
             Some(density) => Ok(Self::JointRate(Box::new(
                 super::joint_rate::JointRateFilter::new(config, nominal, prior, 0.0, density)?,
             ))),
@@ -812,6 +887,7 @@ impl CampaignFilter {
                 .snapshot()
                 .map_err(|error| anyhow!("production snapshot: {error:?}")),
             Self::JointRate(filter) => filter.snapshot(),
+            Self::RateAcceleration(filter) => filter.snapshot(),
         }
     }
 
@@ -821,6 +897,7 @@ impl CampaignFilter {
                 .step(interval, observations)
                 .map_err(|error| anyhow!("production step: {error:?}")),
             Self::JointRate(filter) => filter.step(interval, observations),
+            Self::RateAcceleration(filter) => filter.step(interval, observations),
         }
     }
 
@@ -832,7 +909,7 @@ impl CampaignFilter {
         ideal: ImuInput,
     ) -> Result<Option<RateCheckpoint>> {
         match self {
-            Self::Production(_) => Ok(None),
+            Self::Production(_) | Self::RateAcceleration(_) => Ok(None),
             Self::JointRate(filter) => {
                 let rate = filter.rate_snapshot();
                 let error_rad_s = std::array::from_fn(|axis| {
@@ -851,6 +928,53 @@ impl CampaignFilter {
             }
         }
     }
+
+    fn acceleration_checkpoint(
+        &self,
+        seed: u64,
+        snapshot: &NavigationSnapshot,
+        truth: &[f64; 23],
+        body: &RigidBodySample,
+    ) -> Result<Option<RateAccelerationCheckpoint>> {
+        let Self::RateAcceleration(filter) = self else {
+            return Ok(None);
+        };
+        let motion = filter.motion_snapshot();
+        let (rate, acceleration) = physical_angular_motion(body);
+        let rate_error_rad_s = std::array::from_fn(|i| rate[i] - motion.rate_rad_s[i]);
+        let acceleration_error_rad_s2 =
+            std::array::from_fn(|i| acceleration[i] - motion.acceleration_rad_s2[i]);
+        let navigation_error = state_error(truth, &snapshot.state.to_array());
+        Ok(Some(RateAccelerationCheckpoint {
+            seed,
+            epoch_s: motion.epoch_s,
+            rate_error_rad_s,
+            acceleration_error_rad_s2,
+            motion_covariance: motion.covariance,
+            joint_nees: filter.motion_joint_nees(
+                &navigation_error,
+                &rate_error_rad_s,
+                &acceleration_error_rad_s2,
+            )?,
+        }))
+    }
+}
+
+/// Differentiate the sensor components of the physical inertial rate. The
+/// fixed-frame Earth rate rotates in car coordinates, contributing -omega×Earth.
+fn physical_angular_motion(body: &RigidBodySample) -> ([f64; 3], [f64; 3]) {
+    let earth_car =
+        Matrix::from_rows(body.car_to_ecef).T() * Vector::from_array([0.0, 0.0, 7.292_115e-5]);
+    let omega = Vector::from_array(body.angular_rate_car_radps);
+    let alpha = Vector::from_array(body.angular_accel_car_radps2);
+    let car_to_sensor = Matrix::from_rows(
+        quaternion_matrix(quat_from_rpy_deg(MOUNT_DEG[0], MOUNT_DEG[1], MOUNT_DEG[2])).unwrap(),
+    )
+    .T();
+    (
+        (car_to_sensor * (omega + earth_car)).into_array(),
+        (car_to_sensor * (alpha - omega.cross(&earth_car))).into_array(),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -868,6 +992,8 @@ fn run_known_prior(
     rng: &mut StdRng,
     height: &mut HeightLearningRecord,
     rate_checkpoints: &mut Vec<RateCheckpoint>,
+    acceleration_checkpoints: &mut Vec<RateAccelerationCheckpoint>,
+    gyro_innovations: &mut GyroInnovationAccumulator,
 ) -> std::result::Result<(), (f64, String)> {
     let initial_truth = truth_state(scenario, 0.0, settings.roll_pitch_amplitude_scale);
     let true_state =
@@ -878,7 +1004,7 @@ fn run_known_prior(
         .map_err(|e| (0.0, format!("initial perturbation: {e:?}")))?;
     let prior = Udu::from_diagonal(Vector::from_array(PRIOR_STD.map(|s| (s * s) as f32)))
         .map_err(|e| (0.0, format!("prior: {e:?}")))?;
-    let mut filter = CampaignFilter::new(config, nominal, prior, settings.joint_rate_density)
+    let mut filter = CampaignFilter::new(config, nominal, prior, settings)
         .map_err(|e| (0.0, format!("construction: {e:?}")))?;
     let snapshot = filter
         .snapshot()
@@ -986,6 +1112,14 @@ fn run_known_prior(
             )
             .map_err(|e| (end, format!("filter step: {e:?}")))?;
         *timing_rejections += usize::from(report.timing_rejected);
+        if let CampaignFilter::RateAcceleration(motion) = &filter {
+            let diagnostic = motion
+                .gyro_diagnostic()
+                .ok_or_else(|| (end, "missing completed-aperture gyro diagnostic".into()))?;
+            gyro_innovations
+                .observe(diagnostic)
+                .map_err(|error| (end, format!("gyro innovation: {error}")))?;
+        }
         for (block, accumulator) in innovations.iter_mut().enumerate() {
             accumulator.observe(&report, block);
         }
@@ -1017,6 +1151,17 @@ fn run_known_prior(
                 .map_err(|error| (end, format!("joint rate score: {error}")))?
             {
                 rate_checkpoints.push(rate);
+            }
+            if let Some(motion) = filter
+                .acceleration_checkpoint(
+                    height.seed,
+                    &snapshot,
+                    &truth,
+                    &trajectory(scenario, end, settings.roll_pitch_amplitude_scale),
+                )
+                .map_err(|error| (end, format!("joint rate/acceleration score: {error}")))?
+            {
+                acceleration_checkpoints.push(motion);
             }
             next_checkpoint += 1;
         }
@@ -1089,7 +1234,7 @@ pub fn state_error(truth: &[f64; 23], estimate: &[f64; 23]) -> [f64; 21] {
     }
     error
 }
-fn truth_state(scenario: Scenario, time: f64, roll_pitch_scale: f64) -> [f64; 23] {
+pub(crate) fn truth_state(scenario: Scenario, time: f64, roll_pitch_scale: f64) -> [f64; 23] {
     let motion = trajectory(scenario, time, roll_pitch_scale);
     let point = motion.point([REAR_M, 0.0, 0.0]);
     let mount = quat_from_rpy_deg(MOUNT_DEG[0], MOUNT_DEG[1], MOUNT_DEG[2]);
@@ -1408,7 +1553,7 @@ fn add_imu_noise(
     input
 }
 
-fn gaussian(rng: &mut StdRng) -> f64 {
+pub(crate) fn gaussian(rng: &mut StdRng) -> f64 {
     let u = rng.random::<f64>().max(f64::MIN_POSITIVE);
     (-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * rng.random::<f64>()).cos()
 }
@@ -1666,6 +1811,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn endpoint_angular_acceleration_matches_physical_gyro_derivative() {
+        let mount = quat_from_rpy_deg(MOUNT_DEG[0], MOUNT_DEG[1], MOUNT_DEG[2]);
+        // The maneuver joins are C2; use a short enough difference aperture
+        // that truncation at the exact stop boundary stays below this bound.
+        let dt = 1e-5;
+        for scenario in [
+            Scenario::Stationary,
+            Scenario::FigureEightPitchRoll,
+            Scenario::RateTransitions,
+        ] {
+            for time in [20.0, 120.0, 140.0, 170.0, 350.0, 480.0, 550.0] {
+                let before = trajectory(scenario, time - dt, 3.0)
+                    .imu([REAR_M, 0.0, 0.0], mount)
+                    .unwrap();
+                let now = trajectory(scenario, time, 3.0);
+                let after = trajectory(scenario, time + dt, 3.0)
+                    .imu([REAR_M, 0.0, 0.0], mount)
+                    .unwrap();
+                let ideal = now.imu([REAR_M, 0.0, 0.0], mount).unwrap();
+                let (rate, acceleration) = physical_angular_motion(&now);
+                for axis in 0..3 {
+                    assert!((rate[axis] - ideal.gyro_sensor_radps[axis]).abs() < 1e-12);
+                    let numerical = (after.gyro_sensor_radps[axis]
+                        - before.gyro_sensor_radps[axis])
+                        / (2.0 * dt);
+                    assert!(
+                        (acceleration[axis] - numerical).abs() < 2e-8,
+                        "{scenario:?}, time {time}, axis {axis}: {acceleration:?} vs {numerical}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn joint_rate_rejects_startup_before_running_any_cases() {
         for case in ["startup", "all"] {
             let Err(error) = run_campaign(ConsistencyConfig {
@@ -1816,6 +1996,8 @@ mod tests {
             startup_events: vec![],
             height_learning: vec![],
             joint_rate_checkpoints: vec![],
+            rate_acceleration_checkpoints: vec![],
+            gyro_innovations: vec![],
             checkpoints: vec![checkpoint],
             innovations: std::array::from_fn(|_| InnovationSummary::default()),
         };
