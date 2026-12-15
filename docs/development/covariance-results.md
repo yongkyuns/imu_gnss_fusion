@@ -154,6 +154,13 @@ uncertain angular rate, correctly correlated averaging, or a calibration
 validity policy based on independent evidence of excitation. Blanket covariance
 inflation does not remove the biased mean.
 
+The subsequent [height-learning study](height-learning-study.md) adds paired
+planar/3D motion, noise-family controls, multiple IMU rates, and 600-second
+held-out runs. It rejects a position-supported height-gain prototype after
+finding residual bias through cross-time covariance. It also finds mounting-
+tilt overconfidence that remains when height is considered. Those results
+extend this first campaign; they do not change its historical measurements.
+
 ## Receiver correlation and invalid constraints need model changes
 
 With 5 s temporal correlation in GNSS errors, reported per-fix covariance is

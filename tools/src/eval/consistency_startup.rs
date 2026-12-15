@@ -95,7 +95,11 @@ pub(super) fn run(
                 .navigation_snapshot()
                 .map_err(|e| (epoch, format!("startup snapshot: {e:?}")))?
                 .ok_or_else(|| (epoch, "startup state disappeared".into()))?;
-            let truth = truth_state(Scenario::Startup, epoch);
+            let truth = truth_state(
+                Scenario::Startup,
+                epoch,
+                settings.roll_pitch_amplitude_scale,
+            );
             score(&snapshot, &truth, &mut accumulators[index])
                 .map_err(|e| (epoch, format!("startup covariance: {e}")))?;
             car_accumulators[index]
@@ -108,8 +112,11 @@ pub(super) fn run(
 
     let hz = usize::from(settings.imu_hz);
     let dt = 1.0 / f64::from(settings.imu_hz);
+    let white_scales = settings
+        .imu_white_noise_family
+        .scales(settings.physical_imu_scale(Scenario::Startup));
     let mut gnss_rng = StdRng::seed_from_u64(rng.random());
-    let first = noisy_input(inputs[0], dt, rng);
+    let first = noisy_input(inputs[0], dt, white_scales, rng);
     // Establish the first interval boundary. This packet is not integrated as
     // an additional aperture and does not provide a known initial state.
     check_update(
@@ -136,7 +143,7 @@ pub(super) fn run(
             record(&fusion, None)?;
         }
         if (i + 1) % (hz / 2) == 0 {
-            let physical_epoch = end - 0.5 * dt;
+            let physical_epoch = end - settings.gnss_phase();
             let observation = gnss_observation(
                 Scenario::Startup,
                 physical_epoch,
@@ -151,7 +158,7 @@ pub(super) fn run(
             }
             pending_fix = Some((physical_epoch + 0.05, fix));
         }
-        let input = noisy_input(*ideal, dt, rng);
+        let input = noisy_input(*ideal, dt, white_scales, rng);
         let mut observer_error = None;
         let update = fusion.process_imu_with_observer(imu_sample(end, input), |fusion, report| {
             if observer_error.is_none() {
@@ -217,13 +224,8 @@ fn check_update(
     }
 }
 
-fn noisy_input(mut input: ImuInput, dt: f64, rng: &mut StdRng) -> ImuInput {
-    for axis in 0..3 {
-        input.specific_force[axis] += (ACCEL_BIAS[axis] + gaussian(rng) * 0.01 / dt.sqrt()) as f32;
-        input.angular_rate[axis] +=
-            (GYRO_BIAS[axis] + gaussian(rng) * 1e-7_f64.sqrt() / dt.sqrt()) as f32;
-    }
-    input
+fn noisy_input(input: ImuInput, dt: f64, white_scales: [f64; 6], rng: &mut StdRng) -> ImuInput {
+    add_imu_noise(input, dt, white_scales, ACCEL_BIAS, GYRO_BIAS, rng)
 }
 
 fn imu_sample(t_s: f64, input: ImuInput) -> ImuSample {
@@ -238,6 +240,13 @@ fn imu_sample(t_s: f64, input: ImuInput) -> ImuSample {
 /// complete velocity covariance. Startup generates isotropic ECEF position
 /// noise so that this coordinate conversion preserves the specified likelihood.
 fn streaming_fix(observation: GnssObservation) -> std::result::Result<GnssSample, String> {
+    let velocity_mode = match observation.velocity_projection {
+        VelocityProjection::Ecef => VelocityMode::ThreeDimensional,
+        VelocityProjection::Unavailable => VelocityMode::Unavailable,
+        VelocityProjection::HorizontalNed(_) => {
+            return Err("synthetic startup requires ECEF or unavailable velocity".into());
+        }
+    };
     let position = geodetic::ecef_to_geodetic(observation.position_e)
         .ok_or_else(|| "invalid synthetic receiver position".to_owned())?;
     let q_en = geodetic::ned_to_ecef(position[0], position[1])
@@ -270,7 +279,7 @@ fn streaming_fix(observation: GnssObservation) -> std::result::Result<GnssSample
         lon_deg: position[1].to_degrees(),
         height_m: position[2],
         vel_ned_mps: Vector3::from_vector(c_ne * observation.velocity_e.as_vector()),
-        velocity_mode: VelocityMode::ThreeDimensional,
+        velocity_mode,
         pos_std_m: Vector::from_array([position_variance.sqrt(); 3]),
         vel_std_mps: Vector::from_fn(|i, _| velocity_covariance[(i, i)].sqrt()),
         velocity_covariance_ned: Some(velocity_covariance),
@@ -281,6 +290,21 @@ fn streaming_fix(observation: GnssObservation) -> std::result::Result<GnssSample
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streaming_position_only_preserves_unavailable_velocity_mode() {
+        let settings = ConsistencyConfig {
+            use_gnss_velocity: false,
+            ..ConsistencyConfig::default()
+        };
+        let mut rng = StdRng::seed_from_u64(1);
+        let observation =
+            gnss_observation(Scenario::Startup, 0.495, &settings, &mut rng, &mut [0.0; 6]).unwrap();
+        let sample = streaming_fix(observation).unwrap();
+        assert_eq!(sample.velocity_mode, VelocityMode::Unavailable);
+        let mut fusion = SensorFusion::new();
+        assert!(fusion.process_gnss(sample).error.is_none());
+    }
 
     #[test]
     fn streaming_receiver_covariance_is_exactly_symmetric_after_rotation() {

@@ -41,12 +41,42 @@ const REAR_M: f64 = 1.5;
 const DELAY_S: f64 = 0.002;
 const ACCEL_BIAS: [f64; 3] = [0.02, -0.03, 0.01];
 const GYRO_BIAS: [f64; 3] = [0.0005, -0.0003, 0.0002];
+const NOMINAL_IMU_WHITE_INTENSITY: [f64; 6] = [1e-4, 1e-4, 1e-4, 1e-7, 1e-7, 1e-7];
 const PRIOR_STD: [f64; 21] = [
     1.0, 1.0, 1.0, 0.1, 0.1, 0.1, 0.003, 0.003, 0.005, 0.02, 0.02, 0.02, 0.0003, 0.0003, 0.0003,
     0.02, 0.02, 0.02, 0.0005, 0.2, 0.3,
 ];
 
-/// Noise scales multiply assumed standard deviations, not the physical truth.
+/// Select only the IMU white-noise family; sensor biases and prior uncertainty
+/// remain present. The same selection applies to truth and filter intensity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum ImuWhiteNoiseFamily {
+    Both,
+    GyroOnly,
+    AccelerometerOnly,
+}
+
+impl ImuWhiteNoiseFamily {
+    fn scales(self, sigma_scale: f64) -> [f64; 6] {
+        std::array::from_fn(|i| {
+            let active = match self {
+                Self::Both => true,
+                Self::GyroOnly => i >= 3,
+                Self::AccelerometerOnly => i < 3,
+            };
+            if active { sigma_scale } else { 0.0 }
+        })
+    }
+
+    fn intensity(self, sigma_scale: f64) -> [f64; 6] {
+        let scales = self.scales(sigma_scale);
+        std::array::from_fn(|i| NOMINAL_IMU_WHITE_INTENSITY[i] * scales[i] * scales[i])
+    }
+}
+
+/// Physical and assumed scales multiply white-noise standard deviations.
+/// They are independent controls; matching them is the experimenter's choice.
 #[derive(Clone, Debug, Serialize)]
 pub struct ConsistencyConfig {
     pub runs: usize,
@@ -54,8 +84,22 @@ pub struct ConsistencyConfig {
     pub imu_hz: u16,
     pub covariance_stride: u16,
     pub pseudo_stride: u16,
+    pub imu_white_noise_family: ImuWhiteNoiseFamily,
+    /// Multiplies physical density; `understated_imu` additionally multiplies by two.
+    pub physical_imu_noise_scale: f64,
     pub assumed_imu_noise_scale: f64,
     pub assumed_gnss_noise_scale: f64,
+    /// Diagnostic receiver selection. False withholds velocity likelihoods;
+    /// all six receiver noise components are still generated for paired runs.
+    /// The default remains position plus velocity.
+    pub use_gnss_velocity: bool,
+    /// Physical fix epoch is the half-second boundary minus this phase. None
+    /// preserves the historical midpoint of that rate's final IMU aperture.
+    pub gnss_phase_s: Option<f64>,
+    /// Override each selected scenario's physical duration in whole seconds.
+    pub duration_s: Option<u16>,
+    /// Multiplies the 0.1 rad roll and 0.15 rad pitch amplitudes in tilted cases.
+    pub roll_pitch_amplitude_scale: f64,
     /// A considered height retains its prior uncertainty and cross-covariance.
     pub estimate_antenna_height: bool,
     pub cases: Vec<String>,
@@ -68,8 +112,14 @@ impl Default for ConsistencyConfig {
             imu_hz: 100,
             covariance_stride: 1,
             pseudo_stride: 10,
+            imu_white_noise_family: ImuWhiteNoiseFamily::Both,
+            physical_imu_noise_scale: 1.0,
             assumed_imu_noise_scale: 1.0,
             assumed_gnss_noise_scale: 1.0,
+            use_gnss_velocity: true,
+            gnss_phase_s: None,
+            duration_s: None,
+            roll_pitch_amplitude_scale: 1.0,
             estimate_antenna_height: true,
             cases: vec![
                 "stationary".into(),
@@ -77,6 +127,25 @@ impl Default for ConsistencyConfig {
                 "figure_eight".into(),
             ],
         }
+    }
+}
+
+impl ConsistencyConfig {
+    fn physical_imu_scale(&self, scenario: Scenario) -> f64 {
+        self.physical_imu_noise_scale
+            * if matches!(scenario, Scenario::UnderstatedImu) {
+                2.0
+            } else {
+                1.0
+            }
+    }
+
+    fn gnss_phase(&self) -> f64 {
+        self.gnss_phase_s.unwrap_or(0.5 / f64::from(self.imu_hz))
+    }
+
+    fn scenario_duration(&self, scenario: Scenario) -> u16 {
+        self.duration_s.unwrap_or_else(|| scenario.duration_s())
     }
 }
 
@@ -89,6 +158,7 @@ pub enum Scenario {
     LeftTurn,
     RightTurn,
     FigureEight,
+    FigureEightPitchRoll,
     #[serde(rename = "outage_120")]
     Outage120,
     PitchRoll,
@@ -103,13 +173,14 @@ pub enum Scenario {
     Startup,
 }
 impl Scenario {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Propagation,
         Self::Stationary,
         Self::AccelBrake,
         Self::LeftTurn,
         Self::RightTurn,
         Self::FigureEight,
+        Self::FigureEightPitchRoll,
         Self::Outage120,
         Self::PitchRoll,
         Self::VehicleConstraints,
@@ -130,6 +201,7 @@ impl Scenario {
             Self::LeftTurn => "left_turn",
             Self::RightTurn => "right_turn",
             Self::FigureEight => "figure_eight",
+            Self::FigureEightPitchRoll => "figure_eight_pitch_roll",
             Self::Outage120 => "outage_120",
             Self::PitchRoll => "pitch_roll",
             Self::VehicleConstraints => "vehicle_constraints",
@@ -166,7 +238,10 @@ impl Scenario {
                 "Deliberate mismatch: stationary AR(1) receiver errors with 5 s correlation time; reported per-fix covariance is correct, independence assumption is false."
             }
             Self::UnderstatedImu => {
-                "Physical IMU white-noise standard deviation is twice the nominal baseline. The noise is matched when assumed_imu_noise_scale is 2; the default scale of 1 deliberately understates it."
+                "The selected physical IMU white-noise family has twice the configured physical sigma scale. Its matched assumed sigma scale is twice physical_imu_noise_scale; default scales deliberately understate it."
+            }
+            Self::FigureEightPitchRoll => {
+                "The planar figure-eight reference translation and yaw are retained, with sustained sinusoidal roll/pitch and complete rigid-body lever kinematics. Known Gaussian prior, constant calibration, independent sensor noise, no vehicle pseudo observations."
             }
             Self::GnssCorrelated => {
                 "Known Gaussian prior and white sensor noise; receiver position/velocity errors have 0.6 cross-correlation per ECEF axis, and the complete 6x6 covariance is supplied to the production core."
@@ -215,13 +290,57 @@ pub struct CaseReport {
     pub scenario: Scenario,
     pub model_contract: &'static str,
     pub duration_s: u16,
+    pub effective_truth_imu_white_intensity: [f64; 6],
+    pub effective_assumed_imu_white_intensity: [f64; 6],
+    pub effective_gnss_phase_s: f64,
+    pub height_excitation: HeightExcitation,
     pub requested_runs: usize,
     pub completed_runs: usize,
     pub failures: Vec<RunFailure>,
     pub timing_rejections: usize,
     pub startup_events: Vec<SeededStartupEvents>,
+    /// Known-prior runs only, including incomplete runs with missing endpoints.
+    /// Automatic startup has a different initialization population and is omitted.
+    pub height_learning: Vec<HeightLearningRecord>,
     pub checkpoints: Vec<CheckpointReport>,
     pub innovations: [InnovationSummary; 4],
+}
+
+/// Noiseless physical excitation sampled at the receiver's acquisition epochs.
+/// These are sensitivity indicators, not a full-state observability certificate.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct HeightExcitation {
+    pub sampled_epochs: usize,
+    pub transverse_angular_rate_rms_radps: f64,
+    /// RMS change of C_ec e_z relative to its first sampled direction.
+    pub height_axis_change_rms: f64,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct HeightEndpoint {
+    pub epoch_s: f64,
+    pub error_m: f64,
+    pub variance_m2: f64,
+}
+
+impl HeightEndpoint {
+    fn from_snapshot(snapshot: &NavigationSnapshot) -> Self {
+        Self {
+            epoch_s: snapshot.epoch_s,
+            error_m: HEIGHT_M - f64::from(snapshot.state.height_m),
+            variance_m2: f64::from(snapshot.covariance[(19, 19)]),
+        }
+    }
+}
+
+/// Paired endpoints expose actual learning separately from covariance shrinkage.
+/// Use seed-matched complete records for paired policy or noise-family contrasts.
+#[derive(Clone, Debug, Serialize)]
+pub struct HeightLearningRecord {
+    pub seed: u64,
+    pub completed: bool,
+    pub initial: Option<HeightEndpoint>,
+    pub final_state: Option<HeightEndpoint>,
 }
 #[derive(Debug, Serialize)]
 pub struct SeededStartupEvents {
@@ -387,6 +506,26 @@ pub fn run_campaign(config: ConsistencyConfig) -> Result<CampaignReport> {
             && config.assumed_gnss_noise_scale > 0.0,
         "assumed noise scales must be finite and positive"
     );
+    ensure!(
+        config.physical_imu_noise_scale.is_finite() && config.physical_imu_noise_scale >= 0.0,
+        "physical IMU noise scale must be finite and nonnegative"
+    );
+    ensure!(
+        config.duration_s != Some(0),
+        "duration override must be positive"
+    );
+    ensure!(
+        config.roll_pitch_amplitude_scale.is_finite()
+            && config.roll_pitch_amplitude_scale >= 0.0
+            && 0.15 * config.roll_pitch_amplitude_scale < std::f64::consts::FRAC_PI_2,
+        "roll/pitch amplitude scale must be nonnegative and keep pitch amplitude below 90 degrees"
+    );
+    if let Some(phase) = config.gnss_phase_s {
+        ensure!(
+            phase.is_finite() && phase > 0.0 && phase < 1.0 / f64::from(config.imu_hz),
+            "GNSS phase must be strictly inside the final IMU aperture before each half-second boundary"
+        );
+    }
     ensure!(!config.cases.is_empty(), "select at least one case");
     let selected = if config.cases.iter().any(|name| name == "all") {
         ensure!(config.cases.len() == 1, "use all alone");
@@ -421,7 +560,7 @@ pub fn run_campaign(config: ConsistencyConfig) -> Result<CampaignReport> {
         truth_initial_accelerometer_bias_sensor: ACCEL_BIAS,
         truth_initial_gyro_bias_sensor: GYRO_BIAS,
         truth_clock_and_lengths: [DELAY_S, HEIGHT_M, REAR_M],
-        truth_nominal_imu_white_intensity: [1e-4, 1e-4, 1e-4, 1e-7, 1e-7, 1e-7],
+        truth_nominal_imu_white_intensity: NOMINAL_IMU_WHITE_INTENSITY,
         gnss_hz: 2.0,
         conventions: "21 true-minus-estimate errors: ECEF position/velocity, Log(C_es,true C_es,est^T) in ECEF, negative physical accelerometer/gyro bias in sensor axes, Log(C_cs,true C_cs,est^T) in car axes, receiver timestamp offset, antenna height, rear distance. Covariance is after injection/reset at the same epoch.",
         statistical_scope: "Each checkpoint has at most one sample per independent seed. Intervals are pointwise, not suite-wide. Missing/failed runs are explicit; successful subsets cannot establish unconditional consistency. The 92–98% engineering coverage tolerance is a study criterion, not a universal filter guarantee.",
@@ -431,10 +570,12 @@ pub fn run_campaign(config: ConsistencyConfig) -> Result<CampaignReport> {
 
 fn filter_config(scenario: Scenario, settings: &ConsistencyConfig) -> Result<FilterConfig> {
     let mut config = sensor_fusion::Config::default().filter;
-    let scale = settings.assumed_imu_noise_scale;
     config.calibration.antenna_height = settings.estimate_antenna_height;
     config.noise.imu = SpectralDensity::diagonal(Vector::from_array(
-        [1e-4, 1e-4, 1e-4, 1e-7, 1e-7, 1e-7].map(|q| (q * scale * scale) as f32),
+        settings
+            .imu_white_noise_family
+            .intensity(settings.assumed_imu_noise_scale)
+            .map(|q| q as f32),
     ))
     .map_err(|e| anyhow!("IMU Q: {e:?}"))?;
     config.noise.bias_clock =
@@ -467,7 +608,7 @@ fn filter_config(scenario: Scenario, settings: &ConsistencyConfig) -> Result<Fil
 }
 
 fn run_case(scenario: Scenario, settings: &ConsistencyConfig) -> Result<CaseReport> {
-    let duration = scenario.duration_s();
+    let duration = settings.scenario_duration(scenario);
     let epochs: Vec<u16> = (0..=duration)
         .filter(|t| t % 10 == 0 || *t == duration)
         .collect();
@@ -488,8 +629,9 @@ fn run_case(scenario: Scenario, settings: &ConsistencyConfig) -> Result<CaseRepo
     let mut timing_rejections = 0;
     let mut completed = 0;
     let mut startup_events = Vec::new();
+    let mut height_learning = Vec::new();
     let config = filter_config(scenario, settings)?;
-    let samples = ideal_inputs(scenario, settings.imu_hz)?;
+    let samples = ideal_inputs(scenario, settings)?;
     for run in 0..settings.runs {
         let seed = settings
             .first_seed
@@ -521,7 +663,13 @@ fn run_case(scenario: Scenario, settings: &ConsistencyConfig) -> Result<CaseRepo
             });
             result
         } else {
-            run_known_prior(
+            let mut height = HeightLearningRecord {
+                seed,
+                completed: false,
+                initial: None,
+                final_state: None,
+            };
+            let result = run_known_prior(
                 scenario,
                 settings,
                 config,
@@ -533,7 +681,11 @@ fn run_case(scenario: Scenario, settings: &ConsistencyConfig) -> Result<CaseRepo
                 &mut innovations,
                 &mut timing_rejections,
                 &mut rng,
-            )
+                &mut height,
+            );
+            height.completed = result.is_ok();
+            height_learning.push(height);
+            result
         };
         match result {
             Ok(()) => completed += 1,
@@ -549,11 +701,20 @@ fn run_case(scenario: Scenario, settings: &ConsistencyConfig) -> Result<CaseRepo
         scenario,
         model_contract: scenario.contract(),
         duration_s: duration,
+        effective_truth_imu_white_intensity: settings
+            .imu_white_noise_family
+            .intensity(settings.physical_imu_scale(scenario)),
+        effective_assumed_imu_white_intensity: settings
+            .imu_white_noise_family
+            .intensity(settings.assumed_imu_noise_scale),
+        effective_gnss_phase_s: settings.gnss_phase(),
+        height_excitation: height_excitation(scenario, settings),
         requested_runs: settings.runs,
         completed_runs: completed,
         failures,
         timing_rejections,
         startup_events,
+        height_learning,
         checkpoints: epochs
             .iter()
             .zip(accumulators)
@@ -586,8 +747,9 @@ fn run_known_prior(
     innovations: &mut [InnovationAccumulator; 4],
     timing_rejections: &mut usize,
     rng: &mut StdRng,
+    height: &mut HeightLearningRecord,
 ) -> std::result::Result<(), (f64, String)> {
-    let initial_truth = truth_state(scenario, 0.0);
+    let initial_truth = truth_state(scenario, 0.0, settings.roll_pitch_amplitude_scale);
     let true_state =
         NominalState::from_array(initial_truth).map_err(|e| (0.0, format!("truth: {e:?}")))?;
     let perturbation = Vector::from_fn(|i, _| (-PRIOR_STD[i] * gaussian(rng)) as f32);
@@ -605,8 +767,12 @@ fn run_known_prior(
     car_accumulators[0]
         .observe(&snapshot, &initial_truth)
         .map_err(|e| (0.0, format!("car attitude: {e}")))?;
+    height.initial = Some(HeightEndpoint::from_snapshot(&snapshot));
     let mut next_checkpoint = 1;
     let dt = 1.0 / f64::from(settings.imu_hz);
+    let white_scales = settings
+        .imu_white_noise_family
+        .scales(settings.physical_imu_scale(scenario));
     // Separate streams keep the IMU realization identical when fixes are
     // withheld or receiver-model variants are compared with the same seed.
     let mut bias_rng = StdRng::seed_from_u64(rng.random());
@@ -655,20 +821,20 @@ fn run_known_prior(
     for (i, ideal) in inputs.iter().enumerate() {
         let start = i as f64 / f64::from(settings.imu_hz);
         let end = (i + 1) as f64 / f64::from(settings.imu_hz);
-        let actual_scale = if matches!(scenario, Scenario::UnderstatedImu) {
-            2.0
+        let input = add_imu_noise(
+            *ideal,
+            dt,
+            white_scales,
+            accel_bias[i].mean,
+            gyro_bias[i].mean,
+            rng,
+        );
+        let physical_fix_time = if settings.gnss_phase_s.is_some() {
+            end - settings.gnss_phase()
         } else {
-            1.0
+            // Preserve the previous arithmetic as well as its midpoint convention.
+            (start + end) * 0.5
         };
-        let mut input = *ideal;
-        for axis in 0..3 {
-            input.specific_force[axis] +=
-                (accel_bias[i].mean[axis] + gaussian(rng) * 0.01 / dt.sqrt() * actual_scale) as f32;
-            input.angular_rate[axis] += (gyro_bias[i].mean[axis]
-                + gaussian(rng) * 1e-7_f64.sqrt() / dt.sqrt() * actual_scale)
-                as f32;
-        }
-        let physical_fix_time = (start + end) * 0.5;
         let gnss = if (i + 1) % (usize::from(settings.imu_hz) / 2) == 0 {
             let fix = gnss_observation(
                 scenario,
@@ -710,7 +876,7 @@ fn run_known_prior(
             let snapshot = filter
                 .snapshot()
                 .map_err(|e| (end, format!("snapshot: {e:?}")))?;
-            let mut truth = truth_state(scenario, end);
+            let mut truth = truth_state(scenario, end, settings.roll_pitch_amplitude_scale);
             truth[10..13].copy_from_slice(&accel_bias[i].end.map(|x| -x));
             truth[13..16].copy_from_slice(&gyro_bias[i].end.map(|x| -x));
             score(&snapshot, &truth, &mut accumulators[next_checkpoint])
@@ -718,6 +884,9 @@ fn run_known_prior(
             car_accumulators[next_checkpoint]
                 .observe(&snapshot, &truth)
                 .map_err(|e| (end, format!("car attitude: {e}")))?;
+            if i + 1 == inputs.len() {
+                height.final_state = Some(HeightEndpoint::from_snapshot(&snapshot));
+            }
             next_checkpoint += 1;
         }
     }
@@ -789,8 +958,8 @@ pub fn state_error(truth: &[f64; 23], estimate: &[f64; 23]) -> [f64; 21] {
     }
     error
 }
-fn truth_state(scenario: Scenario, time: f64) -> [f64; 23] {
-    let motion = trajectory(scenario, time);
+fn truth_state(scenario: Scenario, time: f64, roll_pitch_scale: f64) -> [f64; 23] {
+    let motion = trajectory(scenario, time, roll_pitch_scale);
     let point = motion.point([REAR_M, 0.0, 0.0]);
     let mount = quat_from_rpy_deg(MOUNT_DEG[0], MOUNT_DEG[1], MOUNT_DEG[2]);
     let c_es = Matrix::from_rows(motion.car_to_ecef)
@@ -808,19 +977,24 @@ fn truth_state(scenario: Scenario, time: f64) -> [f64; 23] {
     truth[20..23].copy_from_slice(&[DELAY_S, HEIGHT_M, REAR_M]);
     truth
 }
-fn ideal_inputs(scenario: Scenario, hz: u16) -> Result<Vec<ImuInput>> {
+fn ideal_inputs(scenario: Scenario, settings: &ConsistencyConfig) -> Result<Vec<ImuInput>> {
+    let hz = settings.imu_hz;
     let dt = 1.0 / f64::from(hz);
     let mount = quat_from_rpy_deg(MOUNT_DEG[0], MOUNT_DEG[1], MOUNT_DEG[2]);
-    (0..usize::from(scenario.duration_s()) * usize::from(hz))
+    (0..usize::from(settings.scenario_duration(scenario)) * usize::from(hz))
         .map(|i| {
             let start = i as f64 / f64::from(hz);
             let mut force = [0.0; 3];
             let mut rate = [0.0; 3];
             // Simpson quadrature over the entire aperture, using continuous truth.
             for (fraction, weight) in [(0.0, 1.0 / 6.0), (0.5, 4.0 / 6.0), (1.0, 1.0 / 6.0)] {
-                let sample = trajectory(scenario, start + fraction * dt)
-                    .imu([REAR_M, 0.0, 0.0], mount)
-                    .context("invalid rigid-body IMU")?;
+                let sample = trajectory(
+                    scenario,
+                    start + fraction * dt,
+                    settings.roll_pitch_amplitude_scale,
+                )
+                .imu([REAR_M, 0.0, 0.0], mount)
+                .context("invalid rigid-body IMU")?;
                 for axis in 0..3 {
                     force[axis] += weight * sample.accel_sensor_mps2[axis];
                     rate[axis] += weight * sample.gyro_sensor_radps[axis];
@@ -840,7 +1014,11 @@ fn gnss_observation(
     rng: &mut StdRng,
     previous: &mut [f64; 6],
 ) -> Result<GnssObservation> {
-    let point = trajectory(scenario, time).point([REAR_M + 0.7, 0.2, -HEIGHT_M]);
+    let point = trajectory(scenario, time, settings.roll_pitch_amplitude_scale).point([
+        REAR_M + 0.7,
+        0.2,
+        -HEIGHT_M,
+    ]);
     let std = if matches!(scenario, Scenario::Startup) {
         [0.8, 0.8, 0.8, 0.05, 0.05, 0.08]
     } else {
@@ -881,14 +1059,18 @@ fn gnss_observation(
         velocity_e: Vector3::from_array(std::array::from_fn(|i| {
             (point.velocity_ecef_mps[i] + previous[i + 3]) as f32
         })),
-        velocity_projection: VelocityProjection::Ecef,
+        velocity_projection: if settings.use_gnss_velocity {
+            VelocityProjection::Ecef
+        } else {
+            VelocityProjection::Unavailable
+        },
         covariance: MeasurementCovariance::correlated(covariance)
             .map_err(|e| anyhow!("receiver covariance: {e:?}"))?,
     })
 }
 
 /// Smooth analytic rear-axle trajectory, with yaw along its path tangent.
-fn trajectory(scenario: Scenario, t: f64) -> RigidBodySample {
+fn trajectory(scenario: Scenario, t: f64, roll_pitch_scale: f64) -> RigidBodySample {
     let mut p = [0.0; 3];
     let mut v = [0.0; 3];
     let mut a = [0.0; 3];
@@ -918,25 +1100,8 @@ fn trajectory(scenario: Scenario, t: f64) -> RigidBodySample {
             omega[2] = w;
         }
         Scenario::PitchRoll => {
-            roll = 0.1 * (0.3 * t).sin();
-            pitch = 0.15 * (0.2 * t).sin();
             yaw = 0.1 * t;
-            let rd = 0.03 * (0.3 * t).cos();
-            let pd = 0.03 * (0.2 * t).cos();
-            let rdd = -0.009 * (0.3 * t).sin();
-            let pdd = -0.006 * (0.2 * t).sin();
-            omega = [
-                rd - 0.1 * pitch.sin(),
-                pd * roll.cos() + 0.1 * roll.sin() * pitch.cos(),
-                -pd * roll.sin() + 0.1 * roll.cos() * pitch.cos(),
-            ];
-            alpha = [
-                rdd - 0.1 * pitch.cos() * pd,
-                pdd * roll.cos() - pd * roll.sin() * rd
-                    + 0.1 * (roll.cos() * rd * pitch.cos() - roll.sin() * pitch.sin() * pd),
-                -pdd * roll.sin() - pd * roll.cos() * rd
-                    + 0.1 * (-roll.sin() * rd * pitch.cos() - roll.cos() * pitch.sin() * pd),
-            ];
+            omega[2] = 0.1;
         }
         _ => {
             let (u, ud, udd) = if matches!(scenario, Scenario::Startup) {
@@ -980,6 +1145,35 @@ fn trajectory(scenario: Scenario, t: f64) -> RigidBodySample {
             }
         }
     }
+    if matches!(
+        scenario,
+        Scenario::PitchRoll | Scenario::FigureEightPitchRoll
+    ) {
+        roll = 0.1 * roll_pitch_scale * (0.3 * t).sin();
+        pitch = 0.15 * roll_pitch_scale * (0.2 * t).sin();
+        let rd = 0.03 * roll_pitch_scale * (0.3 * t).cos();
+        let pd = 0.03 * roll_pitch_scale * (0.2 * t).cos();
+        let rdd = -0.009 * roll_pitch_scale * (0.3 * t).sin();
+        let pdd = -0.006 * roll_pitch_scale * (0.2 * t).sin();
+        let yd = omega[2];
+        let ydd = alpha[2];
+        // Euler-angle derivatives must be transformed together. Adding roll and
+        // pitch derivatives to the planar body rate would omit the yaw coupling.
+        omega = [
+            rd - yd * pitch.sin(),
+            pd * roll.cos() + yd * roll.sin() * pitch.cos(),
+            -pd * roll.sin() + yd * roll.cos() * pitch.cos(),
+        ];
+        alpha = [
+            rdd - ydd * pitch.sin() - yd * pitch.cos() * pd,
+            pdd * roll.cos() - pd * roll.sin() * rd
+                + ydd * roll.sin() * pitch.cos()
+                + yd * (roll.cos() * rd * pitch.cos() - roll.sin() * pitch.sin() * pd),
+            -pdd * roll.sin() - pd * roll.cos() * rd
+                + ydd * roll.cos() * pitch.cos()
+                + yd * (-roll.sin() * rd * pitch.cos() - roll.cos() * pitch.sin() * pd),
+        ];
+    }
     RigidBodySample::from_local_ned(
         ANCHOR,
         p,
@@ -991,6 +1185,57 @@ fn trajectory(scenario: Scenario, t: f64) -> RigidBodySample {
     )
     .unwrap()
 }
+
+fn height_excitation(scenario: Scenario, settings: &ConsistencyConfig) -> HeightExcitation {
+    let mut first_direction = None;
+    let mut rate_squared = 0.0;
+    let mut direction_change_squared = 0.0;
+    let mut sampled_epochs = 0;
+    for fix in 1..=usize::from(settings.scenario_duration(scenario)) * 2 {
+        let epoch = fix as f64 * 0.5 - settings.gnss_phase();
+        if !scenario.gnss_visible(epoch) {
+            continue;
+        }
+        let motion = trajectory(scenario, epoch, settings.roll_pitch_amplitude_scale);
+        let direction: [f64; 3] = std::array::from_fn(|i| motion.car_to_ecef[i][2]);
+        let initial = first_direction.get_or_insert(direction);
+        direction_change_squared += direction
+            .iter()
+            .zip(initial.iter())
+            .map(|(value, first)| (value - first).powi(2))
+            .sum::<f64>();
+        rate_squared +=
+            motion.angular_rate_car_radps[0].powi(2) + motion.angular_rate_car_radps[1].powi(2);
+        sampled_epochs += 1;
+    }
+    let divisor = sampled_epochs.max(1) as f64;
+    HeightExcitation {
+        sampled_epochs,
+        transverse_angular_rate_rms_radps: (rate_squared / divisor).sqrt(),
+        height_axis_change_rms: (direction_change_squared / divisor).sqrt(),
+    }
+}
+
+fn add_imu_noise(
+    mut input: ImuInput,
+    dt: f64,
+    white_scales: [f64; 6],
+    accel_bias: [f64; 3],
+    gyro_bias: [f64; 3],
+    rng: &mut StdRng,
+) -> ImuInput {
+    for axis in 0..3 {
+        // Always draw both families, including a disabled family. At a fixed
+        // rate this preserves paired realizations across family/policy changes.
+        input.specific_force[axis] +=
+            (accel_bias[axis] + gaussian(rng) * 0.01 / dt.sqrt() * white_scales[axis]) as f32;
+        input.angular_rate[axis] += (gyro_bias[axis]
+            + gaussian(rng) * 1e-7_f64.sqrt() / dt.sqrt() * white_scales[axis + 3])
+            as f32;
+    }
+    input
+}
+
 fn gaussian(rng: &mut StdRng) -> f64 {
     let u = rng.random::<f64>().max(f64::MIN_POSITIVE);
     (-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * rng.random::<f64>()).cos()
@@ -1090,6 +1335,9 @@ impl CampaignReport {
                 case.timing_rejections
             )
             .unwrap();
+        }
+        if !self.settings.use_gnss_velocity {
+            text.push_str("\nDiagnostic receiver selection: GNSS position only. Velocity measurements and their noise draws are generated but withheld from the likelihood. This is an isolation experiment, not a deployment recommendation.\n");
         }
         text.push_str("\n## Interpretation\n\nCovariance failures and missing estimates are explicit in report.json. Coverage PASS refers only to the declared marginal 95% engineering range, not joint consistency, innovation whiteness, or production readiness. Inspect state blocks, mean errors, 68/95/99% coverage, correlations, pre-gate innovations, and model contracts in the full report.\n");
         for case in &self.cases {
@@ -1321,6 +1569,14 @@ mod tests {
             scenario,
             model_contract: "Injected scoring failure for report regression test.",
             duration_s: 10,
+            effective_truth_imu_white_intensity: NOMINAL_IMU_WHITE_INTENSITY,
+            effective_assumed_imu_white_intensity: NOMINAL_IMU_WHITE_INTENSITY,
+            effective_gnss_phase_s: 0.005,
+            height_excitation: HeightExcitation {
+                sampled_epochs: 20,
+                transverse_angular_rate_rms_radps: 0.0,
+                height_axis_change_rms: 0.0,
+            },
             requested_runs: 501,
             completed_runs: 500,
             failures: vec![RunFailure {
@@ -1330,6 +1586,7 @@ mod tests {
             }],
             timing_rejections: 0,
             startup_events: vec![],
+            height_learning: vec![],
             checkpoints: vec![checkpoint],
             innovations: std::array::from_fn(|_| InnovationSummary::default()),
         };
@@ -1401,7 +1658,7 @@ mod tests {
 
     #[test]
     fn left_rotation_residual_matches_injection_and_quaternion_sign() {
-        let truth = truth_state(Scenario::FigureEight, 3.0);
+        let truth = truth_state(Scenario::FigureEight, 3.0, 1.0);
         let true_state = NominalState::from_array(truth).unwrap();
         let perturbation = Vector::from_fn(|i, _| {
             if (6..9).contains(&i) || (15..18).contains(&i) {
@@ -1429,14 +1686,15 @@ mod tests {
             Scenario::LeftTurn,
             Scenario::RightTurn,
             Scenario::FigureEight,
+            Scenario::FigureEightPitchRoll,
             Scenario::PitchRoll,
             Scenario::Startup,
         ] {
             let t = 8.1;
             let dt = 0.002;
-            let before = trajectory(scenario, t - dt).point([REAR_M, 0.0, 0.0]);
-            let now = trajectory(scenario, t).point([REAR_M, 0.0, 0.0]);
-            let after = trajectory(scenario, t + dt).point([REAR_M, 0.0, 0.0]);
+            let before = trajectory(scenario, t - dt, 1.0).point([REAR_M, 0.0, 0.0]);
+            let now = trajectory(scenario, t, 1.0).point([REAR_M, 0.0, 0.0]);
+            let after = trajectory(scenario, t + dt, 1.0).point([REAR_M, 0.0, 0.0]);
             for i in 0..3 {
                 assert!(
                     ((after.position_ecef_m[i] - before.position_ecef_m[i]) / (2.0 * dt)
@@ -1453,6 +1711,259 @@ mod tests {
                     "{scenario:?} acceleration axis {i}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn noise_family_controls_preserve_draws_and_continuous_intensity() {
+        let ideal = ImuInput {
+            specific_force: Vector3::new(0.0, 0.0, 0.0),
+            angular_rate: Vector3::new(0.0, 0.0, 0.0),
+        };
+        for hz in [50, 100, 200] {
+            let dt = 1.0 / f64::from(hz);
+            let mut all_rng = StdRng::seed_from_u64(12_345);
+            let all = add_imu_noise(ideal, dt, [2.0; 6], [0.0; 3], [0.0; 3], &mut all_rng);
+            let next_draw = all_rng.random::<u64>();
+            for family in [
+                ImuWhiteNoiseFamily::Both,
+                ImuWhiteNoiseFamily::GyroOnly,
+                ImuWhiteNoiseFamily::AccelerometerOnly,
+            ] {
+                let settings = ConsistencyConfig {
+                    imu_hz: hz,
+                    imu_white_noise_family: family,
+                    physical_imu_noise_scale: 2.0,
+                    assumed_imu_noise_scale: 2.0,
+                    ..ConsistencyConfig::default()
+                };
+                let truth_q = family.intensity(settings.physical_imu_scale(Scenario::FigureEight));
+                let assumed_q = filter_config(Scenario::FigureEight, &settings)
+                    .unwrap()
+                    .noise
+                    .imu
+                    .intensity();
+                let scales = family.scales(2.0);
+                let mut rng = StdRng::seed_from_u64(12_345);
+                let sample = add_imu_noise(ideal, dt, scales, [0.0; 3], [0.0; 3], &mut rng);
+                assert_eq!(rng.random::<u64>(), next_draw);
+                for axis in 0..3 {
+                    assert_eq!(
+                        sample.specific_force[axis],
+                        if scales[axis] == 0.0 {
+                            0.0
+                        } else {
+                            all.specific_force[axis]
+                        }
+                    );
+                    assert_eq!(
+                        sample.angular_rate[axis],
+                        if scales[axis + 3] == 0.0 {
+                            0.0
+                        } else {
+                            all.angular_rate[axis]
+                        }
+                    );
+                }
+                for i in 0..6 {
+                    assert!((f64::from(assumed_q[(i, i)]) - truth_q[i]).abs() <= 2e-7 * truth_q[i]);
+                    // Continuous intensity, not its aperture variance, is rate invariant.
+                    assert_eq!(
+                        truth_q[i],
+                        NOMINAL_IMU_WHITE_INTENSITY[i] * scales[i].powi(2)
+                    );
+                }
+            }
+            let mut rng = StdRng::seed_from_u64(12_345);
+            for axis in 0..3 {
+                let accel = gaussian(&mut rng) * (4e-4 / dt).sqrt();
+                let gyro = gaussian(&mut rng) * (4e-7 / dt).sqrt();
+                assert!((f64::from(all.specific_force[axis]) - accel).abs() < 3e-8);
+                assert!((f64::from(all.angular_rate[axis]) - gyro).abs() < 1e-9);
+            }
+        }
+        let defaults = ConsistencyConfig::default();
+        assert_eq!(defaults.physical_imu_scale(Scenario::FigureEight), 1.0);
+        assert_eq!(defaults.physical_imu_scale(Scenario::UnderstatedImu), 2.0);
+    }
+
+    #[test]
+    fn tilted_figure_eight_preserves_translation_and_has_consistent_angular_motion() {
+        let dt = 0.001;
+        for t in [8.1, 17.3, 49.7] {
+            let planar = trajectory(Scenario::FigureEight, t, 1.0);
+            let zero_tilt = trajectory(Scenario::FigureEightPitchRoll, t, 0.0);
+            assert_eq!(planar, zero_tilt);
+            for scale in [1.0, 3.0] {
+                let before = trajectory(Scenario::FigureEightPitchRoll, t - dt, scale);
+                let now = trajectory(Scenario::FigureEightPitchRoll, t, scale);
+                let after = trajectory(Scenario::FigureEightPitchRoll, t + dt, scale);
+                assert_eq!(now.reference, planar.reference);
+                let [x, y, z] = now.angular_rate_car_radps;
+                let skew = [[0.0, -z, y], [z, 0.0, -x], [-y, x, 0.0]];
+                for i in 0..3 {
+                    let alpha = (after.angular_rate_car_radps[i]
+                        - before.angular_rate_car_radps[i])
+                        / (2.0 * dt);
+                    assert!((alpha - now.angular_accel_car_radps2[i]).abs() < 1e-7);
+                    for j in 0..3 {
+                        let derivative =
+                            (after.car_to_ecef[i][j] - before.car_to_ecef[i][j]) / (2.0 * dt);
+                        let expected: f64 =
+                            (0..3).map(|k| now.car_to_ecef[i][k] * skew[k][j]).sum();
+                        assert!((derivative - expected).abs() < 1e-7);
+                    }
+                }
+                let offset = [REAR_M + 0.7, 0.2, -HEIGHT_M];
+                let b = before.point(offset);
+                let n = now.point(offset);
+                let a = after.point(offset);
+                for i in 0..3 {
+                    assert!(
+                        ((a.position_ecef_m[i] - b.position_ecef_m[i]) / (2.0 * dt)
+                            - n.velocity_ecef_mps[i])
+                            .abs()
+                            < 1e-4
+                    );
+                    assert!(
+                        ((a.velocity_ecef_mps[i] - b.velocity_ecef_mps[i]) / (2.0 * dt)
+                            - n.acceleration_ecef_mps2[i])
+                            .abs()
+                            < 1e-4
+                    );
+                }
+            }
+        }
+        let settings = ConsistencyConfig::default();
+        let planar = height_excitation(Scenario::FigureEight, &settings);
+        let tilted = height_excitation(Scenario::FigureEightPitchRoll, &settings);
+        assert_eq!(planar.sampled_epochs, 120);
+        assert_eq!(planar.transverse_angular_rate_rms_radps, 0.0);
+        assert!(planar.height_axis_change_rms < 1e-12);
+        assert!(tilted.transverse_angular_rate_rms_radps > 0.01);
+        assert!(tilted.height_axis_change_rms > 0.05);
+    }
+
+    #[test]
+    fn common_phase_and_duration_controls_are_explicit_and_validated() {
+        for hz in [50, 100, 200] {
+            let settings = ConsistencyConfig {
+                imu_hz: hz,
+                gnss_phase_s: Some(0.0025),
+                duration_s: Some(600),
+                ..ConsistencyConfig::default()
+            };
+            assert_eq!(0.5 - settings.gnss_phase(), 0.4975);
+            assert_eq!(
+                settings.scenario_duration(Scenario::FigureEightPitchRoll),
+                600
+            );
+            for phase in [0.0, -0.001, 1.0 / f64::from(hz), f64::NAN] {
+                let invalid = ConsistencyConfig {
+                    gnss_phase_s: Some(phase),
+                    ..settings.clone()
+                };
+                assert!(run_campaign(invalid).is_err());
+            }
+        }
+        let invalid = ConsistencyConfig {
+            duration_s: Some(0),
+            ..ConsistencyConfig::default()
+        };
+        assert!(run_campaign(invalid).is_err());
+    }
+
+    #[test]
+    fn position_only_keeps_receiver_draws_and_selects_unavailable_velocity() {
+        let complete = ConsistencyConfig::default();
+        let position_only = ConsistencyConfig {
+            use_gnss_velocity: false,
+            ..complete.clone()
+        };
+        let mut complete_rng = StdRng::seed_from_u64(234);
+        let mut position_rng = StdRng::seed_from_u64(234);
+        let mut complete_errors = [0.0; 6];
+        let mut position_errors = [0.0; 6];
+        for epoch in [0.495, 0.995] {
+            let full = gnss_observation(
+                Scenario::GnssCorrelated,
+                epoch,
+                &complete,
+                &mut complete_rng,
+                &mut complete_errors,
+            )
+            .unwrap();
+            let position = gnss_observation(
+                Scenario::GnssCorrelated,
+                epoch,
+                &position_only,
+                &mut position_rng,
+                &mut position_errors,
+            )
+            .unwrap();
+            assert_eq!(full.velocity_projection, VelocityProjection::Ecef);
+            assert_eq!(
+                position.velocity_projection,
+                VelocityProjection::Unavailable
+            );
+            assert_eq!(full.position_e, position.position_e);
+            assert_eq!(full.velocity_e, position.velocity_e);
+            assert_eq!(
+                full.covariance.covariance(),
+                position.covariance.covariance()
+            );
+            assert_eq!(complete_errors, position_errors);
+        }
+        assert_eq!(complete_rng.random::<u64>(), position_rng.random::<u64>());
+    }
+
+    #[test]
+    fn short_campaign_retains_seeded_height_endpoints_and_effective_model() {
+        let report = run_campaign(ConsistencyConfig {
+            runs: 2,
+            first_seed: 20_001,
+            imu_hz: 50,
+            imu_white_noise_family: ImuWhiteNoiseFamily::GyroOnly,
+            physical_imu_noise_scale: 2.0,
+            assumed_imu_noise_scale: 2.0,
+            use_gnss_velocity: false,
+            gnss_phase_s: Some(0.0025),
+            duration_s: Some(2),
+            estimate_antenna_height: false,
+            cases: vec!["figure_eight_pitch_roll".into()],
+            ..ConsistencyConfig::default()
+        })
+        .unwrap();
+        let case = &report.cases[0];
+        assert_eq!(case.completed_runs, 2, "{:?}", case.failures);
+        assert_eq!(case.duration_s, 2);
+        assert_eq!(case.effective_gnss_phase_s, 0.0025);
+        assert_eq!(
+            case.effective_truth_imu_white_intensity,
+            [0.0, 0.0, 0.0, 4e-7, 4e-7, 4e-7]
+        );
+        assert_eq!(
+            case.effective_assumed_imu_white_intensity,
+            case.effective_truth_imu_white_intensity
+        );
+        assert_eq!(case.height_learning.len(), 2);
+        assert_eq!(case.innovations[1].present, 0);
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["settings"]["use_gnss_velocity"], false);
+        assert!(
+            report
+                .summary()
+                .contains("Diagnostic receiver selection: GNSS position only")
+        );
+        for (index, trial) in case.height_learning.iter().enumerate() {
+            assert_eq!(trial.seed, 20_001 + index as u64);
+            assert!(trial.completed);
+            let initial = trial.initial.unwrap();
+            let final_state = trial.final_state.unwrap();
+            assert_eq!(initial.epoch_s, 0.0);
+            assert_eq!(final_state.epoch_s, 2.0);
+            assert_eq!(initial.error_m, final_state.error_m);
+            assert!((initial.variance_m2 - final_state.variance_m2).abs() < 1e-7);
         }
     }
 }

@@ -1,0 +1,25 @@
+{
+  "core_base_commit": "bd4baa1bdc8c2138d85e0254aac1fc7f7781a9be",
+  "candidate_core_patch_sha256": "f1224a27bc37915c3fea859197e87f2d702dfc007060409547134a83640db3fe",
+  "candidate_source_files": {
+    "sensor_fusion/src/navigation/dense.rs": "764833b5a2a5639b17194c00a7fc8e8192523a27d8c1ecde8559961ac9d3b269",
+    "sensor_fusion/src/navigation/filter.rs": "4808939ff499ede82e8a9a3834cb1df48528530150706666c002d0ddc8e97b1a",
+    "sensor_fusion/tests/navigation_theory.rs": "c768331b67aaaa03b57ed9c4e51b8c76498c220898fedefda5c6aef196df6a90",
+    "tools/navigation_validation/verify.py": "3fe7c434dbb018d815837b3cf3e42c1a5870789263d0c3a99ee3596d8e65b9fa",
+    "tools/navigation_validation/symbolic_reference.csv": "134c7673270b58c6e50a7b17a2965c404fac336c9a528c68cc9bf28973b3ed83",
+    "tools/src/eval/consistency.rs": "ce1d1d62d85276123b8ae9ad8bf36d25741ee2ac390711ab49d751c44959652e",
+    "tools/src/eval/consistency_startup.rs": "b26d95dbddcb7abe375e3b2c41200b94efd82f2c8f244c12c2369fe49a096431",
+    "tools/src/bin/visualizer.rs": "cb0cbaceb27096aa989591f9273b09c8ff74293e2919b2757f544349c6177197"
+  },
+  "binaries": {
+    "visualizer-position-height": "51270148773038abedc28956b381bfff76602a88636fcb770b078e25867cbe35",
+    "visualizer-baseline": "c2712dc55e14276d409e8f8609baacbc21d762fbc4a065d6e1b1892783ab92dc"
+  },
+  "retained_core_binary_sha256": "40167045d10c874fabd03f1e3dcf81b8c44ef372b69f5f3908e0f2307f0a9118",
+  "decision": "Reject position-supported height-gain prototype; production core and defaults unchanged.",
+  "baseline_host_note": "Baseline binary predates only the added position-only host control and metadata; default physical data and filter behavior are preserved. Baseline and candidate frozen binaries are retained in the raw evidence archive.",
+  "raw_evidence_archive": "imu_gnss_height_covariance_followup_2026_12_14.zip",
+  "public_patch_format": "zero-context unified diff; apply with git apply --unidiff-zero",
+  "public_patch_sha256": "f9b37b28fae2cfb6a43971138bfa8e61b490c72e823aa0cc422c4249897fe423",
+  "public_patch_produces_same_tree_as_original": "850a5bc6ea39ad7ed85c87361949f481a3425f63"
+}
