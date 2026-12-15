@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "stage": "predeclared provisional host discovery selection",
+  "q_j_grid_rad2_s5": [
+    0.0001,
+    0.0031622776601683794,
+    0.1
+  ],
+  "initial_rate_sigma_rad_s": 1.0,
+  "initial_alpha_sigma_rad_s2": 1.0,
+  "cases": [
+    "figure_eight",
+    "figure_eight_pitch_roll",
+    "rate_transitions"
+  ],
+  "runs": 32,
+  "first_seed": 52001,
+  "duration_s": 600,
+  "disqualify": [
+    "any numerical or population failure",
+    "resolved marginal undercoverage: upper pointwise Wilson bound below0.92",
+    "induced-height mean-change interval wholly outside[-0.02,0.02]m"
+  ],
+  "inconclusive": "Keep overlap/inconclusive confidence results eligible for provisional ranking;32runs cannot certify the coverage band.",
+  "primary_ranking": "Smallest worst fixed-checkpoint ensemble squared norm of corrected-rate error over the three maneuvers, in(rad/s)^2; never rank by covariance-normalized error alone.",
+  "separate_diagnostics": [
+    "alpha MSE and full cross-covariance NEES",
+    "one-aperture rate prediction error e_rate+T*e_alpha",
+    "height actual learning and all-state covariance diagnostics"
+  ],
+  "no_candidate_rule": "If every candidate has a resolved guard failure, choose none.",
+  "qualification": "A provisional discovery choice is not qualification. Freeze it before fresh held-out validation; no retuning that validation."
+}
