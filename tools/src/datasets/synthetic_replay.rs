@@ -4,6 +4,8 @@ use std::path::Path;
 
 #[derive(Clone, Copy, Debug)]
 pub struct ImuSample {
+    /// Start of the represented aperture for generated data. Legacy CSV input
+    /// retains its source time contract; its adapter owns any conversion.
     pub t_s: f64,
     pub gyro_car_radps: [f64; 3],
     pub accel_car_mps2: [f64; 3],
@@ -26,6 +28,24 @@ pub struct TruthSample {
     pub height_m: f64,
     pub vel_ned_mps: [f64; 3],
     pub q_nc: [f64; 4],
+}
+
+/// Bias history for one generated IMU aperture, before mounting rotation.
+///
+/// These are physical additive biases. A navigation state that adds a correction
+/// to raw sensor input must be compared with their **negative**, rotated into
+/// sensor axes. Endpoint bias and bias averaged over an aperture are different
+/// random variables when the bias changes during that aperture.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ImuBiasTruth {
+    pub start_t_s: f64,
+    pub end_t_s: f64,
+    pub gyro_start_car_radps: [f64; 3],
+    pub gyro_end_car_radps: [f64; 3],
+    pub gyro_mean_car_radps: [f64; 3],
+    pub accel_start_car_mps2: [f64; 3],
+    pub accel_end_car_mps2: [f64; 3],
+    pub accel_mean_car_mps2: [f64; 3],
 }
 
 pub fn load_imu_samples(

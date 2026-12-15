@@ -81,9 +81,9 @@ fn output_keeps_correlated_sensor_mount_and_calibration_uncertainty() {
         for c in 0..21 {
             let mut expected = 0.0;
             let mut magnitude = 0.0;
-            for i in 0..21 {
-                for k in 0..21 {
-                    let term = map[r][i] * p[i][k] * map[c][k];
+            for (i, row) in p.iter().enumerate() {
+                for (k, value) in row.iter().enumerate() {
+                    let term = map[r][i] * value * map[c][k];
                     expected += term;
                     magnitude += term.abs();
                 }

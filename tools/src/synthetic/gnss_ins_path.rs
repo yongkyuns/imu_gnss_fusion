@@ -6,7 +6,7 @@ use stack_algebra::{Matrix, Vector};
 use std::fs;
 use std::path::Path;
 
-use crate::datasets::synthetic_replay::{GnssSample, ImuSample, TruthSample};
+use crate::datasets::synthetic_replay::{GnssSample, ImuBiasTruth, ImuSample, TruthSample};
 
 const D2R: f64 = std::f64::consts::PI / 180.0;
 const RE: f64 = 6378137.0;
@@ -64,9 +64,14 @@ impl Default for PathGenConfig {
 
 #[derive(Clone, Debug)]
 pub struct GeneratedPath {
+    /// Interval means stamped at the start of each complete IMU aperture.
     pub imu: Vec<ImuSample>,
     pub gnss: Vec<GnssSample>,
+    /// Exact trajectory states at the start of those apertures.
     pub truth: Vec<TruthSample>,
+    /// Exact trajectory states at the end of those apertures, including the
+    /// final state that cannot be obtained by shifting the start-state array.
+    pub end_truth: Vec<TruthSample>,
 }
 
 #[derive(Clone, Debug)]
@@ -74,6 +79,9 @@ pub struct GeneratedMeasurementSet {
     pub reference: GeneratedPath,
     pub imu: Vec<ImuSample>,
     pub gnss: Vec<GnssSample>,
+    /// Actual physical biases added to the ideal IMU, including their interval
+    /// means and endpoint values. White measurement noise is not a bias state.
+    pub bias_truth: Vec<ImuBiasTruth>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -83,11 +91,37 @@ pub enum ImuAccuracy {
     High,
 }
 
+/// The time-varying part of a physical sensor bias. Brownian and Gauss–Markov
+/// drift start at zero; independent offsets are drawn per aperture.
+/// `AxisNoise::bias` supplies the initial/constant part and can be drawn from a
+/// joint initial prior by the experiment owner.
+#[derive(Clone, Copy, Debug, Default)]
+pub enum BiasProcess {
+    #[default]
+    Constant,
+    /// Brownian bias drift. Increment covariance is density² times duration.
+    RandomWalk { density: [f64; 3] },
+    /// Ornstein–Uhlenbeck drift about the constant bias, with exact transition
+    /// and jointly sampled endpoint/interval mean. Starts at zero drift, rather
+    /// than silently drawing a stationary initial state.
+    GaussMarkov {
+        stationary_std: [f64; 3],
+        correlation_time_s: [f64; 3],
+    },
+    /// A new independent offset held throughout each aperture. This deliberate
+    /// discontinuous model is different from a random walk or infinite time
+    /// constant; it is mainly useful as a model-mismatch experiment.
+    Independent { std: [f64; 3] },
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct AxisNoise {
+    /// Physical bias added to input. The path generator uses car axes;
+    /// `sample_bias_history` can also be used directly in sensor axes.
     pub bias: [f64; 3],
-    pub bias_drift_std: [f64; 3],
-    pub bias_corr_time_s: [f64; 3],
+    pub bias_process: BiasProcess,
+    /// Square root of continuous white-noise covariance intensity. The mean
+    /// over an aperture of length dt has standard deviation density/sqrt(dt).
     pub white_noise_density: [f64; 3],
 }
 
@@ -95,8 +129,7 @@ impl AxisNoise {
     pub fn zero() -> Self {
         Self {
             bias: [0.0; 3],
-            bias_drift_std: [0.0; 3],
-            bias_corr_time_s: [f64::INFINITY; 3],
+            bias_process: BiasProcess::Constant,
             white_noise_density: [0.0; 3],
         }
     }
@@ -132,14 +165,18 @@ impl ImuNoiseModel {
             ImuAccuracy::Low => Self {
                 gyro: AxisNoise {
                     bias: [0.0; 3],
-                    bias_drift_std: [30.0 * d2r / 3600.0; 3],
-                    bias_corr_time_s: [100.0; 3],
+                    bias_process: BiasProcess::GaussMarkov {
+                        stationary_std: [30.0 * d2r / 3600.0; 3],
+                        correlation_time_s: [100.0; 3],
+                    },
                     white_noise_density: [1.0 * d2r / 60.0; 3],
                 },
                 accel: AxisNoise {
                     bias: [0.0; 3],
-                    bias_drift_std: [5.0e-3; 3],
-                    bias_corr_time_s: [100.0; 3],
+                    bias_process: BiasProcess::GaussMarkov {
+                        stationary_std: [5.0e-3; 3],
+                        correlation_time_s: [100.0; 3],
+                    },
                     white_noise_density: [0.12 / 60.0; 3],
                 },
                 gyro_vibration: None,
@@ -148,14 +185,18 @@ impl ImuNoiseModel {
             ImuAccuracy::Mid => Self {
                 gyro: AxisNoise {
                     bias: [0.0; 3],
-                    bias_drift_std: [10.0 * d2r / 3600.0; 3],
-                    bias_corr_time_s: [100.0; 3],
+                    bias_process: BiasProcess::GaussMarkov {
+                        stationary_std: [10.0 * d2r / 3600.0; 3],
+                        correlation_time_s: [100.0; 3],
+                    },
                     white_noise_density: [0.3 * d2r / 60.0; 3],
                 },
                 accel: AxisNoise {
                     bias: [0.0; 3],
-                    bias_drift_std: [1.0e-3; 3],
-                    bias_corr_time_s: [100.0; 3],
+                    bias_process: BiasProcess::GaussMarkov {
+                        stationary_std: [1.0e-3; 3],
+                        correlation_time_s: [100.0; 3],
+                    },
                     white_noise_density: [0.05 / 60.0; 3],
                 },
                 gyro_vibration: None,
@@ -164,14 +205,18 @@ impl ImuNoiseModel {
             ImuAccuracy::High => Self {
                 gyro: AxisNoise {
                     bias: [0.0; 3],
-                    bias_drift_std: [1.0 * d2r / 3600.0; 3],
-                    bias_corr_time_s: [100.0; 3],
+                    bias_process: BiasProcess::GaussMarkov {
+                        stationary_std: [1.0 * d2r / 3600.0; 3],
+                        correlation_time_s: [100.0; 3],
+                    },
                     white_noise_density: [0.05 * d2r / 60.0; 3],
                 },
                 accel: AxisNoise {
                     bias: [0.0; 3],
-                    bias_drift_std: [2.0e-4; 3],
-                    bias_corr_time_s: [100.0; 3],
+                    bias_process: BiasProcess::GaussMarkov {
+                        stationary_std: [2.0e-4; 3],
+                        correlation_time_s: [100.0; 3],
+                    },
                     white_noise_density: [0.015 / 60.0; 3],
                 },
                 gyro_vibration: None,
@@ -245,19 +290,28 @@ impl MotionProfile {
 }
 
 pub fn generate(profile: &MotionProfile, cfg: PathGenConfig) -> Result<GeneratedPath> {
-    if cfg.imu_hz <= 0.0 || cfg.gnss_hz <= 0.0 || cfg.sim_osr == 0 {
+    if !cfg.imu_hz.is_finite()
+        || !cfg.gnss_hz.is_finite()
+        || cfg.imu_hz <= 0.0
+        || cfg.gnss_hz <= 0.0
+        || cfg.sim_osr == 0
+    {
         bail!("invalid synthetic path generation frequencies");
     }
     let out_freq = cfg.imu_hz;
     let sim_osr = cfg.sim_osr as usize;
     let sim_freq = out_freq * cfg.sim_osr as f64;
+    if !sim_freq.is_finite() {
+        bail!("synthetic simulation frequency is not finite");
+    }
     let dt = 1.0 / sim_freq;
-    let gnss_period = sim_osr * (out_freq / cfg.gnss_hz).round() as usize;
+    let gnss_period = (sim_freq / cfg.gnss_hz).round() as usize;
     if gnss_period == 0 {
         bail!("GNSS period rounded to zero");
     }
 
-    let alpha = 0.9;
+    // Preserve the command response time when refining the truth integration.
+    let alpha = 0.9_f64.powf(1.0 / f64::from(cfg.sim_osr));
     let kp = 5.0;
     let kd = 10.0;
     let att_converge_threshold = 1.0e-4;
@@ -278,6 +332,13 @@ pub fn generate(profile: &MotionProfile, cfg: PathGenConfig) -> Result<Generated
     let mut c_nc = transpose3(euler2dcm_zyx(att));
     let mut vel_n = mat3_vec(c_nc, vel_c);
 
+    if profile
+        .commands
+        .iter()
+        .any(|command| !command.duration_s.is_finite() || command.duration_s < 0.0)
+    {
+        bail!("motion command duration must be finite and nonnegative");
+    }
     let sample_capacity = profile
         .commands
         .iter()
@@ -285,6 +346,7 @@ pub fn generate(profile: &MotionProfile, cfg: PathGenConfig) -> Result<Generated
         .sum();
     let mut imu = Vec::with_capacity(sample_capacity);
     let mut truth = Vec::with_capacity(sample_capacity);
+    let mut end_truth = Vec::with_capacity(sample_capacity);
     let mut gnss = Vec::with_capacity(sample_capacity / gnss_period.max(1) + 1);
 
     let mut sim_count = 0usize;
@@ -292,11 +354,9 @@ pub fn generate(profile: &MotionProfile, cfg: PathGenConfig) -> Result<Generated
     let mut vel_dot_c = [0.0; 3];
     let mut acc_sum = [0.0; 3];
     let mut gyro_sum = [0.0; 3];
+    let mut aperture_start = None;
 
     for command in &profile.commands {
-        if command.duration_s < 0.0 {
-            bail!("motion command has negative duration");
-        }
         let command_sim_cycles =
             (command.duration_s * out_freq * cfg.sim_osr as f64).round() as usize;
         let sim_count_max = sim_count + command_sim_cycles;
@@ -306,6 +366,14 @@ pub fn generate(profile: &MotionProfile, cfg: PathGenConfig) -> Result<Generated
         let mut complete = false;
 
         while sim_count < sim_count_max && !complete {
+            if sim_count.is_multiple_of(sim_osr) {
+                aperture_start = Some(trajectory_truth(
+                    sim_count as f64 / sim_freq,
+                    add3(pos_n, pos_delta_n),
+                    vel_n,
+                    att,
+                ));
+            }
             if command.command_type == 1 {
                 att_dot = add3(scale3(att_dot, alpha), scale3(motion.att, 1.0 - alpha));
                 vel_dot_c = add3(scale3(vel_dot_c, alpha), scale3(motion.vel, 1.0 - alpha));
@@ -344,33 +412,10 @@ pub fn generate(profile: &MotionProfile, cfg: PathGenConfig) -> Result<Generated
             acc_sum = add3(acc_sum, sensor.accel_car_mps2);
             gyro_sum = add3(gyro_sum, sensor.gyro_car_radps);
 
-            if sim_count.is_multiple_of(sim_osr) {
-                let t_s = sim_count as f64 / out_freq;
-                let acc_avg = div3(acc_sum, sim_osr as f64);
-                let gyro_avg = div3(gyro_sum, sim_osr as f64);
-                let pos = add3(pos_n, pos_delta_n);
-                let euler = euler_angle_range_three_axis(att);
-                imu.push(ImuSample {
-                    t_s,
-                    gyro_car_radps: gyro_avg,
-                    accel_car_mps2: acc_avg,
-                });
-                truth.push(TruthSample {
-                    t_s,
-                    lat_deg: pos[0] / D2R,
-                    lon_deg: pos[1] / D2R,
-                    height_m: pos[2],
-                    vel_ned_mps: vel_n,
-                    q_nc: euler2quat_zyx(euler),
-                });
-                acc_sum = [0.0; 3];
-                gyro_sum = [0.0; 3];
-            }
-
-            if sim_count.is_multiple_of(gnss_period) {
+            if command.gps_visible && sim_count.is_multiple_of(gnss_period) {
                 let pos = add3(pos_n, pos_delta_n);
                 gnss.push(GnssSample {
-                    t_s: sim_count as f64 / out_freq,
+                    t_s: sim_count as f64 / sim_freq,
                     lat_deg: pos[0] / D2R,
                     lon_deg: pos[1] / D2R,
                     height_m: pos[2],
@@ -384,6 +429,29 @@ pub fn generate(profile: &MotionProfile, cfg: PathGenConfig) -> Result<Generated
             c_nc = transpose3(euler2dcm_zyx(att));
             vel_n = mat3_vec(c_nc, vel_c);
             sim_count += 1;
+
+            // Only complete apertures are sensor samples. In particular, the
+            // first sample must contain sim_osr contributions, not one divided
+            // by sim_osr. A partial final aperture is not relabelled as full.
+            if sim_count.is_multiple_of(sim_osr) {
+                let start = aperture_start
+                    .take()
+                    .expect("aperture starts before it ends");
+                imu.push(ImuSample {
+                    t_s: start.t_s,
+                    gyro_car_radps: div3(gyro_sum, sim_osr as f64),
+                    accel_car_mps2: div3(acc_sum, sim_osr as f64),
+                });
+                truth.push(start);
+                end_truth.push(trajectory_truth(
+                    sim_count as f64 / sim_freq,
+                    add3(pos_n, pos_delta_n),
+                    vel_n,
+                    att,
+                ));
+                acc_sum = [0.0; 3];
+                gyro_sum = [0.0; 3];
+            }
         }
 
         if complete {
@@ -392,7 +460,35 @@ pub fn generate(profile: &MotionProfile, cfg: PathGenConfig) -> Result<Generated
         }
     }
 
-    Ok(GeneratedPath { imu, gnss, truth })
+    // A target command can finish partway through an aperture. Do not retain
+    // observations that would require IMU history beyond the emitted stream.
+    if let Some(last) = end_truth.last() {
+        gnss.retain(|sample| sample.t_s <= last.t_s);
+    } else {
+        gnss.clear();
+    }
+    Ok(GeneratedPath {
+        imu,
+        gnss,
+        truth,
+        end_truth,
+    })
+}
+
+fn trajectory_truth(
+    t_s: f64,
+    position: [f64; 3],
+    velocity: [f64; 3],
+    attitude: [f64; 3],
+) -> TruthSample {
+    TruthSample {
+        t_s,
+        lat_deg: position[0] / D2R,
+        lon_deg: position[1] / D2R,
+        height_m: position[2],
+        vel_ned_mps: velocity,
+        q_nc: euler2quat_zyx(euler_angle_range_three_axis(attitude)),
+    }
 }
 
 pub fn generate_with_noise(
@@ -402,18 +498,7 @@ pub fn generate_with_noise(
     seed: u64,
 ) -> Result<GeneratedMeasurementSet> {
     let reference = generate(profile, cfg)?;
-    let mut rng = StdRng::seed_from_u64(seed);
-    let imu = add_imu_noise(&reference.imu, cfg.imu_hz, noise.imu, &mut rng);
-    let gnss = if let Some(gps_noise) = noise.gps {
-        add_gps_noise(&reference.gnss, gps_noise, &mut rng)
-    } else {
-        reference.gnss.clone()
-    };
-    Ok(GeneratedMeasurementSet {
-        reference,
-        imu,
-        gnss,
-    })
+    add_measurement_noise(&reference, cfg.imu_hz, noise, seed)
 }
 
 pub fn add_measurement_noise(
@@ -421,58 +506,113 @@ pub fn add_measurement_noise(
     imu_hz: f64,
     noise: MeasurementNoiseConfig,
     seed: u64,
-) -> GeneratedMeasurementSet {
-    let mut rng = StdRng::seed_from_u64(seed);
-    let imu = add_imu_noise(&reference.imu, imu_hz, noise.imu, &mut rng);
+) -> Result<GeneratedMeasurementSet> {
+    validate_noise(noise)?;
+    if !imu_hz.is_finite() || imu_hz <= 0.0 {
+        bail!("IMU frequency must be finite and positive");
+    }
+    if reference.imu.len() != reference.truth.len()
+        || reference.imu.len() != reference.end_truth.len()
+    {
+        bail!("each generated IMU aperture requires start and end truth");
+    }
+    let dt = 1.0 / imu_hz;
+    for ((imu, start), end) in reference
+        .imu
+        .iter()
+        .zip(&reference.truth)
+        .zip(&reference.end_truth)
+    {
+        let tolerance = 1e-10 * (1.0 + imu.t_s.abs());
+        if ![imu.t_s, start.t_s, end.t_s].iter().all(|t| t.is_finite())
+            || (start.t_s - imu.t_s).abs() > tolerance
+            || (end.t_s - imu.t_s - dt).abs() > tolerance
+        {
+            bail!("synthetic truth and IMU aperture timestamps disagree");
+        }
+    }
+    let (imu, bias_truth) = add_imu_noise(&reference.imu, imu_hz, noise.imu, seed)?;
     let gnss = if let Some(gps_noise) = noise.gps {
-        add_gps_noise(&reference.gnss, gps_noise, &mut rng)
+        add_gps_noise(&reference.gnss, gps_noise, &mut noise_rng(seed, 7))
     } else {
         reference.gnss.clone()
     };
-    GeneratedMeasurementSet {
+    Ok(GeneratedMeasurementSet {
         reference: reference.clone(),
         imu,
         gnss,
-    }
+        bias_truth,
+    })
 }
 
 fn add_imu_noise(
     reference: &[ImuSample],
     imu_hz: f64,
     noise: ImuNoiseModel,
-    rng: &mut StdRng,
-) -> Vec<ImuSample> {
-    let gyro_drift = bias_drift(noise.gyro, reference.len(), imu_hz, rng);
-    let accel_drift = bias_drift(noise.accel, reference.len(), imu_hz, rng);
+    seed: u64,
+) -> Result<(Vec<ImuSample>, Vec<ImuBiasTruth>)> {
+    // Fixed independent streams keep paired experiments aligned: enabling gyro
+    // drift cannot silently replace GNSS or accelerometer white samples.
+    let gyro_bias =
+        sample_bias_history(noise.gyro, reference.len(), imu_hz, &mut noise_rng(seed, 1))?;
+    let accel_bias = sample_bias_history(
+        noise.accel,
+        reference.len(),
+        imu_hz,
+        &mut noise_rng(seed, 2),
+    )?;
+    let mut gyro_white_rng = noise_rng(seed, 3);
+    let mut accel_white_rng = noise_rng(seed, 4);
+    let mut gyro_vibration_rng = noise_rng(seed, 5);
+    let mut accel_vibration_rng = noise_rng(seed, 6);
     let dt = 1.0 / imu_hz;
     let noise_scale = imu_hz.sqrt();
-    let gyro_sine_phase = random_phase(noise.gyro_vibration, rng);
-    let accel_sine_phase = [0.0; 3];
-
-    reference
-        .iter()
-        .enumerate()
-        .map(|(i, sample)| {
-            let t = i as f64 * dt;
-            let mut gyro = sample.gyro_car_radps;
-            let mut accel = sample.accel_car_mps2;
-            for axis in 0..3 {
-                gyro[axis] += noise.gyro.bias[axis]
-                    + gyro_drift[i][axis]
-                    + noise.gyro.white_noise_density[axis] * noise_scale * randn(rng)
-                    + vibration(noise.gyro_vibration, axis, t, gyro_sine_phase, rng);
-                accel[axis] += noise.accel.bias[axis]
-                    + accel_drift[i][axis]
-                    + noise.accel.white_noise_density[axis] * noise_scale * randn(rng)
-                    + vibration(noise.accel_vibration, axis, t, accel_sine_phase, rng);
-            }
-            ImuSample {
-                t_s: sample.t_s,
-                gyro_car_radps: gyro,
-                accel_car_mps2: accel,
-            }
-        })
-        .collect()
+    let gyro_sine_phase = random_phase(noise.gyro_vibration, &mut gyro_vibration_rng);
+    let accel_sine_phase = random_phase(noise.accel_vibration, &mut accel_vibration_rng);
+    let mut measured = Vec::with_capacity(reference.len());
+    let mut bias_truth = Vec::with_capacity(reference.len());
+    for ((sample, gyro_bias), accel_bias) in reference.iter().zip(gyro_bias).zip(accel_bias) {
+        let mut gyro = sample.gyro_car_radps;
+        let mut accel = sample.accel_car_mps2;
+        for axis in 0..3 {
+            gyro[axis] += gyro_bias.mean[axis]
+                + noise.gyro.white_noise_density[axis] * noise_scale * randn(&mut gyro_white_rng)
+                + vibration(
+                    noise.gyro_vibration,
+                    axis,
+                    sample.t_s,
+                    dt,
+                    gyro_sine_phase,
+                    &mut gyro_vibration_rng,
+                );
+            accel[axis] += accel_bias.mean[axis]
+                + noise.accel.white_noise_density[axis] * noise_scale * randn(&mut accel_white_rng)
+                + vibration(
+                    noise.accel_vibration,
+                    axis,
+                    sample.t_s,
+                    dt,
+                    accel_sine_phase,
+                    &mut accel_vibration_rng,
+                );
+        }
+        measured.push(ImuSample {
+            t_s: sample.t_s,
+            gyro_car_radps: gyro,
+            accel_car_mps2: accel,
+        });
+        bias_truth.push(ImuBiasTruth {
+            start_t_s: sample.t_s,
+            end_t_s: sample.t_s + dt,
+            gyro_start_car_radps: gyro_bias.start,
+            gyro_end_car_radps: gyro_bias.end,
+            gyro_mean_car_radps: gyro_bias.mean,
+            accel_start_car_mps2: accel_bias.start,
+            accel_end_car_mps2: accel_bias.end,
+            accel_mean_car_mps2: accel_bias.mean,
+        });
+    }
+    Ok((measured, bias_truth))
 }
 
 fn add_gps_noise(
@@ -483,16 +623,17 @@ fn add_gps_noise(
     if reference.is_empty() {
         return Vec::new();
     }
-    let earth = geo_param([
-        reference[0].lat_deg.to_radians(),
-        reference[0].lon_deg.to_radians(),
-        reference[0].height_m,
-    ]);
-    let lat_std_deg = (noise.pos_std_m[0] / earth.rm).to_degrees();
-    let lon_std_deg = (noise.pos_std_m[1] / earth.rn / earth.cl).to_degrees();
     reference
         .iter()
         .map(|sample| {
+            let earth = geo_param([
+                sample.lat_deg.to_radians(),
+                sample.lon_deg.to_radians(),
+                sample.height_m,
+            ]);
+            let lat_std_deg = (noise.pos_std_m[0] / (earth.rm + sample.height_m)).to_degrees();
+            let lon_std_deg =
+                (noise.pos_std_m[1] / (earth.rn + sample.height_m) / earth.cl).to_degrees();
             let mut vel = sample.vel_ned_mps;
             for (axis, v) in vel.iter_mut().enumerate() {
                 *v += noise.vel_std_mps[axis] * randn(rng);
@@ -508,40 +649,194 @@ fn add_gps_noise(
         .collect()
 }
 
-fn bias_drift(noise: AxisNoise, n: usize, fs: f64, rng: &mut StdRng) -> Vec<[f64; 3]> {
-    let mut drift = vec![[0.0; 3]; n];
+/// Physical bias at both ends of one aperture and its mean over that aperture.
+/// All values use the axes/units of the supplied `AxisNoise::bias`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BiasInterval {
+    pub start: [f64; 3],
+    pub mean: [f64; 3],
+    pub end: [f64; 3],
+}
+
+/// Sample a complete bias history for equal physical apertures. Element i spans
+/// `[i / sample_rate_hz, (i + 1) / sample_rate_hz]`; the caller owns the absolute
+/// time origin. This helper adds no white measurement noise and does not use
+/// `white_noise_density`. Supplying a separate RNG keeps the bias realization
+/// independent of receiver and white measurement noise.
+pub fn sample_bias_history(
+    noise: AxisNoise,
+    sample_count: usize,
+    sample_rate_hz: f64,
+    rng: &mut StdRng,
+) -> Result<Vec<BiasInterval>> {
+    validate_axis_noise(noise)?;
+    if !sample_rate_hz.is_finite() || sample_rate_hz <= 0.0 {
+        bail!("bias sample rate must be finite and positive");
+    }
+    let dt = 1.0 / sample_rate_hz;
+    let mut drift = [0.0; 3];
+    let mut history = Vec::with_capacity(sample_count);
+    for _ in 0..sample_count {
+        let previous = add3(noise.bias, drift);
+        let mean = add3(
+            noise.bias,
+            advance_bias(&mut drift, noise.bias_process, dt, rng),
+        );
+        let end = add3(noise.bias, drift);
+        history.push(BiasInterval {
+            // Independent offsets jump at the aperture boundary. Its start is
+            // the value after that jump; continuity is only a Brownian/OU or
+            // constant-bias property. The end precedes the next such jump.
+            start: if matches!(noise.bias_process, BiasProcess::Independent { .. }) {
+                end
+            } else {
+                previous
+            },
+            mean,
+            end,
+        });
+    }
+    Ok(history)
+}
+
+/// Advance a drift process and return its physical interval mean. Brownian and
+/// OU endpoint/mean draws share their actual covariance, not independent noise.
+fn advance_bias(state: &mut [f64; 3], process: BiasProcess, dt: f64, rng: &mut StdRng) -> [f64; 3] {
+    let mut mean = [0.0; 3];
     for axis in 0..3 {
-        let drift_std = noise.bias_drift_std[axis];
-        if drift_std == 0.0 {
-            continue;
-        }
-        let corr = noise.bias_corr_time_s[axis];
-        if corr.is_finite() && corr > 0.0 {
-            let a = 1.0 - 1.0 / fs / corr;
-            let b = drift_std * (1.0 - (-2.0 / (fs * corr)).exp()).sqrt();
-            for i in 1..n {
-                drift[i][axis] = a * drift[i - 1][axis] + b * randn(rng);
+        match process {
+            BiasProcess::Constant => {
+                mean[axis] = state[axis];
             }
-        } else {
-            for row in &mut drift {
-                row[axis] = drift_std * randn(rng);
+            BiasProcess::RandomWalk { density } => {
+                let increment = density[axis] * dt.sqrt() * randn(rng);
+                let bridge_mean = density[axis] * (dt / 12.0).sqrt() * randn(rng);
+                mean[axis] = state[axis] + 0.5 * increment + bridge_mean;
+                state[axis] += increment;
+            }
+            BiasProcess::GaussMarkov {
+                stationary_std,
+                correlation_time_s,
+            } => {
+                let x = dt / correlation_time_s[axis];
+                let one_minus_decay = -(-x).exp_m1();
+                let endpoint_variance = stationary_std[axis].powi(2) * -(-2.0 * x).exp_m1();
+                let mean_variance = stationary_std[axis].powi(2) * ou_mean_variance_ratio(x);
+                let covariance = stationary_std[axis].powi(2) * one_minus_decay.powi(2) / x;
+                let endpoint_noise = endpoint_variance.sqrt() * randn(rng);
+                let weight = if endpoint_variance > 0.0 {
+                    covariance / endpoint_variance
+                } else {
+                    0.0
+                };
+                let independent_variance = (mean_variance - weight * covariance).max(0.0);
+                mean[axis] = state[axis] * one_minus_decay / x
+                    + weight * endpoint_noise
+                    + independent_variance.sqrt() * randn(rng);
+                state[axis] = state[axis] * (-x).exp() + endpoint_noise;
+            }
+            BiasProcess::Independent { std } => {
+                state[axis] = std[axis] * randn(rng);
+                mean[axis] = state[axis];
             }
         }
     }
-    drift
+    mean
+}
+
+// Variance of an OU interval mean conditional on a fixed starting state,
+// divided by its stationary variance. The series avoids cancellation for
+// sample intervals much shorter than the correlation time.
+fn ou_mean_variance_ratio(x: f64) -> f64 {
+    if x < 0.01 {
+        x * (2.0 / 3.0 + x * (-0.5 + x * (7.0 / 30.0 + x * (-1.0 / 12.0 + x * 31.0 / 1260.0))))
+    } else {
+        2.0 * (x + 2.0 * (-x).exp_m1() - 0.5 * (-2.0 * x).exp_m1()) / (x * x)
+    }
+}
+
+fn noise_rng(seed: u64, stream: u64) -> StdRng {
+    // SplitMix64 mixing makes stable named streams from a single replay seed.
+    let mut value = seed.wrapping_add(0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(stream));
+    value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    StdRng::seed_from_u64(value ^ (value >> 31))
+}
+
+fn std_valid(values: [f64; 3]) -> bool {
+    values.iter().all(|v| v.is_finite() && *v >= 0.0)
+}
+
+fn validate_axis_noise(axis: AxisNoise) -> Result<()> {
+    let process_valid = match axis.bias_process {
+        BiasProcess::Constant => true,
+        BiasProcess::RandomWalk { density } => std_valid(density),
+        BiasProcess::Independent { std } => std_valid(std),
+        BiasProcess::GaussMarkov {
+            stationary_std,
+            correlation_time_s,
+        } => {
+            std_valid(stationary_std)
+                && correlation_time_s.iter().all(|v| v.is_finite() && *v > 0.0)
+        }
+    };
+    if !axis.bias.iter().all(|v| v.is_finite())
+        || !std_valid(axis.white_noise_density)
+        || !process_valid
+    {
+        bail!("invalid synthetic IMU bias or noise process");
+    }
+    Ok(())
+}
+
+fn validate_noise(noise: MeasurementNoiseConfig) -> Result<()> {
+    validate_axis_noise(noise.imu.gyro)?;
+    validate_axis_noise(noise.imu.accel)?;
+    if noise
+        .gps
+        .is_some_and(|g| !std_valid(g.pos_std_m) || !std_valid(g.vel_std_mps))
+    {
+        bail!("invalid synthetic GNSS standard deviation");
+    }
+    for model in [noise.imu.gyro_vibration, noise.imu.accel_vibration]
+        .into_iter()
+        .flatten()
+    {
+        let valid = match model {
+            VibrationNoise::Random { std } => std_valid(std),
+            VibrationNoise::Sinusoidal { amplitude, freq_hz } => {
+                amplitude.iter().all(|v| v.is_finite()) && freq_hz.is_finite() && freq_hz >= 0.0
+            }
+        };
+        if !valid {
+            bail!("invalid synthetic vibration model");
+        }
+    }
+    Ok(())
 }
 
 fn vibration(
     model: Option<VibrationNoise>,
     axis: usize,
     t_s: f64,
+    duration_s: f64,
     sine_phase: [f64; 3],
     rng: &mut StdRng,
 ) -> f64 {
     match model {
         Some(VibrationNoise::Random { std }) => std[axis] * randn(rng),
         Some(VibrationNoise::Sinusoidal { amplitude, freq_hz }) => {
-            amplitude[axis] * (2.0 * std::f64::consts::PI * freq_hz * t_s + sine_phase[axis]).sin()
+            let half_aperture_angle = std::f64::consts::PI * freq_hz * duration_s;
+            let mean_scale = if half_aperture_angle == 0.0 {
+                1.0
+            } else {
+                half_aperture_angle.sin() / half_aperture_angle
+            };
+            amplitude[axis]
+                * mean_scale
+                * (2.0 * std::f64::consts::PI * freq_hz * (t_s + 0.5 * duration_s)
+                    + sine_phase[axis])
+                    .sin()
         }
         None => 0.0,
     }
@@ -770,3 +1065,6 @@ fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
         .cross(&Vector::from_array(b))
         .into_array()
 }
+
+#[cfg(test)]
+mod tests;

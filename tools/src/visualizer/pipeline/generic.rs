@@ -2238,8 +2238,8 @@ fn append_navigation_sample(
         cov.mount_euler_sigma[axis].push([t_s, mount_sigma[axis]]);
     }
     if let Some(report) = fusion.diagnostics() {
-        for axis in 0..3 {
-            mount_dx[axis].push([
+        for (axis, trace) in mount_dx.iter_mut().enumerate() {
+            trace.push([
                 report.epoch_s,
                 f64::from(report.correction[15 + axis]).to_degrees(),
             ]);
@@ -2991,8 +2991,8 @@ mod tests {
         };
         let car = navigation_car_motion(&sample, &navigation);
         assert!(car.specific_force_mps2[1].abs() > 3.0);
-        for i in 0..3 {
-            assert!((car.specific_force_mps2[i] - force_car[i]).abs() < 3e-6);
+        for (i, force) in force_car.into_iter().enumerate() {
+            assert!((car.specific_force_mps2[i] - force).abs() < 3e-6);
             assert!(car.linear_acceleration_mps2[i].abs() < 3e-6);
         }
         assert!((car.angular_rate_radps[2] - 0.2).abs() < 1e-7);

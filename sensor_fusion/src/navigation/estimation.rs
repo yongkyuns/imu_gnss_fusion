@@ -79,6 +79,66 @@ pub struct BlockDiagnostic {
     pub accepted: bool,
     pub dimension: u8,
     pub normalized_innovation_squared: f32,
+    /// Original pre-gate residual and covariance factor, including rejected
+    /// physical blocks. The generic conditioner omits blocks larger than three
+    /// or extreme factors that cannot be converted to a finite Cholesky factor.
+    #[cfg(feature = "diagnostic-innovations")]
+    pub innovation: Option<InnovationDiagnostic>,
+}
+
+/// Host-only original physical-block innovation. The leading `dimension`
+/// entries from [`BlockDiagnostic`] are active; remaining entries are zero.
+/// `lower` satisfies S = L L^T in original observation order, before gating or
+/// conditioning on other blocks. Shared noise can correlate different blocks,
+/// so their individual NIS values cannot in general be added as a joint NIS.
+#[cfg(feature = "diagnostic-innovations")]
+#[derive(Clone, Copy, Debug)]
+pub struct InnovationDiagnostic {
+    pub residual: [f32; MAX_BLOCK_ROWS],
+    pub lower: [[f32; MAX_BLOCK_ROWS]; MAX_BLOCK_ROWS],
+}
+
+#[cfg(feature = "diagnostic-innovations")]
+impl InnovationDiagnostic {
+    fn from_marginal<const M: usize>(
+        marginal: &covariance::Marginal<M>,
+        residual: &Vector<M>,
+    ) -> Option<Self> {
+        let n = marginal.len();
+        if n > MAX_BLOCK_ROWS {
+            return None;
+        }
+        let factor = marginal.factor();
+        let mut lower = [[0.0_f64; MAX_BLOCK_ROWS]; MAX_BLOCK_ROWS];
+        for i in 0..n {
+            for j in 0..=i {
+                let mut value = (0..n)
+                    .map(|k| {
+                        f64::from(factor.upper()[(i, k)])
+                            * f64::from(factor.pivots()[k])
+                            * f64::from(factor.upper()[(j, k)])
+                    })
+                    .sum::<f64>();
+                for k in 0..j {
+                    value -= lower[i][k] * lower[j][k];
+                }
+                lower[i][j] = if i == j {
+                    value.sqrt()
+                } else {
+                    value / lower[j][j]
+                };
+                // Optional reporting must not introduce a new estimator failure
+                // for an extreme covariance that the UDU solver can represent.
+                if !(lower[i][j] as f32).is_finite() || (i == j && lower[i][j] <= 0.0) {
+                    return None;
+                }
+            }
+        }
+        Some(Self {
+            residual: core::array::from_fn(|i| if i < n { residual[i] } else { 0.0 }),
+            lower: lower.map(|row| row.map(|v| v as f32)),
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -205,6 +265,8 @@ fn condition_impl<
             accepted: accept,
             dimension: marginal.len() as u8,
             normalized_innovation_squared: nis,
+            #[cfg(feature = "diagnostic-innovations")]
+            innovation: InnovationDiagnostic::from_marginal(&marginal, &residual),
         };
         if accept {
             for row in 0..joint.rows {
@@ -843,6 +905,19 @@ mod tests {
                 actual.diagnostics.accepted_rows,
                 expected.diagnostics.accepted_rows
             );
+            #[cfg(feature = "diagnostic-innovations")]
+            for kind in MeasurementKind::ALL {
+                let a = actual.diagnostics.blocks[kind.index()].innovation.unwrap();
+                let b = expected.diagnostics.blocks[kind.index()]
+                    .innovation
+                    .unwrap();
+                assert_eq!(a.residual, b.residual);
+                for row in 0..3 {
+                    for column in 0..3 {
+                        assert!((a.lower[row][column] - b.lower[row][column]).abs() < 1e-6);
+                    }
+                }
+            }
             let correction_error = actual.estimate.delta - expected.estimate.delta;
             assert!(correction_error.iter().all(|error| error.abs() <= 1e-6));
             let covariance_error = actual.estimate.covariance.to_covariance()

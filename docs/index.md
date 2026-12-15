@@ -134,6 +134,8 @@ algorithms/road-events-formulation
 
 testing
 development/symbolic-validation
+development/covariance-consistency
+development/covariance-results
 development/recorded-noise-profile
 development/ci
 development/datasets

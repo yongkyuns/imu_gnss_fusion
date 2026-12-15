@@ -8,7 +8,7 @@ use crate::navigation::initialization::{GravityObservation, refine_gravity_prior
 use crate::navigation::prediction::ImuInput;
 use crate::navigation::{
     self, ConstraintValidity, GnssObservation, ImuInterval, MeasurementCovariance,
-    NavigationFilter, NominalState, Observations, Phase, StepReport,
+    NavigationFilter, NavigationSnapshot, NominalState, Observations, Phase, StepReport,
 };
 #[cfg(not(feature = "std"))]
 #[allow(unused_imports)] // Tests or unified dependencies can also link std.
@@ -242,6 +242,16 @@ impl SensorFusion {
     pub fn navigation(&self) -> Option<&NavigationFilter> {
         self.estimator.navigation()
     }
+    /// Complete core state and joint covariance at the same physical epoch.
+    /// Returns `None` before initialization. Taking a snapshot does not flush
+    /// buffered inputs or alter the core's pending covariance batch.
+    pub fn navigation_snapshot(&self) -> Result<Option<NavigationSnapshot>, RuntimeError> {
+        self.estimator
+            .navigation()
+            .map(NavigationFilter::snapshot)
+            .transpose()
+            .map_err(Into::into)
+    }
     pub fn diagnostics(&self) -> Option<StepReport> {
         self.report
     }
@@ -277,10 +287,22 @@ impl SensorFusion {
     }
 
     pub fn process_imu(&mut self, sample: ImuSample) -> Update {
+        self.process_imu_with_observer(sample, |_, _| {})
+    }
+
+    /// Process one packet and inspect every physical interval it completes.
+    /// The observer runs after each commit, including intervals released from
+    /// the latency buffer. It is borrowed for this call, never stored. Snapshot
+    /// work and history storage remain the caller's choice.
+    pub fn process_imu_with_observer(
+        &mut self,
+        sample: ImuSample,
+        observer: impl FnMut(&Self, &StepReport),
+    ) -> Update {
         let previous_epoch = self.latest_imu.map(|previous| previous.t_s);
         let previous_qualification = self.turn_qualification;
         let validity = self.profile_constraints(sample);
-        let update = self.process_imu_with_constraints(sample, validity);
+        let update = self.process_imu_with_constraints_and_observer(sample, validity, observer);
         // Admission can reject a retryable packet before consuming its epoch.
         // A consumed input still contributes to qualification if a later core
         // operation fails; only unconsumed inputs restore the previous window.
@@ -297,9 +319,21 @@ impl SensorFusion {
         sample: ImuSample,
         validity: ConstraintValidity,
     ) -> Update {
+        self.process_imu_with_constraints_and_observer(sample, validity, |_, _| {})
+    }
+
+    /// Explicit applicability with the same per-interval observer as
+    /// [`Self::process_imu_with_observer`]. No callback is made for rejected
+    /// packets, failed core steps, or initialization samples without a step.
+    pub fn process_imu_with_constraints_and_observer(
+        &mut self,
+        sample: ImuSample,
+        validity: ConstraintValidity,
+        mut observer: impl FnMut(&Self, &StepReport),
+    ) -> Update {
         let ready = self.mount_ready();
         let started = self.estimator.navigation().is_some();
-        let result = self.accept_imu(sample, validity);
+        let result = self.accept_imu(sample, validity, &mut observer);
         self.finish(result.err(), ready, started)
     }
     pub fn process_gnss(&mut self, sample: GnssSample) -> Update {
@@ -312,9 +346,17 @@ impl SensorFusion {
     /// Flushes buffered physical apertures after the input stream has ended.
     /// No fictitious stationary measurements or covariance resets are added.
     pub fn end_trip(&mut self) -> Update {
+        self.end_trip_with_observer(|_, _| {})
+    }
+
+    /// Inspect every remaining committed interval while draining the stream.
+    pub fn end_trip_with_observer(
+        &mut self,
+        mut observer: impl FnMut(&Self, &StepReport),
+    ) -> Update {
         let ready = self.mount_ready();
         let started = self.estimator.navigation().is_some();
-        let error = self.drain(f64::INFINITY).err();
+        let error = self.drain(f64::INFINITY, &mut observer).err();
         self.finish(error, ready, started)
     }
 
@@ -355,7 +397,7 @@ impl SensorFusion {
         map.block_mut_at::<3, 3, 3, 3>().copy_from(&c_ne);
         map.block_mut_at::<3, 3, 6, 6>().copy_from(&c_ne);
         map.block_mut_at::<3, 3, 6, 15>().copy_from(&(-c_nc));
-        let covariance = filter.covariance().transform(&map).ok()?;
+        let covariance = filter.current_covariance().ok()?.transform(&map).ok()?;
         Some(NavigationSolution {
             epoch_s: motion.epoch_s,
             position_ned_m: motion.position_ned_m,
@@ -557,6 +599,7 @@ impl SensorFusion {
         &mut self,
         sample: ImuSample,
         validity: ConstraintValidity,
+        observer: &mut impl FnMut(&Self, &StepReport),
     ) -> Result<(), RuntimeError> {
         if !sample.t_s.is_finite()
             || !sample.gyro_radps.is_finite()
@@ -661,7 +704,7 @@ impl SensorFusion {
             self.try_initialize(gnss)?;
         }
         if self.estimator.navigation().is_some() {
-            self.drain(sample.t_s - self.config.timing.buffer_latency_s)
+            self.drain(sample.t_s - self.config.timing.buffer_latency_s, observer)
         } else {
             self.drain_alignment(sample.t_s - self.config.timing.buffer_latency_s)?;
             Ok(())
@@ -1156,7 +1199,11 @@ impl SensorFusion {
         )
     }
 
-    fn drain(&mut self, watermark: f64) -> Result<(), RuntimeError> {
+    fn drain(
+        &mut self,
+        watermark: f64,
+        observer: &mut impl FnMut(&Self, &StepReport),
+    ) -> Result<(), RuntimeError> {
         if let Some(error) = self.fault {
             return Err(error);
         }
@@ -1241,6 +1288,7 @@ impl SensorFusion {
             self.imu[self.imu_head] = None;
             self.imu_head = (self.imu_head + 1) % IMU_CAPACITY;
             self.imu_len -= 1;
+            observer(self, &report);
         }
         Ok(())
     }
@@ -1542,7 +1590,7 @@ mod turn_qualification_tests {
         }
 
         // Release one queued aperture, then retry the same physical sample.
-        fusion.drain(0.01).unwrap();
+        fusion.drain(0.01, &mut |_, _| {}).unwrap();
         assert_eq!(fusion.imu_len, IMU_CAPACITY - 1);
         assert_eq!(fusion.process_imu(next).error, None);
         assert_eq!(fusion.latest_imu.unwrap().t_s, next.t_s);

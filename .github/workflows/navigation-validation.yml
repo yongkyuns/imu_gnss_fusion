@@ -39,7 +39,7 @@ jobs:
             echo "A build without a math backend must fail"
             exit 1
           fi
-          grep -q 'select a math implementation' target/navigation-no-math.log
+          grep -Fq 'select the default `std` math backend' target/navigation-no-math.log
           cargo tree -p sensor_fusion --edges normal --locked > target/navigation-math-dependencies.txt
           if grep -q 'libm v' target/navigation-math-dependencies.txt; then
             echo "Default platform math must not pull in the portable libm crate"

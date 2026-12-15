@@ -123,6 +123,11 @@ pub(super) fn create_app(
         .map(|replay| replay.misalignment)
         .unwrap_or(VisualizerMountMode::Auto);
     let known_applied_settings = replay.is_some();
+    let initial_page = if data.consistency_nees.is_empty() {
+        Page::Overview
+    } else {
+        Page::Diagnostics
+    };
 
     #[cfg_attr(not(target_arch = "wasm32"), allow(unused_mut))]
     let mut app = App {
@@ -137,7 +142,7 @@ pub(super) fn create_app(
         max_points_per_trace: initial_max_points_per_trace,
         ui_theme,
         data_origin,
-        page: Page::Overview,
+        page: initial_page,
         map_tiles,
         map_memory,
         map_center,
