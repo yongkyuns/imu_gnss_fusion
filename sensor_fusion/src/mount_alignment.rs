@@ -83,9 +83,7 @@ impl MountAlignment {
     ) -> Option<Rotation<Car, Sensor>> {
         self.fix = Some(sample);
         let force = core::mem::take(&mut self.force_integral);
-        let Some(down) = self.down else {
-            return None;
-        };
+        let down = self.down?;
         if sample.velocity_mode == VelocityMode::Unavailable {
             self.clear_spans();
             return None;
