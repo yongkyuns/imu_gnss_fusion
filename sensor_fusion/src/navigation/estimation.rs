@@ -833,7 +833,7 @@ mod tests {
                     gates[2],
                 )
                 .unwrap();
-            let actual = dense.finish().unwrap();
+            let actual = dense.finish(22).unwrap();
             let expected = condition_navigation(&mut joint, gates.map(Some), &considered).unwrap();
             assert_eq!(
                 actual.diagnostics.accepted_mask(),

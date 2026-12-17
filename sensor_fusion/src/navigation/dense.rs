@@ -178,11 +178,12 @@ impl<'a, const C: usize> DenseConditioner<'a, C> {
         out
     }
 
-    pub fn finish(&self) -> Result<DenseCorrection, NumericalError> {
+    pub fn finish(&self, state_columns: usize) -> Result<DenseCorrection, NumericalError> {
+        debug_assert!(state_columns <= self.columns);
         // Prediction-only epochs have no joint observation covariance to build.
         if self.rows == 0 {
             let mut covariance = Matrix::zeros();
-            state_covariance(&self.prior.0, &self.error, self.columns, |i, j, value| {
+            state_covariance(&self.prior.0, &self.error, state_columns, |i, j, value| {
                 covariance[(i, j)] = value;
                 covariance[(j, i)] = value;
             });
@@ -190,14 +191,21 @@ impl<'a, const C: usize> DenseConditioner<'a, C> {
         }
         // Lower triangle contains both state covariance and the joint likelihood.
         let mut joint = [[0.0; JOINT]; JOINT];
-        state_covariance(&self.prior.0, &self.error, self.columns, |i, j, value| {
+        state_covariance(&self.prior.0, &self.error, state_columns, |i, j, value| {
             joint[i][j] = value;
         });
         for i in 0..self.rows {
             let row = &self.factors[i][..self.columns];
             let weighted = &self.weighted[i];
             for (j, value) in joint[N + i][..N].iter_mut().enumerate() {
-                *value = state_cross(j, weighted, row, &self.error[j][..self.columns]);
+                // Receiver and constraint noise enters only the observation
+                // rows. It has no products with an end-state factor row.
+                *value = state_cross(
+                    j,
+                    weighted,
+                    &row[..state_columns],
+                    &self.error[j][..state_columns],
+                );
             }
             for (j, value) in joint[N + i][N..=N + i].iter_mut().enumerate() {
                 *value = cross(weighted, row, &self.factors[j][..self.columns]);
