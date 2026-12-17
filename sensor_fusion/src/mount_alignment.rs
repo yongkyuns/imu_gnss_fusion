@@ -9,13 +9,26 @@ use stack_algebra::Float as _;
 use stack_algebra::Matrix;
 use stack_algebra::robotics::{Rotation, Vector3};
 
+const SPANS: usize = 8;
+
+#[derive(Clone, Copy, Debug)]
+struct MotionSpan {
+    stamp_s: f64,
+    north: f32,
+    east: f32,
+    sigma: f32,
+    impulse: Vector3<Sensor>,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct MountAlignment {
     quiet_force: Vector3<Sensor>,
     quiet_s: f32,
     down: Option<Vector3<Sensor>>,
     force_integral: Vector3<Sensor>,
-    baseline: Option<GnssSample>,
+    spans: [Option<MotionSpan>; SPANS],
+    next_span: usize,
+    last_span_s: Option<f64>,
     previous_forward: Option<Vector3<Sensor>>,
     fix: Option<GnssSample>,
     pub(crate) imu_end: Option<f64>,
@@ -54,7 +67,7 @@ impl MountAlignment {
             self.quiet_force = Vector3::default();
             self.quiet_s = 0.;
         }
-        if self.baseline.is_some() {
+        if self.last_span_s.is_some() {
             self.force_integral += input.specific_force * duration;
         }
     }
@@ -69,39 +82,95 @@ impl MountAlignment {
         config: &InitializationConfig,
     ) -> Option<Rotation<Car, Sensor>> {
         self.fix = Some(sample);
+        let force = core::mem::take(&mut self.force_integral);
         let Some(down) = self.down else {
-            self.restart_span(sample);
             return None;
         };
-        let Some(start) = self.baseline else {
-            self.restart_span(sample);
-            return None;
-        };
-        let duration = sample.t_s - start.t_s;
-        if duration > f64::from(config.motion_window_max_s)
-            || start.velocity_mode == VelocityMode::Unavailable
-            || sample.velocity_mode == VelocityMode::Unavailable
-        {
-            self.restart_span(sample);
+        if sample.velocity_mode == VelocityMode::Unavailable {
+            self.clear_spans();
             return None;
         }
 
-        let [n0, e0, _] = start.vel_ned_mps.into_array();
+        // Use overlapping candidate spans so a manoeuvre across a fixed
+        // window boundary is still observed. Only successful spans are
+        // consumed, and the two confirming spans never overlap.
+        let mut best = None;
+        for slot in &mut self.spans {
+            let Some(span) = slot else {
+                continue;
+            };
+            let duration = sample.t_s - span.stamp_s;
+            let rounding = f64::EPSILON * sample.t_s.abs().max(span.stamp_s.abs());
+            if duration - f64::from(config.motion_window_max_s) > rounding {
+                *slot = None;
+                continue;
+            }
+            span.impulse += force;
+            if let Some((candidate, strength)) = span.forward(sample, down, config)
+                && best.is_none_or(|(_, previous)| strength > previous)
+            {
+                best = Some((candidate, strength));
+            }
+        }
+
+        if best.is_some() {
+            self.clear_spans();
+        }
+        let spacing = f64::from(config.motion_window_max_s) / (SPANS - 1) as f64;
+        if self
+            .last_span_s
+            .is_none_or(|last| sample.t_s - last >= spacing)
+        {
+            self.spans[self.next_span] = Some(MotionSpan {
+                stamp_s: sample.t_s,
+                north: sample.vel_ned_mps.x,
+                east: sample.vel_ned_mps.y,
+                sigma: horizontal_sigma(sample),
+                impulse: Vector3::default(),
+            });
+            self.next_span = (self.next_span + 1) % SPANS;
+            self.last_span_s = Some(sample.t_s);
+        }
+
+        let (forward, _) = best?;
+        let previous = self.previous_forward.replace(forward)?;
+        if previous.dot(&forward) < 0.94 {
+            return None;
+        }
+        let right = down.cross(&(previous + forward)).normalized()?;
+        let forward = right.cross(&down);
+        Rotation::from_matrix(Matrix::from_rows([
+            forward.into_array(),
+            right.into_array(),
+            down.into_array(),
+        ]))
+    }
+
+    fn clear_spans(&mut self) {
+        self.spans = [None; SPANS];
+        self.last_span_s = None;
+        self.next_span = 0;
+    }
+}
+
+impl MotionSpan {
+    fn forward(
+        &self,
+        sample: GnssSample,
+        down: Vector3<Sensor>,
+        config: &InitializationConfig,
+    ) -> Option<(Vector3<Sensor>, f32)> {
+        let (n0, e0) = (self.north, self.east);
         let [n1, e1, _] = sample.vel_ned_mps.into_array();
         let [dn, de] = [n1 - n0, e1 - e0];
         let delta = dn.hypot(de);
-        // A short, weak speed change cannot identify the forward axis.
-        let delta_noise = horizontal_sigma(start).hypot(horizontal_sigma(sample));
-        if delta < 0.6_f32.max(3. * delta_noise)
-            || speed(start).max(speed(sample)) < config.min_start_speed_mps
-        {
-            return None;
-        }
-
-        let force = self.force_integral;
-        self.restart_span(sample);
+        let delta_noise = self.sigma.hypot(horizontal_sigma(sample));
         let s0 = n0.hypot(e0);
         let s1 = n1.hypot(e1);
+        // A short, weak speed change cannot identify the forward axis.
+        if delta < 0.6_f32.max(3. * delta_noise) || s0.max(s1) < config.min_start_speed_mps {
+            return None;
+        }
         let (north, east) = if s0 >= config.min_start_speed_mps && s1 >= config.min_start_speed_mps
         {
             // The midpoint course is a local approximation. Reject spans
@@ -122,30 +191,13 @@ impl MountAlignment {
         let scale = direction / north.hypot(east);
         let along = scale * (north * dn + east * de);
         let across = scale * (north * de - east * dn);
-        let horizontal = force - down * force.dot(&down);
+        let horizontal = self.impulse - down * self.impulse.dot(&down);
         let measured = horizontal.as_vector().norm();
         if !(0.5 * delta..=2. * delta).contains(&measured) {
             return None;
         }
         let forward = (horizontal * along - down.cross(&horizontal) * across).normalized()?;
-
-        // Require agreement across two non-overlapping IMU spans.
-        let previous = self.previous_forward.replace(forward)?;
-        if previous.dot(&forward) < 0.94 {
-            return None;
-        }
-        let right = down.cross(&(previous + forward)).normalized()?;
-        let forward = right.cross(&down);
-        Rotation::from_matrix(Matrix::from_rows([
-            forward.into_array(),
-            right.into_array(),
-            down.into_array(),
-        ]))
-    }
-
-    fn restart_span(&mut self, sample: GnssSample) {
-        self.baseline = Some(sample);
-        self.force_integral = Vector3::default();
+        Some((forward, delta))
     }
 }
 

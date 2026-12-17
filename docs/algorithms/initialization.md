@@ -32,7 +32,8 @@ expressed along and across the travel direction. A span needs sufficient
 velocity change relative to receiver uncertainty and agreement in impulse
 magnitude. Spans with large course changes are rejected. The configured
 forward or reverse assumption gives the direction of the car's forward axis.
-Two non-overlapping IMU spans must agree on that axis before the initializer
+The search evaluates overlapping candidate spans so a manoeuvre can cross a
+window boundary. Two non-overlapping IMU spans must agree on the axis before the initializer
 accepts the mount. Until then, the runtime exposes initialization status.
 
 ### Seed the filter

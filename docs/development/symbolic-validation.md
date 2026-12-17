@@ -149,19 +149,19 @@ when velocity and later IMU updates are accepted.
 
 ### Default startup results
 
-The covered-parking recording initializes at 227.5 s. Its first receiver
+The covered-parking recording initializes at 195.0 s. Its first receiver
 outage extends from 1122.5 s to 1250 s. The first accepted fix takes effect at
 1250.487 s. Discrepancies below are relative to the recorded reference.
 
 | Covered parking comparison | Result |
 | --- | ---: |
 | Horizontal position RMS, 300–1122.5 s | 1.43 m |
-| Vertical position RMS, 300–1122.5 s | 2.28 m |
-| 3D velocity RMS, 300–1122.5 s | 0.44 m/s |
-| First outage horizontal RMS | 6.20 m |
-| First outage maximum horizontal discrepancy | 18.19 m |
+| Vertical position RMS, 300–1122.5 s | 2.29 m |
+| 3D velocity RMS, 300–1122.5 s | 0.44 m |
+| First outage horizontal RMS | 6.14 m |
+| First outage maximum horizontal discrepancy | 18.20 m |
 
-The stop/go recording initializes at 163.5 s after slow creeping. All nine
+The stop/go recording initializes at 161.0 s after slow creeping. All nine
 default streams initialize and reach their final physical IMU epoch
 without a runtime error. The long-drive-002 recording begins in motion
 and waits for a qualifying stop for its gravity average. Its final health

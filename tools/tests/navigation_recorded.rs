@@ -232,6 +232,34 @@ fn replay_default(recording: &Recording, mut observe: impl FnMut(&SensorFusion))
     fusion
 }
 
+/// The firmware clip stores rounded microsecond offsets and may start
+/// at any uptime. Crossing a candidate boundary must preserve excitation.
+#[test]
+#[ignore = "recorded startup timing regression; run dedicated release CI command"]
+fn default_startup_survives_rebased_replay() {
+    let first_us = 920_004_657_i64;
+    let end_us = first_us + 90_000_000;
+    let dataset = dataset_root().join("covered-parking-urban-drive-gnss-outage-001");
+    let mut first_relative_seed = None::<f64>;
+    for base_us in [0_i64, 4_821_785, 27_455_000, 1_000_000_000_000_000] {
+        let mut recording = Recording::load(&dataset).unwrap();
+        let rebase = |time: &mut f64| {
+            let recorded_us = (*time * 1e6).round() as i64;
+            *time = (base_us + recorded_us - first_us) as f64 * 1e-6;
+            (first_us..=end_us).contains(&recorded_us)
+        };
+        recording.imu.retain_mut(|sample| rebase(&mut sample.time));
+        recording.gnss.retain_mut(|sample| rebase(&mut sample.time));
+        let mut seed = None;
+        let fusion = replay_default(&recording, |fusion| {
+            seed.get_or_insert(fusion.navigation().unwrap().epoch_s() - base_us as f64 * 1e-6);
+        });
+        let seed = seed.unwrap();
+        assert!((seed - *first_relative_seed.get_or_insert(seed)).abs() < 1e-5);
+        assert!(fusion.mount_ready());
+    }
+}
+
 /// Availability and numerical robustness gate for every supported raw fixture.
 /// Accuracy is evaluated separately by the targeted tracking tests; a degraded
 /// final status is legitimate when the receiver's observations are inconsistent.
