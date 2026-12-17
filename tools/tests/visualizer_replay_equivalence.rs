@@ -21,15 +21,16 @@ use fusion_tools::visualizer::replay_job::{
     GenericReplayCsvJob, GenericReplayJobConfig, run_generic_csv_replay_job, run_generic_replay_job,
 };
 
+// Reach 8 m/s so replay exercises navigation above the 20 km/h start speed.
 const EQUIVALENCE_SCENARIO: &str = "\
 initial lat=32 lon=120 alt=20 speed=0 yaw=0 pitch=0 roll=0
 wait 2s
-accelerate 1.0m/s^2 for 4s
+accelerate 2.0m/s^2 for 4s
 hold 4s
 turn left 15dps for 4s
 hold 4s
 turn right 15dps for 4s
-brake 1.0m/s^2 for 4s
+brake 2.0m/s^2 for 4s
 hold 2s
 ";
 
