@@ -8,6 +8,8 @@
 //! `portable-math` explicitly when disabling the default `std` feature.
 //! Navigation uses primitive floating-point methods; the portable build imports
 //! the shared algebra `Float` trait for operations unavailable in `core`.
+//! The opt-in `diagnostic-innovations` feature retains small pre-gate innovation
+//! records for host consistency assessment; default builds do not store them.
 #![no_std]
 #![allow(clippy::needless_range_loop)]
 

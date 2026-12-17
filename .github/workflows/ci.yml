@@ -84,6 +84,19 @@ jobs:
       - name: Test workspace
         run: cargo test --workspace --locked
 
+      - name: Covariance consistency smoke campaign
+        # Fixed epochs across independent runs, before plot decimation.
+        run: cargo test -p fusion_tools --release --test covariance_consistency --locked -- --ignored --nocapture
+
+      - name: Retain covariance campaign reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: covariance-consistency-${{ matrix.os_name }}
+          path: target/covariance-smoke
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Document workspace
         run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 

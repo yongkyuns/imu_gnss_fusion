@@ -21,7 +21,7 @@ pub use config::{
 };
 pub use dense::DenseCovariance;
 pub use filter::{
-    ConstraintValidity, FilterError, GnssObservation, ImuInterval, NavigationFilter, Observations,
-    Phase, StepReport, VelocityProjection,
+    ConstraintValidity, FilterError, GnssObservation, ImuInterval, NavigationFilter,
+    NavigationSnapshot, Observations, Phase, StepReport, VelocityProjection,
 };
 pub use state::{ERROR_DIM, NominalState};

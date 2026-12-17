@@ -170,6 +170,25 @@ impl<'a, const C: usize> DenseConditioner<'a, C> {
             accepted,
             dimension: block.rows as u8,
             normalized_innovation_squared: nis,
+            #[cfg(feature = "diagnostic-innovations")]
+            innovation: Some(super::estimation::InnovationDiagnostic {
+                residual: core::array::from_fn(|i| {
+                    if i < block.rows {
+                        block.residual[i]
+                    } else {
+                        0.0
+                    }
+                }),
+                lower: core::array::from_fn(|i| {
+                    core::array::from_fn(|j| {
+                        if i < block.rows && j <= i {
+                            lower[i][j]
+                        } else {
+                            0.0
+                        }
+                    })
+                }),
+            }),
         };
         if accepted {
             self.diagnostics.accepted_rows += block.rows as u8;
@@ -466,6 +485,54 @@ fn reset_covariance(covariance: &mut Matrix<N, N>, delta: &ErrorState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "diagnostic-innovations")]
+    #[test]
+    fn rejected_block_retains_original_residual_and_correlated_innovation() {
+        let prior = DenseCovariance(Matrix::eye());
+        let mut update = DenseConditioner::<23>::new([false; N], &prior);
+        update.columns = 23;
+        for i in 0..N {
+            update.error[(i, i)] = 1.0;
+        }
+        let mut block = ObservationBlock::<23, 2>::zero(2);
+        block.factor[(0, 0)] = 1.0;
+        block.factor[(1, 1)] = 1.0;
+        block.factor[(0, 21)] = 0.5;
+        block.factor[(1, 21)] = 0.3;
+        block.factor[(1, 22)] = 0.4;
+        block.residual = Vector::from_array([100.0, 5.0]);
+        update
+            .update(&block, MeasurementKind::GnssVelocity, 1.0)
+            .unwrap();
+        let result = update.finish(23).unwrap();
+        let diagnostic = result.diagnostics.blocks[MeasurementKind::GnssVelocity.index()];
+        assert!(diagnostic.present);
+        assert!(!diagnostic.accepted);
+        assert_eq!(diagnostic.dimension, 2);
+        let innovation = diagnostic.innovation.unwrap();
+        assert_eq!(innovation.residual, [100.0, 5.0, 0.0]);
+        let expected = [[1.25_f64, 0.15, 0.0], [0.15, 1.25, 0.0], [0.0; 3]];
+        for i in 0..3 {
+            for j in 0..3 {
+                let covariance = (0..3)
+                    .map(|k| f64::from(innovation.lower[i][k]) * f64::from(innovation.lower[j][k]))
+                    .sum::<f64>();
+                assert!((covariance - expected[i][j]).abs() < 2e-7);
+            }
+        }
+        let z0 = f64::from(innovation.residual[0]) / f64::from(innovation.lower[0][0]);
+        let z1 = (f64::from(innovation.residual[1]) - f64::from(innovation.lower[1][0]) * z0)
+            / f64::from(innovation.lower[1][1]);
+        assert!(
+            (z0 * z0 + z1 * z1 - f64::from(diagnostic.normalized_innovation_squared)).abs() < 0.002
+        );
+        assert_eq!(
+            result.estimate.covariance.to_covariance(),
+            prior.to_covariance()
+        );
+        assert_eq!(result.estimate.delta, ErrorState::zeros());
+    }
 
     #[test]
     fn car_attitude_projection_preserves_mount_correlations() {
