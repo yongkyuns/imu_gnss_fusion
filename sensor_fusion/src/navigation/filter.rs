@@ -232,6 +232,38 @@ impl NavigationFilter {
         prior: Udu<21>,
         epoch_s: f64,
     ) -> Result<Self, FilterError> {
+        Self::with_covariance(
+            config,
+            state,
+            DenseCovariance(prior.to_covariance()),
+            epoch_s,
+        )
+    }
+
+    pub(crate) fn with_diagonal_prior(
+        config: FilterConfig,
+        state: NominalState,
+        variances: Vector<21>,
+        epoch_s: f64,
+    ) -> Result<Self, FilterError> {
+        for &variance in variances.as_slice() {
+            if !variance.is_finite() {
+                return Err(NumericalError::NonFinite.into());
+            }
+            if variance < 0. {
+                return Err(NumericalError::NegativeVariance.into());
+            }
+        }
+        let covariance = DenseCovariance(Matrix::from_diagonal(variances.into_array()));
+        Self::with_covariance(config, state, covariance, epoch_s)
+    }
+
+    fn with_covariance(
+        config: FilterConfig,
+        state: NominalState,
+        covariance: DenseCovariance,
+        epoch_s: f64,
+    ) -> Result<Self, FilterError> {
         config.validate().map_err(FilterError::Config)?;
         state.validate()?;
         if !epoch_s.is_finite() {
@@ -240,7 +272,7 @@ impl NavigationFilter {
         Ok(Self {
             config,
             state,
-            covariance: DenseCovariance(prior.to_covariance()),
+            covariance,
             pending_covariance: None,
             epoch_s,
             phase: Phase::CoarseAlignment,
@@ -521,10 +553,9 @@ impl NavigationFilter {
     ) -> Result<DenseCorrection, FilterError> {
         let mut update =
             DenseConditioner::<C>::new(self.config.calibration.considered(), covariance);
-        let prior = Matrix::<21, 21>::eye();
         let white = self.config.noise.imu.factor();
         let mean_scale = 1.0 / measured_aperture_s.sqrt();
-        prediction.propagate_factors(&prior, &white, &mut update.error);
+        prediction.forecast_factors(&white, &mut update.error);
         scale_sample_noise(&mut update.error, mean_scale);
         let midpoint = prediction.state_at(prediction.dt * 0.5)?;
         let latent = LatentQuadrature::new(prediction, &midpoint, &self.config, gnss_offset);

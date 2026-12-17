@@ -156,8 +156,7 @@ impl SensorFusion {
             q_en,
             lla: [lla[0].to_degrees(), lla[1].to_degrees(), lla[2]],
         });
-        out.set_filter(state, prior, epoch_s)?;
-        out.initial_epoch_s = epoch_s;
+        out.set_filter(NavigationFilter::new(config.filter, state, prior, epoch_s)?);
         Ok(out)
     }
 
@@ -624,18 +623,11 @@ impl SensorFusion {
         }
     }
 
-    fn set_filter(
-        &mut self,
-        state: NominalState,
-        prior: Udu<21>,
-        epoch: f64,
-    ) -> Result<(), RuntimeError> {
-        let mut filter = NavigationFilter::new(self.config.filter, state, prior, epoch)?;
+    fn set_filter(&mut self, mut filter: NavigationFilter) {
         filter.set_phase(Phase::Navigation);
+        self.mounting = Some(filter.state().q_cs);
+        self.initial_epoch_s = filter.epoch_s();
         self.estimator = Some(filter);
-        self.mounting = Some(state.q_cs);
-        self.initial_epoch_s = epoch;
-        Ok(())
     }
 
     fn try_initialize(&mut self, gnss: GnssSample) -> Result<(), RuntimeError> {
@@ -710,8 +702,10 @@ impl SensorFusion {
             height_m: config.antenna_height_m,
             rear_distance_m: config.rear_axle_distance_m,
         };
-        let prior = Udu::from_diagonal(config.prior_std.map(|std| std * std)).map_err(numeric)?;
-        self.set_filter(state, prior, epoch)?;
+        let variances = config.prior_std.map(|std| std * std);
+        let filter =
+            NavigationFilter::with_diagonal_prior(self.config.filter, state, variances, epoch)?;
+        self.set_filter(filter);
         self.anchor = Some(Anchor {
             position,
             q_en,

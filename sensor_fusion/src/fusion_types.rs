@@ -156,7 +156,7 @@ impl Default for Config {
                 max_stationary_speed_mps: 0.35,
                 max_stationary_gyro_radps: 0.03,
                 max_gravity_error_mps2: 0.3,
-                min_start_speed_mps: 1.5,
+                min_start_speed_mps: 20. / 3.6,
                 motion_window_max_s: 2.5,
                 initial_travel_direction: InitialTravelDirection::Forward,
                 prior_std: vector![

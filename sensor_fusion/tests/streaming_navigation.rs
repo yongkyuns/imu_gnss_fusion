@@ -579,13 +579,13 @@ fn known_mount_waits_only_for_speed_and_seeds_the_configured_diagonal() {
     config.initialization.mount_mode = sensor_fusion::MountMode::Manual(mount);
     let mut stream = SensorFusion::with_config(config).unwrap();
     let mut gnss = fix(1.);
-    gnss.vel_ned_mps = Vector3::new(0.1, 0.1, 0.);
+    gnss.vel_ned_mps = Vector3::new(0., 19.99 / 3.6, 0.);
     assert!(stream.mount_ready());
     assert!(!stream.process_gnss(gnss).navigation_started);
     assert!(stream.motion().is_none());
 
     gnss.t_s += 0.5;
-    gnss.vel_ned_mps = Vector3::new(0., 3., 0.1);
+    gnss.vel_ned_mps = Vector3::new(0., 20. / 3.6, 0.1);
     assert!(stream.process_gnss(gnss).navigation_started);
     let filter = stream.navigation().unwrap();
     assert_eq!(filter.epoch_s(), gnss.t_s);

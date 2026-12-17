@@ -10,6 +10,8 @@ use stack_algebra::Matrix;
 use stack_algebra::robotics::{Rotation, Vector3};
 
 const SPANS: usize = 8;
+// Course is only used here to orient the motion span, before navigation starts.
+const MIN_COURSE_SPEED_MPS: f32 = 1.5;
 
 #[derive(Clone, Copy, Debug)]
 struct MotionSpan {
@@ -104,7 +106,8 @@ impl MountAlignment {
                 continue;
             }
             span.impulse += force;
-            if let Some((candidate, strength)) = span.forward(sample, down, config)
+            if let Some((candidate, strength)) =
+                span.forward(sample, down, config.initial_travel_direction)
                 && best.is_none_or(|(_, previous)| strength > previous)
             {
                 best = Some((candidate, strength));
@@ -156,7 +159,7 @@ impl MotionSpan {
         &self,
         sample: GnssSample,
         down: Vector3<Sensor>,
-        config: &InitializationConfig,
+        travel_direction: InitialTravelDirection,
     ) -> Option<(Vector3<Sensor>, f32)> {
         let (n0, e0) = (self.north, self.east);
         let [n1, e1, _] = sample.vel_ned_mps.into_array();
@@ -166,11 +169,10 @@ impl MotionSpan {
         let s0 = n0.hypot(e0);
         let s1 = n1.hypot(e1);
         // A short, weak speed change cannot identify the forward axis.
-        if delta < 0.6_f32.max(3. * delta_noise) || s0.max(s1) < config.min_start_speed_mps {
+        if delta < 0.6_f32.max(3. * delta_noise) || s0.max(s1) < MIN_COURSE_SPEED_MPS {
             return None;
         }
-        let (north, east) = if s0 >= config.min_start_speed_mps && s1 >= config.min_start_speed_mps
-        {
+        let (north, east) = if s0 >= MIN_COURSE_SPEED_MPS && s1 >= MIN_COURSE_SPEED_MPS {
             // The midpoint course is a local approximation. Reject spans
             // whose direction changed by more than about 30 degrees.
             if (n0 * n1 + e0 * e1) < 0.866 * s0 * s1 {
@@ -182,7 +184,7 @@ impl MotionSpan {
         } else {
             (n0, e0)
         };
-        let direction = match config.initial_travel_direction {
+        let direction = match travel_direction {
             InitialTravelDirection::Forward => 1.,
             InitialTravelDirection::Reverse => -1.,
         };

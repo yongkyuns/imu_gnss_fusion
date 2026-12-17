@@ -33,12 +33,13 @@ velocity change relative to receiver uncertainty and agreement in impulse
 magnitude. Spans with large course changes are rejected. The configured
 forward or reverse assumption gives the direction of the car's forward axis.
 The search evaluates overlapping candidate spans so a manoeuvre can cross a
-window boundary. Two non-overlapping IMU spans must agree on the axis before the initializer
-accepts the mount. Until then, the runtime exposes initialization status.
+window boundary. Two non-overlapping IMU spans must agree on the axis before
+the initializer accepts the mount. Until then, the runtime exposes initialization status.
 
 ### Seed the filter
 
-Both modes wait for a GNSS fix meeting `min_start_speed_mps` (default 1.5 m/s).
+Both modes wait for a GNSS fix meeting `min_start_speed_mps`. The default is
+**20 km/h**, approximately 5.56 m/s.
 The receiver position and velocity supply the nominal position and velocity
 at the fix epoch. Horizontal-only measurements seed vertical velocity at
 zero with its configured prior variance. Vehicle roll and pitch start at

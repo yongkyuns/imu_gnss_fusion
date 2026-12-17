@@ -161,7 +161,7 @@ outage extends from 1122.5 s to 1250 s. The first accepted fix takes effect at
 | First outage horizontal RMS | 6.14 m |
 | First outage maximum horizontal discrepancy | 18.20 m |
 
-The stop/go recording initializes at 161.0 s after slow creeping. All nine
+The stop/go recording initializes at 163.0 s after slow creeping. All nine
 default streams initialize and reach their final physical IMU epoch
 without a runtime error. The long-drive-002 recording begins in motion
 and waits for a qualifying stop for its gravity average. Its final health

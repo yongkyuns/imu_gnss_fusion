@@ -773,7 +773,7 @@ mod tests {
     #[test]
     fn synthetic_replay_with_known_mount_reports_a_flushed_solution() -> Result<()> {
         let mut data = build_synthetic_plot_data(
-            &short_scenario("accelerate 2m/s^2 for 3s"),
+            &short_scenario("accelerate 4m/s^2 for 3s"),
             VisualizerMountMode::Manual,
             FusionTuningConfig::default(),
             GnssOutageConfig::default(),

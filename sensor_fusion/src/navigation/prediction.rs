@@ -101,26 +101,6 @@ impl DynamicJacobian {
         input
     }
 
-    fn propagate_factors<const C: usize>(
-        &self,
-        prior: &ErrorMatrix,
-        white: &Matrix<6, 6>,
-        output: &mut Factor<21, C>,
-    ) {
-        let upper = prior.upper_triangular();
-        upper.premul_prefix_into(&self.position, &mut output.block_mut_at::<3, 21, 0, 0>());
-        upper.premul_prefix_into(&self.velocity, &mut output.block_mut_at::<3, 21, 3, 0>());
-        upper.premul_split_into::<3, 6, 6, 3, 12>(
-            &self.attitude,
-            &mut output.block_mut_at::<3, 21, 6, 0>(),
-        );
-        output
-            .block_mut_at::<12, 21, 9, 0>()
-            .copy_from(&prior.block_at::<12, 21, 9, 0>());
-
-        self.propagate_white(white, output);
-    }
-
     #[inline]
     fn propagate_white<const C: usize>(&self, white: &Matrix<6, 6>, output: &mut Factor<21, C>) {
         let upper = white.upper_triangular();
@@ -256,16 +236,7 @@ impl Prediction {
         self.dynamic.input_jacobian()
     }
 
-    pub(crate) fn propagate_factors<const C: usize>(
-        &self,
-        prior: &ErrorMatrix,
-        white: &Matrix<6, 6>,
-        output: &mut Factor<21, C>,
-    ) {
-        self.dynamic.propagate_factors(prior, white, output);
-    }
-
-    /// Fill the transition and sampled IMU noise into a zeroed forecast factor.
+    /// Fill the transition and sampled IMU noise into a zeroed factor.
     pub(crate) fn forecast_factors<const C: usize>(
         &self,
         white: &Matrix<6, 6>,
@@ -741,13 +712,6 @@ mod tests {
             0.01,
         )
         .unwrap();
-        let prior = ErrorMatrix::from_fn(|r, c| {
-            if r <= c {
-                0.01 * (1 + r + c) as f32
-            } else {
-                0.
-            }
-        });
         let white = Matrix::<6, 6>::from_fn(|r, c| {
             if r <= c {
                 0.02 * (1 + r + c) as f32
@@ -756,8 +720,8 @@ mod tests {
             }
         });
         let mut factor = Factor::<21, 27>::zero();
-        prediction.propagate_factors(&prior, &white, &mut factor);
-        let expected_prior = prediction.transition() * prior;
+        prediction.forecast_factors(&white, &mut factor);
+        let expected_prior = prediction.transition();
         let expected_input = prediction.input_jacobian() * white;
         for row in 0..21 {
             for col in 0..21 {
