@@ -118,13 +118,16 @@ fn production_covariance_campaign_detects_noise_mismatch() {
     })
     .unwrap();
     startup
-        .write(std::path::Path::new(
-            "../target/covariance-smoke/startup",
-        ))
+        .write(std::path::Path::new("../target/covariance-smoke/startup"))
         .unwrap();
     let case = &startup.cases[0];
     assert_eq!(case.completed_runs, 1, "{:?}", case.failures);
     assert_eq!(case.checkpoints.last().unwrap().state.valid_runs, 1);
     assert!(case.startup_events[0].events.final_navigation_available);
-    assert!(case.startup_events[0].events.initialization_epoch_s.is_some());
+    assert!(
+        case.startup_events[0]
+            .events
+            .initialization_epoch_s
+            .is_some()
+    );
 }
