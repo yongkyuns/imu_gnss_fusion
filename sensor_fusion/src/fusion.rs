@@ -200,17 +200,26 @@ impl SensorFusion {
     }
 
     pub fn process_imu(&mut self, sample: ImuSample) -> Update {
+        let ready = self.mount_ready();
+        let started = self.estimator.is_some();
+        let result = self.ingest_imu(sample);
+        self.finish(result.err(), ready, started)
+    }
+
+    /// Advance the estimator and report input or filter errors. Call
+    /// [`Self::health`] when publishing status at the caller's cadence.
+    pub fn ingest_imu(&mut self, sample: ImuSample) -> Result<(), RuntimeError> {
         let previous_epoch = self.latest_imu.map(|previous| previous.t_s);
         let previous_qualification = self.turn_qualification;
         let validity = self.profile_constraints(sample);
-        let update = self.process_imu_with_constraints(sample, validity);
+        let result = self.accept_imu(sample, validity);
         // Admission can reject a retryable packet before consuming its epoch.
         // A consumed input still contributes to qualification if a later core
         // operation fails; only unconsumed inputs restore the previous window.
         if self.latest_imu.map(|latest| latest.t_s) == previous_epoch {
             self.turn_qualification = previous_qualification;
         }
-        update
+        result
     }
 
     /// Per-aperture applicability may come from vehicle/suspension/slip status.
@@ -316,10 +325,10 @@ impl SensorFusion {
             let q_ne = anchor.q_en.inverse();
             let c_ne = q_ne.matrix();
             let c_nc = (q_ne * filter.state().car_attitude()).matrix();
-            let mut map = Matrix::<3, 21>::zeros();
-            map.block_mut_at::<3, 3, 0, 6>().copy_from(&c_ne);
-            map.block_mut_at::<3, 3, 0, 15>().copy_from(&-c_nc);
-            filter.covariance().projected_variances(&map).ok()
+            filter
+                .covariance()
+                .car_attitude_variances(&c_ne, &-c_nc)
+                .ok()
         });
         let attitude_sigma = attitude_variance.map_or(f32::INFINITY, |v| max_sigma(v.as_slice()));
         let mount_sigma = max_sigma(&variance.as_slice()[15..18]);
@@ -388,17 +397,11 @@ impl SensorFusion {
     }
 
     fn finish(
-        &mut self,
+        &self,
         error: Option<RuntimeError>,
         was_ready: bool,
         was_initialized: bool,
     ) -> Update {
-        // Rejected packets do not poison the stream. A missing physical input
-        // or a failed core step is sticky until a new valid prior is supplied.
-        // The core-step path records its exact root cause inside drain().
-        if error == Some(RuntimeError::ImuGap) && self.fault.is_none() {
-            self.fault = error;
-        }
         let health = self.health();
         let event = self.report.map_or(0, |r| {
             u32::from(r.diagnostics.rejected_mask() & 3) | if r.timing_rejected { 3 } else { 0 }
@@ -502,6 +505,8 @@ impl SensorFusion {
         let duration = previous_epoch.map(|epoch| (sample.t_s - epoch) as f32);
         if duration.is_some_and(|dt| dt > self.config.filter.max_interval_s) {
             if filter_epoch.is_some() {
+                // The next interval cannot span missing physical inputs.
+                self.fault = Some(RuntimeError::ImuGap);
                 return Err(RuntimeError::ImuGap);
             }
             self.imu = [None; IMU_CAPACITY];

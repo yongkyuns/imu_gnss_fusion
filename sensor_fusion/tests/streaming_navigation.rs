@@ -390,10 +390,7 @@ fn invalid_packet_does_not_clear_the_missing_imu_reinitialization_requirement() 
     let mut stream = SensorFusion::from_prior(config, state, prior, 0.).unwrap();
     assert_eq!(stream.process_imu(imu(0., raw)).error, None);
     assert_eq!(stream.process_imu(imu(0.01, raw)).error, None);
-    assert_eq!(
-        stream.process_imu(imu(1., raw)).error,
-        Some(RuntimeError::ImuGap)
-    );
+    assert_eq!(stream.ingest_imu(imu(1., raw)), Err(RuntimeError::ImuGap));
     assert!(!stream.health().navigation_usable);
     let mut bad = fix(0.03);
     bad.vel_ned_mps[0] = f32::NAN;

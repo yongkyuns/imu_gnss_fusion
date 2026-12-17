@@ -830,23 +830,6 @@ impl DrivingResponse {
         angular_rate_rate: Vector3::from_array([0.0; 3]),
     };
 
-    fn basis(&self) -> (ErrorState, ErrorState, ErrorState) {
-        let mut b = ErrorState::zeros();
-        let mut ab = ErrorState::zeros();
-        let mut aab = ErrorState::zeros();
-        for row in 0..3 {
-            b[9 + row] = self.bias_clock[row];
-            b[12 + row] = self.bias_clock[3 + row];
-            ab[3 + row] = self.acceleration[row];
-            ab[6 + row] = self.angular_rate[row];
-            aab[row] = self.acceleration[row];
-            aab[3 + row] = self.acceleration_rate[row];
-            aab[6 + row] = self.angular_rate_rate[row];
-        }
-        b[18] = self.bias_clock[6];
-        (b, ab, aab)
-    }
-
     fn project<const N: usize>(
         &self,
         h: &Matrix<N, 21>,
@@ -949,14 +932,22 @@ impl LatentQuadrature {
 
     fn fill_error<const C: usize>(&self, dt: f32, error: &mut Factor<21, C>) {
         for (source, response) in self.responses[..self.source_count].iter().enumerate() {
-            let (b, ab, aab) = response.basis();
             for (node, &(impulse, scale)) in self.nodes[..self.node_count].iter().enumerate() {
                 let remaining = dt - impulse;
+                let quadratic = 0.5 * remaining * remaining;
                 let column = 27 + node * self.source_count + source;
-                for row in 0..21 {
-                    error[(row, column)] = scale
-                        * (b[row] + remaining * ab[row] + 0.5 * remaining * remaining * aab[row]);
+                for axis in 0..3 {
+                    error[(axis, column)] = scale * (quadratic * response.acceleration[axis]);
+                    error[(3 + axis, column)] = scale
+                        * (remaining * response.acceleration[axis]
+                            + quadratic * response.acceleration_rate[axis]);
+                    error[(6 + axis, column)] = scale
+                        * (remaining * response.angular_rate[axis]
+                            + quadratic * response.angular_rate_rate[axis]);
+                    error[(9 + axis, column)] = scale * response.bias_clock[axis];
+                    error[(12 + axis, column)] = scale * response.bias_clock[3 + axis];
                 }
+                error[(18, column)] = scale * response.bias_clock[6];
             }
         }
     }
@@ -1010,6 +1001,23 @@ mod tests {
 
     #[test]
     fn latent_observation_projection_matches_dense_response() {
+        fn basis(response: &DrivingResponse) -> (ErrorState, ErrorState, ErrorState) {
+            let mut b = ErrorState::zeros();
+            let mut ab = ErrorState::zeros();
+            let mut aab = ErrorState::zeros();
+            for row in 0..3 {
+                b[9 + row] = response.bias_clock[row];
+                b[12 + row] = response.bias_clock[3 + row];
+                ab[3 + row] = response.acceleration[row];
+                ab[6 + row] = response.angular_rate[row];
+                aab[row] = response.acceleration[row];
+                aab[3 + row] = response.acceleration_rate[row];
+                aab[6 + row] = response.angular_rate_rate[row];
+            }
+            b[18] = response.bias_clock[6];
+            (b, ab, aab)
+        }
+
         let mut latent = LatentQuadrature {
             responses: [DrivingResponse::ZERO; 7],
             source_count: 1,
@@ -1024,7 +1032,7 @@ mod tests {
             angular_rate_rate: Vector3::new(0.3, -0.2, 0.9),
         };
         let h = Matrix::<4, 21>::from_fn(|r, c| ((r * 7 + c * 3) % 19) as f32 * 0.13 - 1.);
-        let (b, ab, aab) = latent.responses[0].basis();
+        let (b, ab, aab) = basis(&latent.responses[0]);
         for (epoch, integrated) in [(0., false), (0.008, false), (0.01, true)] {
             let mut block = ObservationBlock::<31, 2>::zero(2);
             latent.fill_block(&mut block, 1, &h, epoch, integrated);

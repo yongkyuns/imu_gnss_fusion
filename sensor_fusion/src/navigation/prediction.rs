@@ -13,7 +13,7 @@ use super::state::{
 #[allow(unused_imports)] // Tests or unified dependencies can also link std.
 use stack_algebra::Float as _;
 use stack_algebra::robotics::{
-    QuaternionNormalization, Rotation, Vector3, left_project, rotation_derivative, skew,
+    QuaternionNormalization, Rotation, Vector3, left_lift, left_project, rotation_derivative, skew,
 };
 use stack_algebra::{Factor, Matrix, MatrixWrite, Quaternion, Vector, vector};
 
@@ -279,9 +279,15 @@ impl Prediction {
         // enter through their sum with the six correction coordinates.
         for col in 0..15 {
             let (d0, dk0, de) = self.euler_direction(col);
-            let dk1 = self.derivative_euler.apply(&de);
+            let dk1 = self.derivative_euler.apply(&de, col);
             let dr = Vector::from_fn(|i, _| d0[i] + (offset - beta) * dk0[i] + beta * dk1[i]);
-            let tangent = project_dynamics(state, normalization, dr);
+            let tangent = if DynamicJacobian::attitude_column(col).is_some() {
+                project_dynamics(state, normalization, dr)
+            } else {
+                let mut tangent = Vector::<9>::zeros();
+                *tangent.segment_mut_at::<6, 0>() = *dr.segment_at::<6, 0>();
+                tangent
+            };
             if !tangent.iter().all(|x| x.is_finite()) {
                 return Err(ModelError::InvalidState);
             }
@@ -375,13 +381,28 @@ impl Prediction {
         }
         for col in 0..15 {
             let (_, _, de) = self.euler_direction(col);
-            let stage_error = self.euler.project(&de);
+            let attitude = if DynamicJacobian::attitude_column(col).is_some() {
+                left_project(
+                    self.euler.q_es.quaternion(),
+                    Quaternion::from_coefficients(*de.segment_at::<4, 6>()),
+                )
+            } else {
+                Vector::zeros()
+            };
             for r in 0..4 {
                 if !active[r] {
                     continue;
                 }
-                let h1 = (0..9).map(|i| m1.h[(r, i)] * stage_error[i]).sum::<f32>()
-                    + if col >= 9 { m1.h[(r, col)] } else { 0. };
+                let mut h1 = 0.0;
+                for i in 0..6 {
+                    h1 += m1.h[(r, i)] * de[i];
+                }
+                for i in 0..3 {
+                    h1 += m1.h[(r, i + 6)] * attitude[i];
+                }
+                if col >= 9 {
+                    h1 += m1.h[(r, col)];
+                }
                 result.h[(r, col)] = 0.5 * self.dt * (m0.h[(r, col)] + h1);
             }
         }
@@ -439,18 +460,29 @@ impl Prediction {
         &self,
         column: usize,
     ) -> (StoredDirection, StoredDerivative, StoredDirection) {
-        let mut e = Vector::zeros();
-        e[column] = 1.;
-        let d0 = self.start.lift(&e);
-        let dk0 = self.derivative_start.apply(&d0);
+        let mut d0 = StoredDirection::zeros();
+        match column {
+            0..=5 => d0[column] = 1.0,
+            6..=8 => {
+                let mut axis = Vector::<3>::zeros();
+                axis[column - 6] = 1.0;
+                *d0.segment_mut_at::<4, 6>() =
+                    left_lift(self.start.q_es.quaternion(), &axis).into_coefficients();
+            }
+            _ => d0[column + 1] = 1.0,
+        }
+        let dk0 = self.derivative_start.apply_basis(&d0, column);
         let mut de = d0;
         for i in 0..10 {
             de[i] += self.dt * dk0[i];
         }
-        let dq = self
-            .euler_normalization
-            .apply(Quaternion::from_coefficients(*de.segment_at::<4, 6>()));
-        *de.segment_mut_at::<4, 6>() = dq.into_coefficients();
+        // Neither position, velocity nor accelerometer bias moves attitude.
+        if DynamicJacobian::attitude_column(column).is_some() {
+            let dq = self
+                .euler_normalization
+                .apply(Quaternion::from_coefficients(*de.segment_at::<4, 6>()));
+            *de.segment_mut_at::<4, 6>() = dq.into_coefficients();
+        }
         (d0, dk0, de)
     }
 }
@@ -547,25 +579,54 @@ impl DynamicsDerivative {
         *dynamics.segment_mut_at::<4, 6>() = ((qw - eq) * 0.5).into_coefficients();
         (derivative, dynamics)
     }
-    fn apply(&self, d: &StoredDirection) -> StoredDerivative {
+    fn apply_basis(&self, d: &StoredDirection, column: usize) -> StoredDerivative {
+        // The first stage starts from a single error coordinate. Its lifted
+        // directions occupy one block, including the four quaternion entries.
+        let mut out = StoredDerivative::zeros();
+        let acceleration = match column {
+            0..=2 => Vector::from_fn(|i, _| self.gamma[(i, column)]),
+            3..=5 => {
+                let velocity = *d.segment_at::<3, 3>();
+                *out.segment_mut_at::<3, 0>() = velocity;
+                -EARTH_RATE.as_vector().cross(&velocity) * 2.0
+            }
+            6..=8 => self.jc * *d.segment_at::<4, 6>(),
+            9..=11 => Vector::from_fn(|i, _| self.c[(i, column - 9)]),
+            _ => Vector::zeros(),
+        };
+        *out.segment_mut_at::<3, 3>() = acceleration;
+        if DynamicJacobian::attitude_column(column).is_some() {
+            *out.segment_mut_at::<4, 6>() = self.attitude_derivative(d);
+        }
+        out
+    }
+
+    fn apply(&self, d: &StoredDirection, column: usize) -> StoredDerivative {
         let mut out = StoredDerivative::zeros();
         // Small values keep these fixed-size products inlined in Cortex-M builds.
         let position = *d.segment_at::<3, 0>();
         let velocity = *d.segment_at::<3, 3>();
-        let attitude = *d.segment_at::<4, 6>();
-        let force = *d.segment_at::<3, 10>();
-        let acceleration = self.gamma * position - EARTH_RATE.as_vector().cross(&velocity) * 2.
-            + self.c * force
-            + self.jc * attitude;
+        let mut acceleration =
+            self.gamma * position - EARTH_RATE.as_vector().cross(&velocity) * 2.0;
+        if (9..=11).contains(&column) {
+            acceleration += Vector::from_fn(|i, _| self.c[(i, column - 9)]);
+        }
+        if DynamicJacobian::attitude_column(column).is_some() {
+            acceleration += self.jc * *d.segment_at::<4, 6>();
+            *out.segment_mut_at::<4, 6>() = self.attitude_derivative(d);
+        }
         *out.segment_mut_at::<3, 0>() = velocity;
         *out.segment_mut_at::<3, 3>() = acceleration;
-        let dq = Quaternion::from_coefficients(attitude);
+        out
+    }
+
+    fn attitude_derivative(&self, d: &StoredDirection) -> Vector<4> {
+        let dq = Quaternion::from_coefficients(*d.segment_at::<4, 6>());
         let dw = Quaternion::new(0., d[13], d[14], d[15]);
         let qdw = self.q * dw;
         let dqw = dq * Quaternion::new(0., self.w.x, self.w.y, self.w.z);
         let eq = Quaternion::new(0., EARTH_RATE.x, EARTH_RATE.y, EARTH_RATE.z) * dq;
-        *out.segment_mut_at::<4, 6>() = ((qdw + dqw - eq) * 0.5).into_coefficients();
-        out
+        ((qdw + dqw - eq) * 0.5).into_coefficients()
     }
 }
 

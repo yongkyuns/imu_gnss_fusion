@@ -1,8 +1,8 @@
 //! The nominal state and its OAN left-error coordinates.
 
 use super::geodetic::{Car, Ecef, Position, Sensor};
-use stack_algebra::robotics::{Rotation, Vector3, left_jacobian, left_lift, left_project};
-use stack_algebra::{Matrix, Quaternion, Vector};
+use stack_algebra::robotics::{Rotation, Vector3, left_jacobian};
+use stack_algebra::{Matrix, Vector};
 
 pub const ERROR_DIM: usize = 21;
 pub const NOMINAL_DIM: usize = 23;
@@ -153,28 +153,6 @@ impl NominalState {
         s.validate()?;
         Ok(s)
     }
-    pub(crate) fn lift(&self, e: &ErrorState) -> StoredDirection {
-        let q = left_lift(self.q_es.quaternion(), e.segment_at::<3, 6>());
-        let m = left_lift(self.q_cs.quaternion(), e.segment_at::<3, 15>());
-        Vector::from_array([
-            e[0], e[1], e[2], e[3], e[4], e[5], q[0], q[1], q[2], q[3], e[9], e[10], e[11], e[12],
-            e[13], e[14], m[0], m[1], m[2], m[3], e[18], e[19], e[20],
-        ])
-    }
-    pub(crate) fn project(&self, d: &StoredDirection) -> ErrorState {
-        let q = left_project(
-            self.q_es.quaternion(),
-            Quaternion::from_coefficients(*d.segment_at::<4, 6>()),
-        );
-        let m = left_project(
-            self.q_cs.quaternion(),
-            Quaternion::from_coefficients(*d.segment_at::<4, 16>()),
-        );
-        Vector::from_array([
-            d[0], d[1], d[2], d[3], d[4], d[5], q[0], q[1], q[2], d[10], d[11], d[12], d[13],
-            d[14], d[15], m[0], m[1], m[2], d[20], d[21], d[22],
-        ])
-    }
 }
 
 /// Full rotation-chart reset for both attitude and mounting corrections.
@@ -196,15 +174,23 @@ pub fn reset_jacobian(correction: &ErrorState) -> ErrorMatrix {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use stack_algebra::robotics::{left_lift, left_project};
+
     #[test]
-    fn state_coordinates_lift_and_project_are_inverse() {
+    fn attitude_and_mount_use_the_left_rotation_chart() {
         let mut a = [0.; 23];
         a[0] = 6_378_137.;
         a[6] = 1.;
         a[16] = 1.;
         let s = NominalState::from_array(a).unwrap();
-        let e = Vector::from_fn(|i, _| 0.01 * (i as f32 - 10.));
-        assert_eq!(s.project(&s.lift(&e)), e);
+        let attitude = Vector::from_array([0.01, -0.06, 0.13]);
+        let mount = Vector::from_array([0.05, -0.11, 0.08]);
+        for (q, direction) in [
+            (s.q_es.quaternion(), attitude),
+            (s.q_cs.quaternion(), mount),
+        ] {
+            assert_eq!(left_project(q, left_lift(q, &direction)), direction);
+        }
         assert_eq!(s.inject(&Vector::zeros()).unwrap(), s);
         let mut dx = Vector::zeros();
         dx[15] = 0.2;
