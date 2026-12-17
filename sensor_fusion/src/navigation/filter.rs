@@ -243,6 +243,38 @@ impl NavigationFilter {
         prior: Udu<21>,
         epoch_s: f64,
     ) -> Result<Self, FilterError> {
+        Self::with_covariance(
+            config,
+            state,
+            DenseCovariance(prior.to_covariance()),
+            epoch_s,
+        )
+    }
+
+    pub(crate) fn with_diagonal_prior(
+        config: FilterConfig,
+        state: NominalState,
+        variances: Vector<21>,
+        epoch_s: f64,
+    ) -> Result<Self, FilterError> {
+        for &variance in variances.as_slice() {
+            if !variance.is_finite() {
+                return Err(NumericalError::NonFinite.into());
+            }
+            if variance < 0. {
+                return Err(NumericalError::NegativeVariance.into());
+            }
+        }
+        let covariance = DenseCovariance(Matrix::from_diagonal(variances.into_array()));
+        Self::with_covariance(config, state, covariance, epoch_s)
+    }
+
+    fn with_covariance(
+        config: FilterConfig,
+        state: NominalState,
+        covariance: DenseCovariance,
+        epoch_s: f64,
+    ) -> Result<Self, FilterError> {
         config.validate().map_err(FilterError::Config)?;
         state.validate()?;
         if !epoch_s.is_finite() {
@@ -251,7 +283,7 @@ impl NavigationFilter {
         Ok(Self {
             config,
             state,
-            covariance: DenseCovariance(prior.to_covariance()),
+            covariance,
             pending_covariance: None,
             epoch_s,
             phase: Phase::CoarseAlignment,
@@ -556,10 +588,9 @@ impl NavigationFilter {
     ) -> Result<DenseCorrection, FilterError> {
         let mut update =
             DenseConditioner::<C>::new(self.config.calibration.considered(), covariance);
-        let prior = Matrix::<21, 21>::eye();
         let white = self.config.noise.imu.factor();
         let mean_scale = 1.0 / measured_aperture_s.sqrt();
-        prediction.propagate_factors(&prior, &white, &mut update.error);
+        prediction.forecast_factors(&white, &mut update.error);
         scale_sample_noise(&mut update.error, mean_scale);
         let midpoint = prediction.state_at(prediction.dt * 0.5)?;
         let latent = LatentQuadrature::new(prediction, &midpoint, &self.config, gnss_offset);
@@ -607,7 +638,7 @@ impl NavigationFilter {
                 observations.constraints,
             )?;
         }
-        Ok(update.finish()?)
+        Ok(update.finish(rear_column)?)
     }
 
     // The receiver model is evaluated once. Build and gate one physical block
@@ -834,21 +865,29 @@ impl DrivingResponse {
         angular_rate_rate: Vector3::from_array([0.0; 3]),
     };
 
-    fn basis(&self) -> (ErrorState, ErrorState, ErrorState) {
-        let mut b = ErrorState::zeros();
-        let mut ab = ErrorState::zeros();
-        let mut aab = ErrorState::zeros();
-        for row in 0..3 {
-            b[9 + row] = self.bias_clock[row];
-            b[12 + row] = self.bias_clock[3 + row];
-            ab[3 + row] = self.acceleration[row];
-            ab[6 + row] = self.angular_rate[row];
-            aab[row] = self.acceleration[row];
-            aab[3 + row] = self.acceleration_rate[row];
-            aab[6 + row] = self.angular_rate_rate[row];
+    fn project<const N: usize>(
+        &self,
+        h: &Matrix<N, 21>,
+        row: usize,
+        include_quadratic: bool,
+    ) -> [f32; 3] {
+        // Only the nonzero blocks of B, AB and A²B can contribute.
+        let mut constant = h[(row, 18)] * self.bias_clock[6];
+        let mut linear = 0.;
+        let mut quadratic = 0.;
+        for axis in 0..3 {
+            let velocity = h[(row, 3 + axis)];
+            let attitude = h[(row, 6 + axis)];
+            constant += h[(row, 9 + axis)] * self.bias_clock[axis]
+                + h[(row, 12 + axis)] * self.bias_clock[3 + axis];
+            linear += velocity * self.acceleration[axis] + attitude * self.angular_rate[axis];
+            if include_quadratic {
+                quadratic += h[(row, axis)] * self.acceleration[axis]
+                    + velocity * self.acceleration_rate[axis]
+                    + attitude * self.angular_rate_rate[axis];
+            }
         }
-        b[18] = self.bias_clock[6];
-        (b, ab, aab)
+        [constant, linear, quadratic]
     }
 }
 
@@ -928,14 +967,22 @@ impl LatentQuadrature {
 
     fn fill_error<const C: usize>(&self, dt: f32, error: &mut Factor<21, C>) {
         for (source, response) in self.responses[..self.source_count].iter().enumerate() {
-            let (b, ab, aab) = response.basis();
             for (node, &(impulse, scale)) in self.nodes[..self.node_count].iter().enumerate() {
                 let remaining = dt - impulse;
+                let quadratic = 0.5 * remaining * remaining;
                 let column = 27 + node * self.source_count + source;
-                for row in 0..21 {
-                    error[(row, column)] = scale
-                        * (b[row] + remaining * ab[row] + 0.5 * remaining * remaining * aab[row]);
+                for axis in 0..3 {
+                    error[(axis, column)] = scale * (quadratic * response.acceleration[axis]);
+                    error[(3 + axis, column)] = scale
+                        * (remaining * response.acceleration[axis]
+                            + quadratic * response.acceleration_rate[axis]);
+                    error[(6 + axis, column)] = scale
+                        * (remaining * response.angular_rate[axis]
+                            + quadratic * response.angular_rate_rate[axis]);
+                    error[(9 + axis, column)] = scale * response.bias_clock[axis];
+                    error[(12 + axis, column)] = scale * response.bias_clock[3 + axis];
                 }
+                error[(18, column)] = scale * response.bias_clock[6];
             }
         }
     }
@@ -948,22 +995,35 @@ impl LatentQuadrature {
         epoch: f32,
         integrated: bool,
     ) {
+        // GNSS sees only nodes before its capture epoch. A vehicle
+        // constraint integrates the response up to the aperture end.
+        let mut weights = [([0.; 3], 0.); 4];
+        let mut nodes = 0;
+        for &(impulse, scale) in &self.nodes[..self.node_count] {
+            if impulse > epoch {
+                break;
+            }
+            let span = epoch - impulse;
+            let half_span_squared = 0.5 * span * span;
+            let coefficients = if integrated {
+                [span, half_span_squared, 0.]
+            } else {
+                [1., span, half_span_squared]
+            };
+            weights[nodes] = (coefficients, scale);
+            nodes += 1;
+        }
+        if nodes == 0 {
+            return;
+        }
+
         for (source, response) in self.responses[..self.source_count].iter().enumerate() {
-            let (b, ab, aab) = response.basis();
-            for (node, &(impulse, scale)) in self.nodes[..self.node_count].iter().enumerate() {
-                if impulse > epoch {
-                    continue;
-                }
-                let span = epoch - impulse;
-                let column = 27 + node * self.source_count + source;
-                let direction = if integrated {
-                    ErrorState::from_fn(|k, _| span * b[k] + 0.5 * span * span * ab[k])
-                } else {
-                    ErrorState::from_fn(|k, _| b[k] + span * ab[k] + 0.5 * span * span * aab[k])
-                };
-                for row in 0..block.rows {
-                    let observation = h.block::<1, 21>(first + row, 0).expect("observation axis");
-                    block.factor[(row, column)] = scale * (observation * direction)[0];
+            for row in 0..block.rows {
+                let [constant, linear, quadratic] = response.project(h, first + row, !integrated);
+                let destination = block.factor.row_mut(row);
+                for (node, &([w0, w1, w2], scale)) in weights[..nodes].iter().enumerate() {
+                    let column = 27 + node * self.source_count + source;
+                    destination[column] = scale * (w0 * constant + w1 * linear + w2 * quadratic);
                 }
             }
         }
@@ -973,6 +1033,62 @@ impl LatentQuadrature {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn latent_observation_projection_matches_dense_response() {
+        fn basis(response: &DrivingResponse) -> (ErrorState, ErrorState, ErrorState) {
+            let mut b = ErrorState::zeros();
+            let mut ab = ErrorState::zeros();
+            let mut aab = ErrorState::zeros();
+            for row in 0..3 {
+                b[9 + row] = response.bias_clock[row];
+                b[12 + row] = response.bias_clock[3 + row];
+                ab[3 + row] = response.acceleration[row];
+                ab[6 + row] = response.angular_rate[row];
+                aab[row] = response.acceleration[row];
+                aab[3 + row] = response.acceleration_rate[row];
+                aab[6 + row] = response.angular_rate_rate[row];
+            }
+            b[18] = response.bias_clock[6];
+            (b, ab, aab)
+        }
+
+        let mut latent = LatentQuadrature {
+            responses: [DrivingResponse::ZERO; 7],
+            source_count: 1,
+            nodes: [(0.001, 0.08), (0.004, 0.03), (0.007, 0.045), (0.009, 0.028)],
+            node_count: 4,
+        };
+        latent.responses[0] = DrivingResponse {
+            bias_clock: Vector::from_array([0.2, -0.1, 0.3, -0.4, 0.5, 0.6, 0.7]),
+            acceleration: Vector3::new(0.1, -0.5, 0.2),
+            angular_rate: Vector3::new(-0.3, 0.4, 0.8),
+            acceleration_rate: Vector3::new(0.4, 0.2, -0.6),
+            angular_rate_rate: Vector3::new(0.3, -0.2, 0.9),
+        };
+        let h = Matrix::<4, 21>::from_fn(|r, c| ((r * 7 + c * 3) % 19) as f32 * 0.13 - 1.);
+        let (b, ab, aab) = basis(&latent.responses[0]);
+        for (epoch, integrated) in [(0., false), (0.008, false), (0.01, true)] {
+            let mut block = ObservationBlock::<31, 2>::zero(2);
+            latent.fill_block(&mut block, 1, &h, epoch, integrated);
+            for (node, &(impulse, scale)) in latent.nodes.iter().enumerate() {
+                for row in 0..2 {
+                    let expected = if impulse > epoch {
+                        0.
+                    } else {
+                        let span = epoch - impulse;
+                        let direction = if integrated {
+                            b * span + ab * (0.5 * span * span)
+                        } else {
+                            b + ab * span + aab * (0.5 * span * span)
+                        };
+                        scale * (h.block::<1, 21>(1 + row, 0).unwrap() * direction)[0]
+                    };
+                    assert!((block.factor[(row, 27 + node)] - expected).abs() < 2e-8);
+                }
+            }
+        }
+    }
 
     #[test]
     fn velocity_projection_preserves_ecef_and_selects_observed_rows() {

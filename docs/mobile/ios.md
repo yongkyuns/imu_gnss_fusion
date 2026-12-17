@@ -37,22 +37,14 @@ for sources that provide one; see [](../api-and-conventions.md).
 
 ## Startup and lifecycle
 
-Automatic bootstrap first requires qualified stationary data, then informative
-IMU/GNSS velocity changes to determine sensor yaw. It supports arbitrary fixed
-sensor orientation, including an inverted installation. The initial direction
-of vehicle travel must match the configured forward/reverse assumption. The
-receiver course at rest is not a heading observation. A trip that begins moving
-without a gravity qualification interval needs a supplied prior. Mounting must
-remain rigid during acquisition and subsequent navigation.
+Unknown mounting uses a stationary gravity average followed by informative
+IMU/GNSS motion. A supplied sensor-to-car rotation skips coarse acquisition.
+Both paths start navigation from a GNSS fix at sufficient horizontal speed.
+An inverted sensor is supported under the same rigid-mount and
+travel-direction assumptions. See [initialization](../algorithms/initialization.md).
 
-The alignment snapshot exposes the current `tiltReady` and `yawReady` criteria
-separately. Both must pass together to complete coarse alignment. `coarseReady`
-records that completion and remains true, while the current criteria can later
-change as uncertainty changes. `navigationUsable` is a separate health result.
-Gravity supplies the initial sensor tilt, while qualified gyro-turn
-observations refine mounting tilt after startup. Follow the same
-[initialization rules](../algorithms/initialization.md) in Swift presentation as
-in the Rust runtime.
+The alignment snapshot exposes startup mount qualification separately from
+`navigationUsable`, which describes the current navigation estimate.
 
 Use the runtime's error and usability fields to decide whether to display
 navigation. A stream-end call flushes queued intervals. It does not justify

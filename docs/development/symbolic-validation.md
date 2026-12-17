@@ -48,38 +48,13 @@ posterior variance 0.488, despite its zero direct observation sensitivity.
 Explicitly considering the first coordinate instead preserves its unit marginal
 variance. An independent third coordinate keeps its variance of 2.
 
-### Global gravity and motion acquisition
+### Mount acquisition and the GNSS seed
 
-`motion_alignment.py` independently differentiates the two-vector rotation
-used before the local navigation state exists. Eight orientations, including
-inverted and oblique installations, contribute 456 committed scalar reference
-values. A separate SciPy two-vector solution checks the rotation and its
-derivatives. Twelve preintegration cases compare the analytic direction maps
-with numerical derivatives.
-
-A deterministic 40,000-sample nonlinear Monte Carlo experiment checks the
-joint initialization covariance. It retains correlated quiet force/gyro noise,
-both receiver velocities, IMU corrections, clock uncertainty and finite car
-tilt uncertainty. The terminal receiver velocity supplies velocity, sensor yaw
-and mounting yaw through the same noise columns. Copying that velocity into an
-independent course source produces a different covariance and is explicitly
-checked as an incorrect alternative. This experiment uses constant input and
-zero Earth rate; it is not a statistical validation of every startup trajectory.
-
-Production scenarios additionally exercise Earth rotation, nonzero lever
-geometry, repeated velocity-span restarts, the original quiet epoch and an
-observation inside an IMU aperture. Tests retain the shared aperture noise
-through its remainder and prevent later correction/clock drift from modifying
-earlier gravity or receiver inputs. Rest and constant velocity must not produce
-a falsely precise heading. The stationary path for a supplied local prior is
-tested separately from global automatic acquisition.
-
-An additional independent finite-difference check covers the finite Earth-rate
-rotation transport with fixed nominal preintegration sensitivities. It checks
-six direction columns at four elapsed times and rejects the earlier expression
-that omitted that transport. This checks that formula; complete independent
-Rust-versus-reference agreement for the Earth-coupled implicit acquisition
-covariance remains outside the current fixture.
+Streaming tests check a supplied mount, stationary data with unknown yaw,
+and acquisition of an inverted mount during forward acceleration. The
+fixture compares the initial attitude to analytic truth and checks that both
+modes use the configured diagonal covariance and zero initial corrections.
+The recorded test below evaluates the same default startup on measured data.
 
 ## Theoretical comparisons
 
@@ -172,101 +147,25 @@ turn-derived mounting information, sustained planar rotation to produce useful
 tilt information, and a rejected position block to remain visible in health
 when velocity and later IMU updates are accepted.
 
-### Measured default results
+### Default startup results
 
-The numerical results and plots in this section were recorded with the startup
-fix in [revision `97a8290`](https://github.com/yongkyuns/imu_gnss_fusion/commit/97a82901187b2be75c3025cdab1dcc155522e341).
-They are retained as a historical comparison. Later algebra, covariance,
-readiness, and constraint-cadence changes can alter exact values and completion times. Run the
-recorded-data command in [Testing](../testing.md) for the current checkout;
-the owning tests define its acceptance bounds. In particular, current
-[coarse-alignment completion](../algorithms/initialization.md) requires
-independent tilt and yaw readiness.
-
-The covered-parking default replay initializes at **121.500 s**, reaches the
-configured mounting readiness criteria at **124.726 s**, and completes at
-2148.694 s. Its initial accelerometer correction is zero, with the declared
-uncertainty retained. The previous startup attempted a local correction around
-an almost inverted identity prior and produced a vertical accelerometer
-correction of approximately −13.3 m/s²; that was an invalid orientation
-acquisition, not a plausible sensor calibration.
+The covered-parking recording initializes at 195.0 s. Its first receiver
+outage extends from 1122.5 s to 1250 s. The first accepted fix takes effect at
+1250.487 s. Discrepancies below are relative to the recorded reference.
 
 | Covered parking comparison | Result |
 | --- | ---: |
-| Horizontal position RMS, 300–1122.5 s | 1.438 m |
-| Vertical position RMS, 300–1122.5 s | 2.220 m |
-| 3D velocity RMS, 300–1122.5 s | 0.443 m/s |
-| Moving car-attitude RMS in that interval | 1.699° |
-| Moving car-heading RMS in that interval | 1.192° |
-| First outage horizontal RMS, 1122.5–1250 s | 6.357 m |
-| First outage maximum horizontal discrepancy | 19.153 m |
-| Last compared horizontal discrepancy before first recovery | 17.652 m |
-| First accepted receiver fix after that outage | 1250.487 s |
-| Maximum final 60-second mounting-tilt discrepancy | 0.633° |
+| Horizontal position RMS, 300–1122.5 s | 1.43 m |
+| Vertical position RMS, 300–1122.5 s | 2.29 m |
+| 3D velocity RMS, 300–1122.5 s | 0.44 m |
+| First outage horizontal RMS | 6.14 m |
+| First outage maximum horizontal discrepancy | 18.20 m |
 
-The test compares every retained raw input and approximately one navigation
-sample per second against the nearest valid reference. The plotted survey uses
-interpolated reference positions and therefore differs slightly at individual
-points. The full recording also contains a second outage: its maximum
-horizontal discrepancy over the complete run is approximately **26.4 m**.
-
-```{figure} ../_static/validation/covered-parking-tracking.png
-:alt: Previous startup divergence and corrected default tracking throughout the covered parking recording.
-
-Default startup and full-recording position/velocity comparisons. Shaded
-intervals mark GNSS outages. Reference outputs are evaluation data only.
-```
-
-```{figure} ../_static/validation/covered-parking-outage.png
-:alt: Navigation and recorded reference paths during the first covered parking GNSS outage and recovery.
-
-First outage and recovery in a local horizontal plane. The orange portion is
-navigation without GNSS, using the same configuration as the rest of the drive.
-```
-
-The stop/go default replay initializes at **162.006 s** after the creeping
-interval and reaches mounting readiness at **180.187 s**. From 200 s onward,
-horizontal position RMS is **1.073 m**, 3D velocity RMS is **0.291 m/s**, and
-moving heading RMS is **1.364°**. It accepts all 655 post-initialization position
-and velocity blocks, and its maximum final-window mounting-tilt discrepancy
-is **1.677°**.
-
-All nine default streams initialize and reach their final physical IMU epoch
-without a runtime error. The broader survey below compares samples after the
-first 30 seconds of initialized navigation; these are descriptive measurements,
-not uniform accuracy acceptance bounds. Position and velocity discrepancies
-include outages. Mounting tilt is the maximum over the final 60 seconds.
-
-| Recording | Initialization, s | Horizontal RMS, m | Velocity RMS, m/s | Final-window tilt, degrees | Final health |
-| --- | ---: | ---: | ---: | ---: | --- |
-| `urban-short-turn-loop-nominal-001` | 14.924 | 4.063 | 2.401 | 1.450 | Running |
-| `urban-short-turn-loop-nominal-002` | 6.481 | 0.655 | 0.265 | 0.566 | Running |
-| `urban-long-turn-loop-nominal-001` | 11.000 | 1.035 | 0.359 | 2.329 | Running |
-| `urban-mixed-turns-nominal-001` | 32.810 | 1.945 | 0.712 | 1.353 | Running |
-| `parking-lot-figure8-nominal-001` | 19.350 | 2.645 | 1.231 | 0.160 | Running |
-| `urban-stop-go-large-mount-001` | 162.006 | 1.061 | 0.289 | 1.677 | Running |
-| `mixed-road-long-drive-large-mount-001` | 11.005 | 0.864 | 0.189 | 1.983 | Running |
-| `mixed-road-long-drive-large-mount-002` | 454.464 | 5.872 | 0.454 | 1.411 | Degraded |
-| `covered-parking-urban-drive-gnss-outage-001` | 121.500 | 3.093 | 0.537 | 0.614 | Running |
-
-The long-drive-002 recording begins already moving at approximately 26.4 m/s.
-Automatic gravity acquisition waits for a qualifying stop; a supplied prior is
-required to navigate its initial moving segment. Later, receiver position and
-velocity become inconsistent: from 2347.958 to 2359.958 s, reported altitude
-rises approximately 12.45 m while integrating receiver vertical velocity
-predicts a descent of approximately 0.89 m. Position rejection therefore
-persists even while velocity updates continue. The final status correctly
-retains that rejection warning; the runtime does not silently reset or loosen
-gates. Recovery from such persistent receiver inconsistency remains a separate
-accuracy/robustness limitation.
-
-Reference agreement also has limits. Around 70 s in short-loop-001, raw receiver
-course and navigation are near −116°, while the reference car heading is near
-+77°. The figure-eight comparison has approximately 13.9° moving-heading RMS
-disagreement while the rear-distance estimate is about 1.75 m. Tight-turn
-geometry and reference conventions need further characterization before those
-comparisons support a full car-heading accuracy claim. Completing a stream or
-reporting `Running` does not resolve those physical ambiguities.
+The stop/go recording initializes at 163.0 s after slow creeping. All nine
+default streams initialize and reach their final physical IMU epoch
+without a runtime error. The long-drive-002 recording begins in motion
+and waits for a qualifying stop for its gravity average. Its final health
+retains a receiver rejection warning.
 
 ## Recorded local-prior regression
 

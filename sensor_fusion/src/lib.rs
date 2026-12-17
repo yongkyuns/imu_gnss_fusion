@@ -22,6 +22,7 @@ compile_error!("select the default `std` math backend or explicitly enable `port
 pub mod diagnostics;
 mod fusion;
 mod fusion_types;
+mod mount_alignment;
 pub mod navigation;
 
 pub use diagnostics::*;

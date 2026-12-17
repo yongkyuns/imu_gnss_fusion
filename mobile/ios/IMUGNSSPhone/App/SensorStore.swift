@@ -89,7 +89,6 @@ final class SensorStore: NSObject, ObservableObject {
     @Published var harshBehaviorPreset: HarshBehaviorPreset = HarshBehaviorPresetDefaults.load()
     @Published var eventAudioSettings: EventAudioSettings = EventAudioSettingsDefaults.load()
     @Published var mountMemorySettings: MountMemorySettings = MountMemoryDefaults.load()
-    @Published var initialHeadingDegrees: Double?
     @Published var streamHealth: StreamHealth = .starting
     @Published var fusionProfiling: FusionProfilingSnapshot = .empty
     @Published var appResourceUsage: AppResourceUsageSnapshot = .empty
@@ -204,7 +203,7 @@ final class SensorStore: NSObject, ObservableObject {
         recordingQueue.qualityOfService = .utility
         recordingQueue.maxConcurrentOperationCount = 1
 
-        resetFusionEngineState(using: mountMemorySettings, headingPriorRad: initialHeadingDegrees.map { $0 * .pi / 180.0 })
+        resetFusionEngineState(using: mountMemorySettings)
         fusionEngineConfigured = true
         fusionEngine.setHarshBehaviorPreset(harshBehaviorPreset)
         settingsControls.bind(sensorStore: self)
@@ -295,10 +294,9 @@ final class SensorStore: NSObject, ObservableObject {
         if resetFusion || !fusionEngineConfigured {
             fusionEngineConfigured = true
             let mountSettings = mountMemorySettings
-            let headingPriorRad = initialHeadingDegrees.map { $0 * .pi / 180.0 }
             fusionQueue.addOperation { [weak self] in
                 guard let self, self.isCurrentGeneration(generation) else { return }
-                self.resetFusionEngineState(using: mountSettings, headingPriorRad: headingPriorRad)
+                self.resetFusionEngineState(using: mountSettings)
             }
         }
 
@@ -619,11 +617,6 @@ final class SensorStore: NSObject, ObservableObject {
         }
     }
 
-    func setInitialHeadingDegrees(_ degrees: Double?) {
-        if let degrees, !degrees.isFinite || !(0.0..<360.0).contains(degrees) { return }
-        initialHeadingDegrees = degrees
-        publishSettingsState()
-    }
 
     func setMountMemoryEnabled(_ isEnabled: Bool) {
         guard mountMemorySettings.isEnabled != isEnabled else { return }
@@ -843,10 +836,9 @@ final class SensorStore: NSObject, ObservableObject {
             fusionEngineConfigured = true
             let generation = currentStreamGeneration()
             let mountSettings = mountMemorySettings
-            let headingPriorRad = initialHeadingDegrees.map { $0 * .pi / 180.0 }
             fusionQueue.addOperation { [weak self] in
                 guard let self, self.isCurrentGeneration(generation) else { return }
-                self.resetFusionEngineState(using: mountSettings, headingPriorRad: headingPriorRad)
+                self.resetFusionEngineState(using: mountSettings)
             }
         }
     }
@@ -1333,7 +1325,6 @@ final class SensorStore: NSObject, ObservableObject {
                 harshBehaviorPreset: harshBehaviorPreset,
                 eventAudioSettings: eventAudioSettings,
                 mountMemorySettings: mountMemorySettings,
-                initialHeadingDegrees: initialHeadingDegrees,
                 isRecording: isRecording,
                 savedSessionCount: recordedSessions.count
             )
@@ -1712,16 +1703,15 @@ extension SensorStore: CLLocationManagerDelegate {
         publishFusionResult(result, sampleDate: sampleDate)
     }
 
-    private func resetFusionEngineState(using mountSettings: MountMemorySettings, headingPriorRad: Double?) {
+    private func resetFusionEngineState(using mountSettings: MountMemorySettings) {
         lastFusionImuSampleDate = nil
         lastRoadEventNavigationDate = nil
         fusionImuHistory.removeAll(keepingCapacity: true)
         lastFusionProfilingPublishTS = nil
         fusionProfiler.reset()
         if let savedMount = mountSettings.savedCalibration, mountSettings.isEnabled {
-            fusionEngine.resetNavigationManual(qCS: savedMount.qCS, headingPriorRad: headingPriorRad)
+            fusionEngine.resetNavigationManual(qCS: savedMount.qCS)
         } else {
-            fusionEngine.resetNavigationAuto(headingPriorRad: headingPriorRad)
         }
     }
 

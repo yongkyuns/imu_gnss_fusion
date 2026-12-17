@@ -15,8 +15,7 @@ fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn _start() -> ! {
-    let mut config = Config::default();
-    config.initialization.heading_prior_rad = Some(black_box(0.0));
+    let config = Config::default();
     let mut fusion = SensorFusion::with_config(black_box(config)).unwrap();
     let mut t = 0.0_f64;
     let mut tick = 0_u32;

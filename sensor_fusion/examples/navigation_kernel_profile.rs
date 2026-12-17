@@ -6,17 +6,12 @@
 //! runs and their median. The gain-reporting conditioning API is measured here;
 //! the runtime filter omits that unused gain and performs its reset in one factor.
 
-use sensor_fusion::Config;
 use sensor_fusion::navigation::covariance::{Factor, Udu};
 use sensor_fusion::navigation::estimation::{self, JointFactor, MeasurementKind};
-use sensor_fusion::navigation::geodetic::{Position, Vector, Vector3};
-use sensor_fusion::navigation::initialization::alignment::MotionAlignment;
+use sensor_fusion::navigation::geodetic::{Vector, Vector3};
 use sensor_fusion::navigation::measurement::Geometry;
 use sensor_fusion::navigation::prediction::{ImuInput, Prediction};
 use sensor_fusion::navigation::state::{NominalState, reset_jacobian};
-use sensor_fusion::navigation::{
-    GnssObservation, ImuInterval, MeasurementCovariance, VelocityProjection,
-};
 use std::hint::black_box;
 use std::time::Instant;
 
@@ -102,37 +97,6 @@ fn main() {
     });
     measure("Prediction::integrated_constraints", count, || {
         black_box(prediction.integrated_constraints(black_box(&Geometry::default())));
-    });
-    let first = GnssObservation {
-        stamp_s: 0.0,
-        position_e: Position::from_array([6_378_137.0, 0.0, 0.0]),
-        velocity_e: Vector3::from_array([0.0; 3]),
-        velocity_projection: VelocityProjection::Ecef,
-        covariance: MeasurementCovariance::diagonal(Vector::from_array([1.0; 6])).unwrap(),
-    };
-    let config = Config::default();
-    let mut startup = MotionAlignment::new(
-        first,
-        Vector3::from_array([-9.8, 0.0, 0.0]),
-        Vector3::from_array([0.0, 0.0, 7.292115e-5]),
-        1.0,
-        &config,
-    )
-    .unwrap();
-    measure("MotionAlignment::propagate", count.min(2000), || {
-        let start = startup.epoch_s();
-        startup
-            .propagate(
-                black_box(ImuInterval {
-                    start_s: start,
-                    end_s: start + 0.01,
-                    input,
-                }),
-                black_box(0.010001),
-                &config,
-            )
-            .unwrap();
-        black_box(&startup);
     });
     let source = factor();
     measure("Udu::factor21x41", count, || {

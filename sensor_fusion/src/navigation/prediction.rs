@@ -13,7 +13,7 @@ use super::state::{
 #[allow(unused_imports)] // Tests or unified dependencies can also link std.
 use stack_algebra::Float as _;
 use stack_algebra::robotics::{
-    QuaternionNormalization, Rotation, Vector3, left_project, rotation_derivative, skew,
+    QuaternionNormalization, Rotation, Vector3, left_lift, left_project, rotation_derivative, skew,
 };
 use stack_algebra::{Factor, Matrix, MatrixWrite, Quaternion, Vector, vector};
 
@@ -101,26 +101,6 @@ impl DynamicJacobian {
         input
     }
 
-    fn propagate_factors<const C: usize>(
-        &self,
-        prior: &ErrorMatrix,
-        white: &Matrix<6, 6>,
-        output: &mut Factor<21, C>,
-    ) {
-        let upper = prior.upper_triangular();
-        upper.premul_prefix_into(&self.position, &mut output.block_mut_at::<3, 21, 0, 0>());
-        upper.premul_prefix_into(&self.velocity, &mut output.block_mut_at::<3, 21, 3, 0>());
-        upper.premul_split_into::<3, 6, 6, 3, 12>(
-            &self.attitude,
-            &mut output.block_mut_at::<3, 21, 6, 0>(),
-        );
-        output
-            .block_mut_at::<12, 21, 9, 0>()
-            .copy_from(&prior.block_at::<12, 21, 9, 0>());
-
-        self.propagate_white(white, output);
-    }
-
     #[inline]
     fn propagate_white<const C: usize>(&self, white: &Matrix<6, 6>, output: &mut Factor<21, C>) {
         let upper = white.upper_triangular();
@@ -136,49 +116,6 @@ impl DynamicJacobian {
             &self.attitude.block_at::<3, 3, 0, 3>(),
             &mut output.block_mut_at::<3, 6, 6, 21>(),
         );
-    }
-
-    fn apply(&self, error: &ErrorState) -> Vector<9> {
-        Vector::from_fn(|row, _| {
-            let mut value = 0.0;
-            if row < 3 {
-                for k in 0..12 {
-                    value += self.position[(row, k)] * error[k];
-                }
-            } else if row < 6 {
-                for k in 0..15 {
-                    value += self.velocity[(row - 3, k)] * error[k];
-                }
-            } else {
-                for k in 0..3 {
-                    value += self.attitude[(row - 6, k)] * error[6 + k];
-                }
-                for k in 0..3 {
-                    value += self.attitude[(row - 6, 3 + k)] * error[12 + k];
-                }
-            }
-            value
-        })
-    }
-
-    fn apply_input(&self, input: &Vector<6>) -> Vector<9> {
-        Vector::from_fn(|row, _| {
-            let mut value = 0.0;
-            if row < 3 {
-                for k in 0..3 {
-                    value += self.position[(row, 9 + k)] * input[k];
-                }
-            } else if row < 6 {
-                for k in 0..6 {
-                    value += self.velocity[(row - 3, 9 + k)] * input[k];
-                }
-            } else {
-                for k in 0..3 {
-                    value += self.attitude[(row - 6, 3 + k)] * input[3 + k];
-                }
-            }
-            value
-        })
     }
 
     // H times the computed part of Phi, in original row/column order.
@@ -299,16 +236,7 @@ impl Prediction {
         self.dynamic.input_jacobian()
     }
 
-    pub(crate) fn propagate_factors<const C: usize>(
-        &self,
-        prior: &ErrorMatrix,
-        white: &Matrix<6, 6>,
-        output: &mut Factor<21, C>,
-    ) {
-        self.dynamic.propagate_factors(prior, white, output);
-    }
-
-    /// Fill the transition and sampled IMU noise into a zeroed forecast factor.
+    /// Fill the transition and sampled IMU noise into a zeroed factor.
     pub(crate) fn forecast_factors<const C: usize>(
         &self,
         white: &Matrix<6, 6>,
@@ -317,14 +245,6 @@ impl Prediction {
         self.dynamic
             .write_transition(|row, column, value| output[(row, column)] = value);
         self.dynamic.propagate_white(white, output);
-    }
-
-    pub(crate) fn propagate_error(&self, error: &ErrorState) -> Vector<9> {
-        self.dynamic.apply(error)
-    }
-
-    pub(crate) fn propagate_input(&self, input: &Vector<6>) -> Vector<9> {
-        self.dynamic.apply_input(input)
     }
 
     pub fn dense(&self, offset: f32) -> Result<DensePrediction, ModelError> {
@@ -359,9 +279,15 @@ impl Prediction {
         // enter through their sum with the six correction coordinates.
         for col in 0..15 {
             let (d0, dk0, de) = self.euler_direction(col);
-            let dk1 = self.derivative_euler.apply(&de);
+            let dk1 = self.derivative_euler.apply(&de, col);
             let dr = Vector::from_fn(|i, _| d0[i] + (offset - beta) * dk0[i] + beta * dk1[i]);
-            let tangent = project_dynamics(state, normalization, dr);
+            let tangent = if DynamicJacobian::attitude_column(col).is_some() {
+                project_dynamics(state, normalization, dr)
+            } else {
+                let mut tangent = Vector::<9>::zeros();
+                *tangent.segment_mut_at::<6, 0>() = *dr.segment_at::<6, 0>();
+                tangent
+            };
             if !tangent.iter().all(|x| x.is_finite()) {
                 return Err(ModelError::InvalidState);
             }
@@ -455,13 +381,28 @@ impl Prediction {
         }
         for col in 0..15 {
             let (_, _, de) = self.euler_direction(col);
-            let stage_error = self.euler.project(&de);
+            let attitude = if DynamicJacobian::attitude_column(col).is_some() {
+                left_project(
+                    self.euler.q_es.quaternion(),
+                    Quaternion::from_coefficients(*de.segment_at::<4, 6>()),
+                )
+            } else {
+                Vector::zeros()
+            };
             for r in 0..4 {
                 if !active[r] {
                     continue;
                 }
-                let h1 = (0..9).map(|i| m1.h[(r, i)] * stage_error[i]).sum::<f32>()
-                    + if col >= 9 { m1.h[(r, col)] } else { 0. };
+                let mut h1 = 0.0;
+                for i in 0..6 {
+                    h1 += m1.h[(r, i)] * de[i];
+                }
+                for i in 0..3 {
+                    h1 += m1.h[(r, i + 6)] * attitude[i];
+                }
+                if col >= 9 {
+                    h1 += m1.h[(r, col)];
+                }
                 result.h[(r, col)] = 0.5 * self.dt * (m0.h[(r, col)] + h1);
             }
         }
@@ -519,18 +460,29 @@ impl Prediction {
         &self,
         column: usize,
     ) -> (StoredDirection, StoredDerivative, StoredDirection) {
-        let mut e = Vector::zeros();
-        e[column] = 1.;
-        let d0 = self.start.lift(&e);
-        let dk0 = self.derivative_start.apply(&d0);
+        let mut d0 = StoredDirection::zeros();
+        match column {
+            0..=5 => d0[column] = 1.0,
+            6..=8 => {
+                let mut axis = Vector::<3>::zeros();
+                axis[column - 6] = 1.0;
+                *d0.segment_mut_at::<4, 6>() =
+                    left_lift(self.start.q_es.quaternion(), &axis).into_coefficients();
+            }
+            _ => d0[column + 1] = 1.0,
+        }
+        let dk0 = self.derivative_start.apply_basis(&d0, column);
         let mut de = d0;
         for i in 0..10 {
             de[i] += self.dt * dk0[i];
         }
-        let dq = self
-            .euler_normalization
-            .apply(Quaternion::from_coefficients(*de.segment_at::<4, 6>()));
-        *de.segment_mut_at::<4, 6>() = dq.into_coefficients();
+        // Neither position, velocity nor accelerometer bias moves attitude.
+        if DynamicJacobian::attitude_column(column).is_some() {
+            let dq = self
+                .euler_normalization
+                .apply(Quaternion::from_coefficients(*de.segment_at::<4, 6>()));
+            *de.segment_mut_at::<4, 6>() = dq.into_coefficients();
+        }
         (d0, dk0, de)
     }
 }
@@ -627,25 +579,54 @@ impl DynamicsDerivative {
         *dynamics.segment_mut_at::<4, 6>() = ((qw - eq) * 0.5).into_coefficients();
         (derivative, dynamics)
     }
-    fn apply(&self, d: &StoredDirection) -> StoredDerivative {
+    fn apply_basis(&self, d: &StoredDirection, column: usize) -> StoredDerivative {
+        // The first stage starts from a single error coordinate. Its lifted
+        // directions occupy one block, including the four quaternion entries.
+        let mut out = StoredDerivative::zeros();
+        let acceleration = match column {
+            0..=2 => Vector::from_fn(|i, _| self.gamma[(i, column)]),
+            3..=5 => {
+                let velocity = *d.segment_at::<3, 3>();
+                *out.segment_mut_at::<3, 0>() = velocity;
+                -EARTH_RATE.as_vector().cross(&velocity) * 2.0
+            }
+            6..=8 => self.jc * *d.segment_at::<4, 6>(),
+            9..=11 => Vector::from_fn(|i, _| self.c[(i, column - 9)]),
+            _ => Vector::zeros(),
+        };
+        *out.segment_mut_at::<3, 3>() = acceleration;
+        if DynamicJacobian::attitude_column(column).is_some() {
+            *out.segment_mut_at::<4, 6>() = self.attitude_derivative(d);
+        }
+        out
+    }
+
+    fn apply(&self, d: &StoredDirection, column: usize) -> StoredDerivative {
         let mut out = StoredDerivative::zeros();
         // Small values keep these fixed-size products inlined in Cortex-M builds.
         let position = *d.segment_at::<3, 0>();
         let velocity = *d.segment_at::<3, 3>();
-        let attitude = *d.segment_at::<4, 6>();
-        let force = *d.segment_at::<3, 10>();
-        let acceleration = self.gamma * position - EARTH_RATE.as_vector().cross(&velocity) * 2.
-            + self.c * force
-            + self.jc * attitude;
+        let mut acceleration =
+            self.gamma * position - EARTH_RATE.as_vector().cross(&velocity) * 2.0;
+        if (9..=11).contains(&column) {
+            acceleration += Vector::from_fn(|i, _| self.c[(i, column - 9)]);
+        }
+        if DynamicJacobian::attitude_column(column).is_some() {
+            acceleration += self.jc * *d.segment_at::<4, 6>();
+            *out.segment_mut_at::<4, 6>() = self.attitude_derivative(d);
+        }
         *out.segment_mut_at::<3, 0>() = velocity;
         *out.segment_mut_at::<3, 3>() = acceleration;
-        let dq = Quaternion::from_coefficients(attitude);
+        out
+    }
+
+    fn attitude_derivative(&self, d: &StoredDirection) -> Vector<4> {
+        let dq = Quaternion::from_coefficients(*d.segment_at::<4, 6>());
         let dw = Quaternion::new(0., d[13], d[14], d[15]);
         let qdw = self.q * dw;
         let dqw = dq * Quaternion::new(0., self.w.x, self.w.y, self.w.z);
         let eq = Quaternion::new(0., EARTH_RATE.x, EARTH_RATE.y, EARTH_RATE.z) * dq;
-        *out.segment_mut_at::<4, 6>() = ((qdw + dqw - eq) * 0.5).into_coefficients();
-        out
+        ((qdw + dqw - eq) * 0.5).into_coefficients()
     }
 }
 
@@ -792,13 +773,6 @@ mod tests {
             0.01,
         )
         .unwrap();
-        let prior = ErrorMatrix::from_fn(|r, c| {
-            if r <= c {
-                0.01 * (1 + r + c) as f32
-            } else {
-                0.
-            }
-        });
         let white = Matrix::<6, 6>::from_fn(|r, c| {
             if r <= c {
                 0.02 * (1 + r + c) as f32
@@ -807,8 +781,8 @@ mod tests {
             }
         });
         let mut factor = Factor::<21, 27>::zero();
-        prediction.propagate_factors(&prior, &white, &mut factor);
-        let expected_prior = prediction.transition() * prior;
+        prediction.forecast_factors(&white, &mut factor);
+        let expected_prior = prediction.transition();
         let expected_input = prediction.input_jacobian() * white;
         for row in 0..21 {
             for col in 0..21 {

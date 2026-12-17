@@ -147,46 +147,16 @@ that caused the failure before retrying a calculation with the direct core API.
 
 ## Startup and coarse alignment
 
-There are three ways to establish a local navigation state:
+Known mounting takes a supplied sensor-to-car rotation. Unknown mounting is
+the default and qualifies a rotation from stationary gravity and matched
+IMU/GNSS motion. Both modes start navigation from the next usable GNSS fix
+that meets the same minimum speed. See [initialization](algorithms/initialization.md)
+for the assumptions, exact epoch, and configurable diagonal prior.
 
-| Entry path | Required information |
-| --- | --- |
-| Automatic acquisition | Qualified stationary gravity followed by informative matched IMU/GNSS motion. Gravity supplies the initial tilt; velocity change supplies the missing yaw information. |
-| Manual mounting with stationary heading | A supplied sensor-to-car mounting and independent car heading or justified heading prior, plus the qualified stationary inputs. |
-| `SensorFusion::from_prior()` | A valid nominal state, complete joint covariance and exact epoch. The caller owns the prior's physical justification. |
-
-Motion acquisition transports the original gravity and correction uncertainty.
-It does not reinterpret an old gravity direction as a new stationary
-measurement while the vehicle moves. If the motion cannot support the initial
-yaw, the local navigation state remains unavailable. A GNSS course at rest is
-not an independent heading measurement.
-
-After initialization, coarse alignment continues with the same core state and
-covariance. All accepted observations still update the complete estimated state.
-Gravity is an initialization input; turn and rear-axle models provide the
-subsequent motion information under their stated applicability conditions.
-
-The two current readiness criteria are independent:
-
-| Criterion | Default requirement |
-| --- | --- |
-| `tilt_ready` | Accepted gyro-turn excitation reaches 0.35 rad, and both mounting tilt error standard deviations are at most 5 degrees. |
-| `yaw_ready` | The mounting yaw error standard deviation is at most 8 degrees. |
-| `coarse_ready()` | Both criteria hold at the same epoch. |
-
-Eligible gyro-turn intervals accumulate pending turn angle. That angle counts
-toward readiness only when the next scheduled gyro-turn block is accepted.
-Invalidation or rejection clears the pending credit. A non-due interval can
-therefore contribute pending excitation without producing a gyro-turn
-diagnostic. The pending angle alone does not change readiness before acceptance.
-
-The uncertainty thresholds use mounting-error coordinates in car axes, as defined in
-[frames and notation](algorithms/frames.md); they are not Euler-angle errors.
-`alignment_readiness()` reports the current tests. `mount_ready()` reports the
-latched transition from `CoarseAlignment` to `Navigation`, which occurs once
-both tests have held together. Later uncertainty can increase without reversing
-that phase label. The phase transition does not reset the state or change which
-states an observation can correct.
+`alignment_readiness()` reports the available startup tilt and yaw. A mount
+can be ready before a GNSS fix meets the speed condition. Then
+`mount_ready()` is true and no navigation solution exists yet.
+`SensorFusion::from_prior()` resumes a supplied state at an exact epoch.
 
 ## Health
 
@@ -197,8 +167,8 @@ qualification are separate from that decision.
 | State | Meaning in this implementation |
 | --- | --- |
 | `NotReady` | No initialized navigation state and no IMU input yet. |
-| `Initializing` | Startup is gathering information, or usable navigation has fresh clean GNSS while coarse alignment remains incomplete. |
-| `Running` | Navigation is usable, GNSS is fresh and clean, and the coarse phase has completed. |
+| `Initializing` | Startup is waiting for a mount or a qualified GNSS seed. |
+| `Running` | Navigation is usable and GNSS is fresh and clean. |
 | `DegradedDeadReckoning` | GNSS is stale while the retained state remains usable under the configured uncertainty limits. |
 | `Degraded` | Receiver rejection or uncertainty/numerical health requires attention. Inspect `navigation_usable`; the label alone does not determine usability. |
 | `AwaitingGnssReseed` | A gap or failed interval has stopped processing. Explicit new initialization is required. |
@@ -210,8 +180,7 @@ prove that mounting or bias estimates can safely be reused on another trip.
 
 The attitude limit applies to the **reported car attitude** in the fixed NED
 frame. Its uncertainty includes sensor attitude, mounting and their
-cross-covariance. The mounting limit used for coarse readiness is a different
-quantity. A shared sensor/mount rotation error can cancel in derived car
+cross-covariance. A shared sensor/mount rotation error can cancel in derived car
 attitude while mounting itself remains uncertain.
 
 Receiver rejection health persists between fixes. Accepted velocity does not

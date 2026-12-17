@@ -5,8 +5,6 @@
 //! factors instead of this independent-window helper. Gravity cannot determine
 //! heading or distinguish mounting tilt from vehicle bank without a prior.
 
-pub mod alignment;
-
 use super::config::{CalibrationPolicy, MeasurementCovariance};
 use super::covariance::{NumericalError, Udu};
 use super::estimation::{self, JointFactor};

@@ -74,10 +74,12 @@ stream. Choose the startup path that matches what the application knows:
 
 | Starting information | Entry point |
 | --- | --- |
-| A valid joint state and covariance at a known epoch | `SensorFusion::from_prior` |
-| Stationary data followed by informative IMU/GNSS motion | `SensorFusion::with_config` with automatic initialization |
-| Known mounting and independent car heading | Configure those priors before startup; ordinary GNSS course at rest is insufficient. |
-| Caller already owns physical-interval and measurement scheduling | Use `NavigationFilter` directly. |
+| Unknown mounting | `SensorFusion::with_config` with its default unknown-mount mode. Gather stationary gravity and informative motion. |
+| Known mounting | Supply the sensor-to-car rotation with `MountMode::Manual`. |
+| Existing estimate to resume | Pass its state, covariance and epoch to `SensorFusion::from_prior`. |
+| Caller owns interval and observation scheduling | Use `NavigationFilter` directly. |
+
+The two mounting modes share a GNSS speed check and a diagonal initial prior.
 
 Supply a characterized configuration for the sensors, installed geometry, and
 motion assumptions. The defaults are a starting profile for evaluation.

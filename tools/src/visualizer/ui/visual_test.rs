@@ -77,9 +77,8 @@ fn build_synthetic_result() -> Result<(PlotData, ReplayState)> {
         early_vel_bias_ned_mps: [0.0; 3],
         early_fault_window_s: None,
     };
-    let mut filter_cfg = FusionTuningConfig::default();
+    let filter_cfg = FusionTuningConfig::default();
     // The synthetic definition supplies the initial car heading independently.
-    filter_cfg.initialization.heading_prior_rad = Some(0.0);
     let gnss_outages = GnssOutageConfig::default();
     let data = build_synthetic_plot_data(
         &synthetic,
@@ -135,15 +134,9 @@ fn recorded_result_from(
         Some(&position),
         Some(&motion),
     )?;
-    let mut filter_cfg = FusionTuningConfig::default();
+    let filter_cfg = FusionTuningConfig::default();
     let misalignment = if reference_prior {
-        // This fixture deliberately supplies the reference pose as a prior.
-        // Documentation playback instead exercises automatic initialization.
-        let heading = input
-            .reference_attitude
-            .first()
-            .context("reference heading")?;
-        filter_cfg.initialization.heading_prior_rad = Some(heading.yaw_deg.to_radians() as f32);
+        // This fixture supplies the recorded mounting separately from GNSS course.
         VisualizerMountMode::Manual
     } else {
         VisualizerMountMode::Auto
@@ -696,7 +689,7 @@ fn comparison_menu_pins_applied_settings_and_remains_usable_in_a_short_viewport(
     let mut tick = 0;
     let mut output = settled_frame(&mut app, &context, viewport);
     let applied = app.workspace.applied.as_ref().unwrap().settings.clone();
-    app.tuning_cfg.initialization.heading_prior_rad = Some(0.37);
+    app.tuning_cfg.initialization.min_start_speed_mps = 2.37;
     app.update_settings_changed();
     assert!(app.workspace.settings_changed);
     let position = painted_label_center(&output, "Compare");

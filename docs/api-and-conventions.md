@@ -85,16 +85,10 @@ are separate state variables; putting them in both locations would count the
 same offset twice. Their signs are described in
 [Geometry and time signs](algorithms/frames.md#geometry-and-time-signs).
 
-Convenience `initialization.prior_std` follows the 21-coordinate block order.
-Its position, velocity and **car-attitude** uncertainties are in NED; corrections
-are in sensor axes and mounting uncertainty is in car axes. Initialization
-transforms them into the core's ECEF sensor-attitude coordinates and retains the
-induced correlations. A full covariance passed to `from_prior` already uses the
-[core error ordering](algorithms/navigation-filter.md#state).
-
-`gravity_residual_std_mps2` is a physical uncertainty for the selected stationary
-window. It is separate from the stationarity acceptance threshold and from the
-coarse-alignment completion limits.
+`initialization.prior_std` supplies the standard deviations for the starting
+diagonal covariance in the [core error ordering](algorithms/navigation-filter.md#state).
+Position, velocity and sensor attitude use ECEF axes. Bias corrections use
+sensor axes and mounting errors use car axes.
 
 ## Frame and precision types
 

@@ -108,8 +108,8 @@ fn production_covariance_campaign_detects_noise_mismatch() {
             < 1e-7
     );
 
-    // This seed exercises a late-fix rejection after clock calibration. The
-    // public runtime can continue; it must not become a missing ensemble tail.
+    // Automatic startup must initialize from sensor input and contribute to
+    // the final ensemble checkpoint. The streaming tests cover late fixes.
     let startup = run_campaign(ConsistencyConfig {
         runs: 1,
         first_seed: 52,
@@ -118,13 +118,16 @@ fn production_covariance_campaign_detects_noise_mismatch() {
     })
     .unwrap();
     startup
-        .write(std::path::Path::new(
-            "../target/covariance-smoke/startup-recovery",
-        ))
+        .write(std::path::Path::new("../target/covariance-smoke/startup"))
         .unwrap();
     let case = &startup.cases[0];
     assert_eq!(case.completed_runs, 1, "{:?}", case.failures);
     assert_eq!(case.checkpoints.last().unwrap().state.valid_runs, 1);
     assert!(case.startup_events[0].events.final_navigation_available);
-    assert!(!case.startup_events[0].events.rejected_inputs.is_empty());
+    assert!(
+        case.startup_events[0]
+            .events
+            .initialization_epoch_s
+            .is_some()
+    );
 }

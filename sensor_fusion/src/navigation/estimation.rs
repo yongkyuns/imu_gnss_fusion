@@ -830,7 +830,9 @@ mod tests {
             joint.columns = C;
             for r in 0..ERROR_DIM {
                 joint.error[r][r] = 0.2 + 0.01 * r as f32;
-                joint.error[r][21] = 0.03 * (r + 1) as f32;
+                if r < 9 {
+                    joint.error[r][21] = 0.03 * (r + 1) as f32;
+                }
             }
             joint.kinds = [
                 MeasurementKind::RearAxleVelocity,
@@ -895,7 +897,7 @@ mod tests {
                     gates[2],
                 )
                 .unwrap();
-            let actual = dense.finish().unwrap();
+            let actual = dense.finish(22).unwrap();
             let expected = condition_navigation(&mut joint, gates.map(Some), &considered).unwrap();
             assert_eq!(
                 actual.diagnostics.accepted_mask(),

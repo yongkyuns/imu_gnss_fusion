@@ -22,24 +22,12 @@ pub struct InitializationProfile {
     /// OAN local error ordering, SI standard deviations.
     pub prior_std: [f32; 21],
     pub gravity_duration_s: f32,
-    pub stationary_gyro_change_gate: f32,
-    /// Local car-yaw prior, radians clockwise from true north.
-    pub heading_prior_rad: Option<f32>,
-    pub motion_yaw_sigma_rad: f32,
+    pub min_start_speed_mps: f32,
     pub motion_window_max_s: f32,
     pub initial_motion_forward: bool,
-    pub gravity_residual_std_mps2: f32,
-    pub minimum_turn_angle_rad: f32,
     pub delay_s: f32,
     pub antenna_height_m: f32,
     pub rear_axle_distance_m: f32,
-    pub coarse_tilt_sigma_rad: f32,
-    #[serde(default = "default_coarse_yaw_sigma_rad")]
-    pub coarse_yaw_sigma_rad: f32,
-}
-
-fn default_coarse_yaw_sigma_rad() -> f32 {
-    Config::default().initialization.coarse_yaw_sigma_rad
 }
 
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
@@ -87,19 +75,13 @@ impl Default for FusionTuningConfig {
             initialization: InitializationProfile {
                 prior_std: initial.prior_std.into_array(),
                 gravity_duration_s: initial.gravity_duration_s,
-                stationary_gyro_change_gate: initial.stationary_gyro_change_gate,
-                heading_prior_rad: initial.heading_prior_rad,
-                motion_yaw_sigma_rad: initial.motion_yaw_sigma_rad,
+                min_start_speed_mps: initial.min_start_speed_mps,
                 motion_window_max_s: initial.motion_window_max_s,
                 initial_motion_forward: initial.initial_travel_direction
                     == InitialTravelDirection::Forward,
-                gravity_residual_std_mps2: initial.gravity_residual_std_mps2,
-                minimum_turn_angle_rad: initial.minimum_turn_angle_rad,
                 delay_s: initial.delay_s,
                 antenna_height_m: initial.antenna_height_m,
                 rear_axle_distance_m: initial.rear_axle_distance_m,
-                coarse_tilt_sigma_rad: initial.coarse_tilt_sigma_rad,
-                coarse_yaw_sigma_rad: initial.coarse_yaw_sigma_rad,
             },
             constraints: ConstraintProfile {
                 rear_axle: config.constraints.rear_axle,
@@ -142,10 +124,7 @@ impl FusionTuningConfig {
         config.filter.geometry.rear_fixed_car = Vector3::from_array(self.rear_fixed_car);
         config.initialization.prior_std = Vector::from_array(self.initialization.prior_std);
         config.initialization.gravity_duration_s = self.initialization.gravity_duration_s;
-        config.initialization.stationary_gyro_change_gate =
-            self.initialization.stationary_gyro_change_gate;
-        config.initialization.heading_prior_rad = self.initialization.heading_prior_rad;
-        config.initialization.motion_yaw_sigma_rad = self.initialization.motion_yaw_sigma_rad;
+        config.initialization.min_start_speed_mps = self.initialization.min_start_speed_mps;
         config.initialization.motion_window_max_s = self.initialization.motion_window_max_s;
         config.initialization.initial_travel_direction =
             if self.initialization.initial_motion_forward {
@@ -153,14 +132,9 @@ impl FusionTuningConfig {
             } else {
                 InitialTravelDirection::Reverse
             };
-        config.initialization.gravity_residual_std_mps2 =
-            self.initialization.gravity_residual_std_mps2;
-        config.initialization.minimum_turn_angle_rad = self.initialization.minimum_turn_angle_rad;
         config.initialization.delay_s = self.initialization.delay_s;
         config.initialization.antenna_height_m = self.initialization.antenna_height_m;
         config.initialization.rear_axle_distance_m = self.initialization.rear_axle_distance_m;
-        config.initialization.coarse_tilt_sigma_rad = self.initialization.coarse_tilt_sigma_rad;
-        config.initialization.coarse_yaw_sigma_rad = self.initialization.coarse_yaw_sigma_rad;
         config.initialization.mount_mode = match mount_q_cs {
             Some(q) => MountMode::Manual(
                 Rotation::new(q).ok_or_else(|| anyhow!("invalid mounting quaternion"))?,
@@ -199,8 +173,7 @@ mod tests {
         let mut profile = FusionTuningConfig::default();
         profile.initialization.antenna_height_m = 1.2;
         profile.initialization.delay_s = 0.025;
-        profile.initialization.heading_prior_rad = Some(0.7);
-        profile.initialization.stationary_gyro_change_gate = 12.5;
+        profile.initialization.min_start_speed_mps = 2.2;
         profile.noise.imu[0][0] = 4e-5;
         profile.pseudo_measurement_stride = 5;
         let serialized = serde_json::to_string(&profile).unwrap();
@@ -210,8 +183,7 @@ mod tests {
         assert_eq!(config.filter.pseudo_measurement_stride.get(), 5);
         assert_eq!(config.initialization.antenna_height_m, 1.2);
         assert_eq!(config.initialization.delay_s, 0.025);
-        assert_eq!(config.initialization.heading_prior_rad, Some(0.7));
-        assert_eq!(config.initialization.stationary_gyro_change_gate, 12.5);
+        assert_eq!(config.initialization.min_start_speed_mps, 2.2);
     }
 
     #[test]

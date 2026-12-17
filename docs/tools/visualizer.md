@@ -58,7 +58,7 @@ result stays visible until the next evaluation succeeds.
 ```{raw} html
 <figure class="demo-animation">
   <img src="../_static/screenshots/demo-synthetic-dark.png" data-animation-src="../_static/gifs/demo-synthetic.gif" alt="Synthetic turn scenario in the dark local-coordinate workspace: show uncertainty, expand mount pitch, and inspect a turn against known truth." width="1440" height="760">
-  <figcaption>Synthetic evaluation: a short low-noise turn scenario with an independent initial heading prior. Compare known truth with the estimate, inspect uncertainty, and expand a plot to focus on a turn. <a href="../_static/gifs/demo-synthetic.gif">Open synthetic animation</a>.</figcaption>
+  <figcaption>Synthetic evaluation: a short low-noise turn scenario with a supplied mount. Compare known truth with the estimate, inspect uncertainty, and expand a plot to focus on a turn. <a href="../_static/gifs/demo-synthetic.gif">Open synthetic animation</a>.</figcaption>
 </figure>
 ```
 

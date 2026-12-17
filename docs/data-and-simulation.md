@@ -73,9 +73,9 @@ optional covariance group, the velocity covariance is diagonal. Unknown optional
 column names and repeated names are rejected.
 
 **Course and heading have different meanings.** Existing `heading_rad` CSV
-values may be held course during a stop. They remain display data and cannot
-supply a stationary car-heading prior. Use the explicitly named independent
-heading column only when the source measures it independently of velocity.
+values may be held course during a stop. These values remain display data. Startup derives course from horizontal
+velocity at sufficient speed. Use the independent heading column only when
+the source measures heading independently of velocity.
 
 ### Missing velocity and angles
 

@@ -135,16 +135,11 @@ unmodeled source of error is absent.
 
 ## Combine health and alignment readiness
 
-`alignment_readiness()` reports the **current** independent tilt and yaw tests.
-`mount_ready()` is the **latched** coarse-alignment phase. `navigation_usable`
-reports whether uncertainty and processing status meet the configured health
-limits now. These fields can legitimately differ.
-
-For example, a newly initialized state can provide usable motion while mounting
-alignment is incomplete. Conversely, a filter that previously completed
-alignment can later become unusable during an extended outage. Use the
-[readiness definitions](runtime-state-and-persistence.md#startup-and-coarse-alignment)
-when interpreting either case.
+`alignment_readiness()` reports whether startup tilt and yaw are available.
+`mount_ready()` can be true while the estimator waits for GNSS speed.
+After startup, `navigation_usable` describes current uncertainty and
+processing status. An extended GNSS outage can make navigation unusable
+after mounting has already been established.
 
 Common `FusionHealth.reason_mask` flags include:
 

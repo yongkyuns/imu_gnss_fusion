@@ -48,17 +48,37 @@ impl DenseCovariance {
         &self,
         map: &Matrix<M, N>,
     ) -> Result<Vector<M>, NumericalError> {
-        let variance = stack_algebra::covariance::projected_diagonal(&self.0, map);
-        for value in variance.iter() {
-            if !value.is_finite() {
-                return Err(NumericalError::NonFinite);
-            }
-            if *value < 0.0 {
-                return Err(NumericalError::NegativeVariance);
-            }
-        }
-        Ok(variance)
+        checked_variances(stack_algebra::covariance::projected_diagonal(&self.0, map))
     }
+
+    pub(crate) fn car_attitude_variances(
+        &self,
+        sensor_error: &Matrix<3, 3>,
+        mount_error: &Matrix<3, 3>,
+    ) -> Result<Vector<3>, NumericalError> {
+        // Keep the attitude-mount cross terms and the full state ordering.
+        const AXES: [usize; 6] = [6, 7, 8, 15, 16, 17];
+        let covariance = Matrix::<6, 6>::from_fn(|i, j| self.0[(AXES[i], AXES[j])]);
+        let mut map = Matrix::<3, 6>::zeros();
+        map.block_mut_at::<3, 3, 0, 0>().copy_from(sensor_error);
+        map.block_mut_at::<3, 3, 0, 3>().copy_from(mount_error);
+        checked_variances(stack_algebra::covariance::projected_diagonal(
+            &covariance,
+            &map,
+        ))
+    }
+}
+
+fn checked_variances<const M: usize>(variance: Vector<M>) -> Result<Vector<M>, NumericalError> {
+    for value in variance.iter() {
+        if !value.is_finite() {
+            return Err(NumericalError::NonFinite);
+        }
+        if *value < 0.0 {
+            return Err(NumericalError::NegativeVariance);
+        }
+    }
+    Ok(variance)
 }
 
 pub(crate) struct DenseEstimate {
@@ -197,11 +217,12 @@ impl<'a, const C: usize> DenseConditioner<'a, C> {
         out
     }
 
-    pub fn finish(&self) -> Result<DenseCorrection, NumericalError> {
+    pub fn finish(&self, state_columns: usize) -> Result<DenseCorrection, NumericalError> {
+        debug_assert!(state_columns <= self.columns);
         // Prediction-only epochs have no joint observation covariance to build.
         if self.rows == 0 {
             let mut covariance = Matrix::zeros();
-            state_covariance(&self.prior.0, &self.error, self.columns, |i, j, value| {
+            state_covariance(&self.prior.0, &self.error, state_columns, |i, j, value| {
                 covariance[(i, j)] = value;
                 covariance[(j, i)] = value;
             });
@@ -209,14 +230,19 @@ impl<'a, const C: usize> DenseConditioner<'a, C> {
         }
         // Lower triangle contains both state covariance and the joint likelihood.
         let mut joint = [[0.0; JOINT]; JOINT];
-        state_covariance(&self.prior.0, &self.error, self.columns, |i, j, value| {
+        state_covariance(&self.prior.0, &self.error, state_columns, |i, j, value| {
             joint[i][j] = value;
         });
         for i in 0..self.rows {
             let row = &self.factors[i][..self.columns];
             let weighted = &self.weighted[i];
             for (j, value) in joint[N + i][..N].iter_mut().enumerate() {
-                *value = state_cross(j, weighted, row, &self.error[j][..self.columns]);
+                // Receiver and constraint noise enters only the observation
+                // rows. It has no products with an end-state factor row.
+                let start = state_noise_start(j).min(state_columns);
+                let error = &self.error[j];
+                *value = state_prior_cross(j, weighted, error)
+                    + dot_noise(&row[start..state_columns], &error[start..state_columns]);
             }
             for (j, value) in joint[N + i][N..=N + i].iter_mut().enumerate() {
                 *value = cross(weighted, row, &self.factors[j][..self.columns]);
@@ -330,8 +356,13 @@ fn state_covariance<const C: usize>(
     for i in 0..N {
         let left = &error[i][..columns];
         let weighted = state_weight(prior, i, left);
+        let left_start = state_noise_start(i);
         for j in 0..=i {
-            write(i, j, state_cross(j, &weighted, left, &error[j][..columns]));
+            let right = &error[j][..columns];
+            let start = left_start.max(state_noise_start(j)).min(columns);
+            let value =
+                state_prior_cross(j, &weighted, right) + dot_noise(&left[start..], &right[start..]);
+            write(i, j, value);
         }
     }
 }
@@ -368,7 +399,7 @@ fn weight_block<const START: usize, const LEN: usize>(
 }
 
 #[inline]
-fn state_cross(axis: usize, weighted: &[f32; N], left: &[f32], right: &[f32]) -> f32 {
+fn state_prior_cross(axis: usize, weighted: &[f32; N], right: &[f32]) -> f32 {
     let mut prior = 0.0;
     match axis {
         0..=2 => dot_block::<0, 12>(weighted, right, &mut prior),
@@ -379,7 +410,18 @@ fn state_cross(axis: usize, weighted: &[f32; N], left: &[f32], right: &[f32]) ->
         }
         _ => prior = weighted[axis],
     }
-    prior + noise_cross(left, right)
+    prior
+}
+
+// IMU sample noise drives the dynamic rows. Bias and clock get latent
+// process noise. Mount and fixed geometry have no driving noise.
+#[inline]
+fn state_noise_start(axis: usize) -> usize {
+    match axis {
+        0..=8 => N,
+        9..=14 | 18 => N + 6,
+        _ => usize::MAX,
+    }
 }
 
 #[inline]
@@ -399,13 +441,13 @@ fn dot_block<const START: usize, const LEN: usize>(
 fn cross(weighted: &[f32; N], left: &[f32], right: &[f32]) -> f32 {
     let mut prior = 0.0;
     dot_block::<0, N>(weighted, right, &mut prior);
-    prior + noise_cross(left, right)
+    prior + dot_noise(&left[N..], &right[N..])
 }
 
 #[inline]
-fn noise_cross(left: &[f32], right: &[f32]) -> f32 {
+fn dot_noise(left: &[f32], right: &[f32]) -> f32 {
     let mut noise = 0.0;
-    for (&a, &b) in left[N..].iter().zip(&right[N..]) {
+    for (&a, &b) in left.iter().zip(right) {
         noise += a * b;
     }
     noise
@@ -463,7 +505,7 @@ mod tests {
         update
             .update(&block, MeasurementKind::GnssVelocity, 1.0)
             .unwrap();
-        let result = update.finish().unwrap();
+        let result = update.finish(23).unwrap();
         let diagnostic = result.diagnostics.blocks[MeasurementKind::GnssVelocity.index()];
         assert!(diagnostic.present);
         assert!(!diagnostic.accepted);
@@ -493,6 +535,22 @@ mod tests {
     }
 
     #[test]
+    fn car_attitude_projection_preserves_mount_correlations() {
+        let covariance = DenseCovariance(Matrix::from_fn(|i, j| {
+            0.001 * (i + j + 1) as f32 + if i == j { 2.0 } else { 0.0 }
+        }));
+        let sensor = Matrix::<3, 3>::from_fn(|i, j| (i + j + 1) as f32 * 0.1);
+        let mount = Matrix::<3, 3>::from_fn(|i, j| -(i as f32 - j as f32 + 1.0) * 0.2);
+        let mut full = Matrix::<3, N>::zeros();
+        full.block_mut_at::<3, 3, 0, 6>().copy_from(&sensor);
+        full.block_mut_at::<3, 3, 0, 15>().copy_from(&mount);
+        assert_eq!(
+            covariance.car_attitude_variances(&sensor, &mount),
+            covariance.projected_variances(&full),
+        );
+    }
+
+    #[test]
     fn sparse_prediction_matches_generic_joint_covariance() {
         let prior = DenseCovariance(Matrix::from_fn(|i, j| {
             0.001 * (i + j + 1) as f32 + if i == j { 2.0 } else { 0.0 }
@@ -516,8 +574,10 @@ mod tests {
             for j in 0..update.columns {
                 update.error[(i, j)] = if j < N {
                     transition[(i, j)]
-                } else {
+                } else if j >= state_noise_start(i) {
                     ((i * 13 + j * 5) % 29) as f32 / 37.0 - 0.35
+                } else {
+                    0.0
                 };
             }
         }

@@ -771,15 +771,11 @@ mod tests {
     }
 
     #[test]
-    fn synthetic_replay_with_known_mount_and_heading_reports_a_flushed_solution() -> Result<()> {
-        let mut profile = FusionTuningConfig::default();
-        // This controlled supplied-prior scenario declares both its mounting
-        // and independent heading. Automatic mounting instead waits for motion.
-        profile.initialization.heading_prior_rad = Some(0.0);
+    fn synthetic_replay_with_known_mount_reports_a_flushed_solution() -> Result<()> {
         let mut data = build_synthetic_plot_data(
-            &short_scenario("wait 3s"),
+            &short_scenario("accelerate 4m/s^2 for 3s"),
             VisualizerMountMode::Manual,
-            profile,
+            FusionTuningConfig::default(),
             GnssOutageConfig::default(),
         )?;
         assert!(data.navigation_initialized);
