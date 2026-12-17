@@ -71,42 +71,20 @@ pub struct InitializationConfig {
     pub gravity_duration_s: f32,
     pub max_stationary_speed_mps: f32,
     pub max_stationary_gyro_radps: f32,
-    /// Squared Mahalanobis limit for the change between disjoint quiet gyro
-    /// means, using configured white intensity and bias random-walk intensity.
-    /// A consistency check; constant or sufficiently slow body rotation can
-    /// still be indistinguishable from gyro correction drift.
-    pub stationary_gyro_change_gate: f32,
     pub max_gravity_error_mps2: f32,
-    /// One-sigma residual acceleration during the independent gravity window.
-    /// This physical uncertainty is separate from the stationarity gate above.
-    pub gravity_residual_std_mps2: f32,
-    /// Locally valid car-heading prior at stationary initialization, radians.
-    /// With manual mounting this permits a stationary start; otherwise the
-    /// initializer waits for a qualified motion span.
-    pub heading_prior_rad: Option<f32>,
-    /// Largest one-sigma yaw uncertainty admitted by motion alignment. The
-    /// actual derived covariance is retained when the navigation state starts.
-    pub motion_yaw_sigma_rad: f32,
+    /// Minimum horizontal GNSS speed for navigation to start, in m/s.
+    pub min_start_speed_mps: f32,
     /// Maximum duration of one matched IMU/GNSS alignment span.
     pub motion_window_max_s: f32,
     /// Direction of the first motion used to identify the car's forward axis.
     pub initial_travel_direction: InitialTravelDirection,
-    /// Independent startup standard deviations in the 21-coordinate block order.
-    /// Position/velocity/car-attitude entries are in local NED; corrections in
-    /// sensor axes and mounting entries in car axes. The initializer maps these
-    /// to sensor-attitude ECEF errors and retains their induced correlations.
-    /// GNSS and initialization geometry add their own induced correlations.
+    /// Standard deviations of the diagonal prior in navigation error-state
+    /// order and axes (ECEF position, velocity and attitude, then sensor
+    /// corrections, car-frame mounting and the three scalar states).
     pub prior_std: Vector<21>,
     pub delay_s: f32,
     pub antenna_height_m: f32,
     pub rear_axle_distance_m: f32,
-    /// One-sigma limit for each of the two mounting tilt error coordinates.
-    pub coarse_tilt_sigma_rad: f32,
-    /// Independent one-sigma limit for the mounting yaw error coordinate.
-    /// Unlike motion_yaw_sigma_rad, this gates completion, not filter startup.
-    pub coarse_yaw_sigma_rad: f32,
-    /// Accepted gyro-turn excitation required for tilt readiness.
-    pub minimum_turn_angle_rad: f32,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct TimingConfig {
@@ -177,12 +155,9 @@ impl Default for Config {
                 gravity_duration_s: 1.0,
                 max_stationary_speed_mps: 0.35,
                 max_stationary_gyro_radps: 0.03,
-                stationary_gyro_change_gate: 16.266237,
                 max_gravity_error_mps2: 0.3,
-                gravity_residual_std_mps2: 0.1,
-                heading_prior_rad: None,
-                motion_yaw_sigma_rad: 0.35,
-                motion_window_max_s: 10.,
+                min_start_speed_mps: 1.5,
+                motion_window_max_s: 2.5,
                 initial_travel_direction: InitialTravelDirection::Forward,
                 prior_std: vector![
                     10.; 10.; 15.; 1.; 1.; 1.; 0.09; 0.09; 0.18; 0.15; 0.15; 0.15; 0.002; 0.002;
@@ -191,9 +166,6 @@ impl Default for Config {
                 delay_s: 0.,
                 antenna_height_m: 0.,
                 rear_axle_distance_m: 0.,
-                coarse_tilt_sigma_rad: 5.0_f32.to_radians(),
-                coarse_yaw_sigma_rad: 8.0_f32.to_radians(),
-                minimum_turn_angle_rad: 0.35,
             },
             timing: TimingConfig {
                 buffer_latency_s: 0.1,

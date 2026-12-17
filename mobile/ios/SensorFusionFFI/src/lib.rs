@@ -68,9 +68,6 @@ pub struct SensorFusionFfiInitialization {
     /// C_cs maps sensor coordinates into car forward/right/down coordinates.
     pub mount_q_cs: [f32; 4],
     pub mount_is_known: bool,
-    /// Initial car heading clockwise from true north, not GNSS course.
-    pub heading_prior_rad: f32,
-    pub heading_is_known: bool,
 }
 
 impl Default for SensorFusionFfiInitialization {
@@ -78,8 +75,6 @@ impl Default for SensorFusionFfiInitialization {
         Self {
             mount_q_cs: [1.0, 0.0, 0.0, 0.0],
             mount_is_known: false,
-            heading_prior_rad: 0.0,
-            heading_is_known: false,
         }
     }
 }
@@ -92,8 +87,6 @@ impl SensorFusionFfiInitialization {
                 .ok_or(sensor_fusion::RuntimeError::InvalidConfiguration)?;
             config.initialization.mount_mode = sensor_fusion::MountMode::Manual(rotation);
         }
-        config.initialization.heading_prior_rad =
-            self.heading_is_known.then_some(self.heading_prior_rad);
         SensorFusion::with_config(config)
     }
 }
@@ -1250,33 +1243,18 @@ mod tests {
     }
 
     #[test]
-    fn initialization_profile_accepts_an_explicit_heading_and_rejects_nonfinite_input() {
+    fn initialization_rejects_an_invalid_mount_without_replacing_the_filter() {
         let mut profile = SensorFusionFfiInitialization {
-            heading_is_known: true,
-            heading_prior_rad: 0.7,
+            mount_is_known: true,
             ..SensorFusionFfiInitialization::default()
         };
         let handle = sensor_fusion_create_navigation(profile);
         assert!(!handle.is_null());
-        assert_eq!(
-            unsafe { &*handle }
-                .inner
-                .config()
-                .initialization
-                .heading_prior_rad,
-            Some(0.7)
-        );
-        profile.heading_prior_rad = f32::NAN;
+        assert!(unsafe { &*handle }.inner.mount_ready());
+        profile.mount_q_cs[0] = f32::NAN;
         assert!(sensor_fusion_create_navigation(profile).is_null());
         assert!(!unsafe { sensor_fusion_reset_navigation(handle, profile) });
-        assert_eq!(
-            unsafe { &*handle }
-                .inner
-                .config()
-                .initialization
-                .heading_prior_rad,
-            Some(0.7)
-        );
+        assert!(unsafe { &*handle }.inner.mount_ready());
         unsafe { sensor_fusion_destroy(handle) };
     }
 
@@ -1319,21 +1297,21 @@ mod tests {
     }
 
     #[test]
-    fn manual_mount_is_configuration_until_a_complete_navigation_prior_exists() {
+    fn manual_mount_is_known_before_navigation_starts_from_speed() {
         let handle = sensor_fusion_create_navigation_manual(0.5, 0.5, 0.5, 0.5);
         assert!(!handle.is_null());
         let status = unsafe { sensor_fusion_snapshot_status(handle) };
-        assert!(!status.mount_ready);
+        assert!(status.mount_ready);
         assert!(!status.navigation_usable);
-        assert!(!status.mount_q_cs_valid);
+        assert!(status.mount_q_cs_valid);
         assert!(!status.input_error);
         assert!(matches!(
             unsafe { &*handle }.inner.config().initialization.mount_mode,
             sensor_fusion::MountMode::Manual(q) if q.quaternion().into_array() == [0.5, 0.5, 0.5, 0.5]
         ));
 
-        // A known installation rotation and a heading still do not supply the
-        // independent gravity window needed for navigation attitude.
+        let mut snapshot = SensorFusionFfiNavigationSnapshot::default();
+        assert!(!unsafe { sensor_fusion_snapshot_navigation(handle, &mut snapshot) });
         let update = unsafe {
             sensor_fusion_process_gnss(
                 handle, 1.0, 37.3318, -122.0312, 15.0, 6.0, 0.0, 0.0, 1.0, 1.0, 1.5, 0.2, 0.2, 0.2,
@@ -1341,12 +1319,12 @@ mod tests {
             )
         };
         assert!(!update.input_error);
-        assert!(!update.navigation_started);
-        let mut snapshot = SensorFusionFfiNavigationSnapshot::default();
-        assert!(!unsafe { sensor_fusion_snapshot_navigation(handle, &mut snapshot) });
+        assert!(update.navigation_started);
+        assert!(unsafe { sensor_fusion_snapshot_navigation(handle, &mut snapshot) });
         let mut progress = SensorFusionFfiAlignProgress::default();
-        assert!(!unsafe { sensor_fusion_snapshot_align_progress(handle, &mut progress) });
-        assert!(!progress.valid);
+        assert!(unsafe { sensor_fusion_snapshot_align_progress(handle, &mut progress) });
+        assert!(progress.valid);
+        assert!(progress.coarse_ready);
 
         assert!(!unsafe { sensor_fusion_reset_navigation_manual(handle, 0.0, 0.0, 0.0, 0.0) });
         assert!(matches!(
@@ -1420,8 +1398,8 @@ mod tests {
         let mut progress = SensorFusionFfiAlignProgress::default();
         assert!(unsafe { sensor_fusion_snapshot_align_progress(handle, &mut progress) });
         assert!(progress.valid);
-        assert!(!progress.coarse_ready);
-        assert!(progress.progress.is_nan());
+        assert!(progress.coarse_ready);
+        assert_eq!(progress.progress, 1.0);
         assert!((progress.roll_sigma_deg - 0.001_f32.sqrt().to_degrees()).abs() < 1e-5);
         unsafe { sensor_fusion_destroy(handle) };
     }

@@ -99,7 +99,7 @@ the resulting inspection state. It records two dark-theme walkthroughs:
 | Scene | Data and initialization | Illustrated task |
 | --- | --- | --- |
 | `playback` | Urban short turn loop 001, automatic initialization; reference traces are used only for comparison. | Inspect a geographic route, pin and release time, and select a turn interval. |
-| `synthetic` | A deterministic short turn scenario with low noise and an independent initial heading prior. | Compare known truth, show uncertainty, expand mount pitch, and inspect a turn. |
+| `synthetic` | A deterministic short turn scenario with low noise and a supplied mount. | Compare known truth, show uncertainty, expand mount pitch, and inspect a turn. |
 
 The synthetic fixture is defined in `visual_test.rs`; it is shorter than the
 browser's built-in **City blocks** scenario. Keep that distinction in captions.

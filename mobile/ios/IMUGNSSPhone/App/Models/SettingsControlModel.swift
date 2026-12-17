@@ -41,7 +41,6 @@ struct SettingsControlState: Equatable {
     var harshBehaviorPreset: HarshBehaviorPreset = .balanced
     var eventAudioSettings: EventAudioSettings = EventAudioSettings()
     var mountMemorySettings: MountMemorySettings = MountMemorySettings()
-    var initialHeadingDegrees: Double? = nil
     var isRecording: Bool = false
     var savedSessionCount: Int = 0
 
@@ -137,9 +136,6 @@ final class SettingsControlModel: ObservableObject {
         sensorStore?.playTestEventAudioAlert()
     }
 
-    func setInitialHeadingDegrees(_ degrees: Double?) {
-        sensorStore?.setInitialHeadingDegrees(degrees)
-    }
 
     func setMountMemoryEnabled(_ isEnabled: Bool) {
         sensorStore?.setMountMemoryEnabled(isEnabled)

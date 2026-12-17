@@ -138,49 +138,6 @@ impl DynamicJacobian {
         );
     }
 
-    fn apply(&self, error: &ErrorState) -> Vector<9> {
-        Vector::from_fn(|row, _| {
-            let mut value = 0.0;
-            if row < 3 {
-                for k in 0..12 {
-                    value += self.position[(row, k)] * error[k];
-                }
-            } else if row < 6 {
-                for k in 0..15 {
-                    value += self.velocity[(row - 3, k)] * error[k];
-                }
-            } else {
-                for k in 0..3 {
-                    value += self.attitude[(row - 6, k)] * error[6 + k];
-                }
-                for k in 0..3 {
-                    value += self.attitude[(row - 6, 3 + k)] * error[12 + k];
-                }
-            }
-            value
-        })
-    }
-
-    fn apply_input(&self, input: &Vector<6>) -> Vector<9> {
-        Vector::from_fn(|row, _| {
-            let mut value = 0.0;
-            if row < 3 {
-                for k in 0..3 {
-                    value += self.position[(row, 9 + k)] * input[k];
-                }
-            } else if row < 6 {
-                for k in 0..6 {
-                    value += self.velocity[(row - 3, 9 + k)] * input[k];
-                }
-            } else {
-                for k in 0..3 {
-                    value += self.attitude[(row - 6, 3 + k)] * input[3 + k];
-                }
-            }
-            value
-        })
-    }
-
     // H times the computed part of Phi, in original row/column order.
     // The caller adds the identity rows only after extracting input columns.
     fn premul<const M: usize>(&self, h: &Matrix<M, 21>, output: &mut Matrix<M, 21>) {
@@ -317,14 +274,6 @@ impl Prediction {
         self.dynamic
             .write_transition(|row, column, value| output[(row, column)] = value);
         self.dynamic.propagate_white(white, output);
-    }
-
-    pub(crate) fn propagate_error(&self, error: &ErrorState) -> Vector<9> {
-        self.dynamic.apply(error)
-    }
-
-    pub(crate) fn propagate_input(&self, input: &Vector<6>) -> Vector<9> {
-        self.dynamic.apply_input(input)
     }
 
     pub fn dense(&self, offset: f32) -> Result<DensePrediction, ModelError> {

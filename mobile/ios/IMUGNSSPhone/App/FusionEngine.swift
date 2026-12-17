@@ -175,21 +175,19 @@ final class FusionEngine {
         resetNavigationManual(qCS: .identity)
     }
 
-    func resetNavigationManual(qCS: Quaternion, headingPriorRad: Double? = nil) {
-        resetNavigation(mountQCS: qCS, headingPriorRad: headingPriorRad)
+    func resetNavigationManual(qCS: Quaternion) {
+        resetNavigation(mountQCS: qCS)
     }
 
-    func resetNavigationAuto(headingPriorRad: Double? = nil) {
-        resetNavigation(mountQCS: nil, headingPriorRad: headingPriorRad)
+    func resetNavigationAuto() {
+        resetNavigation(mountQCS: nil)
     }
 
-    private func resetNavigation(mountQCS: Quaternion?, headingPriorRad: Double?) {
+    private func resetNavigation(mountQCS: Quaternion?) {
         var initialization = SensorFusionFfiInitialization()
         let qCS = mountQCS?.normalized ?? .identity
         initialization.mount_q_cs = (Float(qCS.w), Float(qCS.x), Float(qCS.y), Float(qCS.z))
         initialization.mount_is_known = mountQCS != nil
-        initialization.heading_is_known = headingPriorRad != nil
-        initialization.heading_prior_rad = Float(headingPriorRad ?? 0.0)
         let accepted: Bool
         if let handle {
             accepted = sensor_fusion_reset_navigation(handle, initialization)

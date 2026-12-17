@@ -1745,7 +1745,6 @@ private struct DeveloperComparisonSection: View {
 
 private struct SettingsView: View {
     @EnvironmentObject private var controls: SettingsControlModel
-    @State private var headingPriorText = ""
 #if DEBUG
     @Binding var developerToolsEnabled: Bool
 #endif
@@ -1826,26 +1825,6 @@ private struct SettingsView: View {
                     } label: {
                         Label("Refresh Sessions", systemImage: "arrow.clockwise")
                     }
-                }
-
-                Section("Navigation initialization") {
-                    valueRow("Initial car heading", state.initialHeadingDegrees.map { String(format: "%.1f° true", $0) } ?? "Not supplied")
-                    TextField("Degrees clockwise from true north", text: $headingPriorText)
-                        .keyboardType(.decimalPad)
-                        .accessibilityIdentifier("initialHeadingPriorField")
-                    HStack {
-                        Button("Apply heading prior") {
-                            controls.setInitialHeadingDegrees(Double(headingPriorText))
-                        }
-                        .disabled(Double(headingPriorText).map { !$0.isFinite || !(0.0..<360.0).contains($0) } ?? true)
-                        Button("Clear") {
-                            headingPriorText = ""
-                            controls.setInitialHeadingDegrees(nil)
-                        }
-                    }
-                    Text("Supply the initial car heading, then start or replay while stationary for gravity initialization. The heading is a local prior; receiver course is not used as an independent heading. Changes apply on the next start.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                 }
 
                 Section("Fusion") {

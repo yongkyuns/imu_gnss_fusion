@@ -48,8 +48,6 @@ typedef struct SensorFusionFfiInitialization {
     float mount_q_cs[4];
     bool mount_is_known;
     /* Initial car heading clockwise from true north, radians. */
-    float heading_prior_rad;
-    bool heading_is_known;
 } SensorFusionFfiInitialization;
 
 typedef struct SensorFusionFfiUpdate {

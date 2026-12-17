@@ -1127,10 +1127,6 @@ mod scenarios {
         println!("type,bytes");
         println!("NavigationFilter,{}", size_of::<NavigationFilter>());
         println!("SensorFusion,{}", size_of::<sensor_fusion::SensorFusion>());
-        println!(
-            "MotionAlignment,{}",
-            size_of::<sensor_fusion::navigation::initialization::alignment::MotionAlignment>()
-        );
         println!("NominalState,{}", size_of::<NominalState>());
         println!("Udu21,{}", size_of::<Udu<21>>());
         println!("FilterConfig,{}", size_of::<FilterConfig>());
