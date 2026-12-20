@@ -218,11 +218,67 @@ impl<'a, const C: usize> DenseConditioner<'a, C> {
     }
 
     pub fn finish(&self, state_columns: usize) -> Result<DenseCorrection, NumericalError> {
+        let view = Conditioning {
+            error: FactorRows::from_factor(&self.error),
+            factors: FactorRows::from_factor(&self.factors),
+            columns: self.columns,
+            prior: self.prior,
+            considered: &self.considered,
+            diagnostics: &self.diagnostics,
+            weighted: &self.weighted,
+            residual: &self.residual,
+            rows: self.rows,
+        };
+        view.finish(state_columns)
+    }
+}
+
+/// A borrowed row-major factor. Its stride comes from the original fixed
+/// storage; the estimator still reserves the smaller capacity for IMU-only work.
+#[derive(Clone, Copy)]
+struct FactorRows<'a> {
+    values: &'a [f32],
+    stride: usize,
+}
+
+impl<'a> FactorRows<'a> {
+    fn from_factor<const R: usize, const C: usize>(factor: &'a Factor<R, C>) -> Self {
+        Self {
+            values: factor.rows().as_slice().as_flattened(),
+            stride: C,
+        }
+    }
+
+    #[inline]
+    fn row(self, index: usize, columns: usize) -> &'a [f32] {
+        debug_assert!(columns <= self.stride);
+        let start = index * self.stride;
+        &self.values[start..start + columns]
+    }
+}
+
+struct Conditioning<'a> {
+    error: FactorRows<'a>,
+    factors: FactorRows<'a>,
+    columns: usize,
+    prior: &'a DenseCovariance,
+    considered: &'a [bool; N],
+    diagnostics: &'a UpdateDiagnostics,
+    weighted: &'a [[f32; N]; OBS],
+    residual: &'a [f32; OBS],
+    rows: usize,
+}
+
+impl Conditioning<'_> {
+    // The cubic joint update and state covariance work is identical for
+    // receiver and IMU-only epochs. Compile it once without widening storage.
+    #[inline(never)]
+    fn finish(&self, state_columns: usize) -> Result<DenseCorrection, NumericalError> {
         debug_assert!(state_columns <= self.columns);
         // Prediction-only epochs have no joint observation covariance to build.
         if self.rows == 0 {
             let mut covariance = Matrix::zeros();
-            state_covariance(&self.prior.0, &self.error, state_columns, |i, j, value| {
+            state_covariance(&self.prior.0, self.error, state_columns, |i, j, value| {
                 covariance[(i, j)] = value;
                 covariance[(j, i)] = value;
             });
@@ -230,26 +286,26 @@ impl<'a, const C: usize> DenseConditioner<'a, C> {
         }
         // Lower triangle contains both state covariance and the joint likelihood.
         let mut joint = [[0.0; JOINT]; JOINT];
-        state_covariance(&self.prior.0, &self.error, state_columns, |i, j, value| {
+        state_covariance(&self.prior.0, self.error, state_columns, |i, j, value| {
             joint[i][j] = value;
         });
         for i in 0..self.rows {
-            let row = &self.factors[i][..self.columns];
+            let row = self.factors.row(i, self.columns);
             let weighted = &self.weighted[i];
             for (j, value) in joint[N + i][..N].iter_mut().enumerate() {
                 // Receiver and constraint noise enters only the observation
                 // rows. It has no products with an end-state factor row.
                 let start = state_noise_start(j).min(state_columns);
-                let error = &self.error[j];
+                let error = self.error.row(j, state_columns);
                 *value = state_prior_cross(j, weighted, error)
                     + dot_noise(&row[start..state_columns], &error[start..state_columns]);
             }
             for (j, value) in joint[N + i][N..=N + i].iter_mut().enumerate() {
-                *value = cross(weighted, row, &self.factors[j][..self.columns]);
+                *value = cross(weighted, row, self.factors.row(j, self.columns));
             }
         }
 
-        let mut residual = self.residual;
+        let mut residual = *self.residual;
         let mut delta = ErrorState::zeros();
         for i in 0..self.rows {
             let axis = N + i;
@@ -316,7 +372,7 @@ impl<'a, const C: usize> DenseConditioner<'a, C> {
                 delta,
                 covariance: DenseCovariance(covariance),
             },
-            diagnostics: self.diagnostics,
+            diagnostics: *self.diagnostics,
         })
     }
 }
@@ -328,10 +384,15 @@ pub(crate) fn write_forecast<const C: usize>(
     columns: usize,
     covariance: &mut DenseCovariance,
 ) -> Result<(), NumericalError> {
-    state_covariance(&prior.0, error, columns, |i, j, value| {
-        covariance.0[(i, j)] = value;
-        covariance.0[(j, i)] = value;
-    });
+    state_covariance(
+        &prior.0,
+        FactorRows::from_factor(error),
+        columns,
+        |i, j, value| {
+            covariance.0[(i, j)] = value;
+            covariance.0[(j, i)] = value;
+        },
+    );
     validate_covariance(&covariance.0)
 }
 
@@ -347,18 +408,18 @@ fn validate_covariance(covariance: &Matrix<N, N>) -> Result<(), NumericalError> 
     Ok(())
 }
 
-fn state_covariance<const C: usize>(
+fn state_covariance(
     prior: &Matrix<N, N>,
-    error: &Factor<N, C>,
+    error: FactorRows<'_>,
     columns: usize,
     mut write: impl FnMut(usize, usize, f32),
 ) {
     for i in 0..N {
-        let left = &error[i][..columns];
+        let left = error.row(i, columns);
         let weighted = state_weight(prior, i, left);
         let left_start = state_noise_start(i);
         for j in 0..=i {
-            let right = &error[j][..columns];
+            let right = error.row(j, columns);
             let start = left_start.max(state_noise_start(j)).min(columns);
             let value =
                 state_prior_cross(j, &weighted, right) + dot_noise(&left[start..], &right[start..]);
@@ -581,16 +642,21 @@ mod tests {
                 };
             }
         }
-        state_covariance(&prior.0, &update.error, update.columns, |i, j, value| {
-            assert_eq!(
-                value,
-                cross(
-                    &update.weight(&update.error[i]),
-                    &update.error[i],
-                    &update.error[j]
-                ),
-                "covariance at ({i}, {j})",
-            );
-        });
+        state_covariance(
+            &prior.0,
+            FactorRows::from_factor(&update.error),
+            update.columns,
+            |i, j, value| {
+                assert_eq!(
+                    value,
+                    cross(
+                        &update.weight(&update.error[i]),
+                        &update.error[i],
+                        &update.error[j]
+                    ),
+                    "covariance at ({i}, {j})",
+                );
+            },
+        );
     }
 }
