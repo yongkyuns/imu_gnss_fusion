@@ -100,6 +100,13 @@ class SymbolicNavigation:
         self._observe = sp.lambdify((z, u, geometry),
                                    [observations, observations.jacobian(z), observations.jacobian(u)],
                                    "numpy", cse=True)
+        # Independent first-order receiver model at the reported timestamp.
+        # Differentiate its local time displacement directly with SymPy.
+        receiver = observations[:6, :]
+        timed_receiver = receiver - z[20] * (receiver.jacobian(z) * rhs)
+        self._timed_receiver = sp.lambdify((z, u, geometry),
+            [timed_receiver, timed_receiver.jacobian(z), timed_receiver.jacobian(u)],
+            "numpy", cse=True)
         self._gravity = sp.lambdify((x,), [gravity, gravity.jacobian(x)], "numpy", cse=True)
         initialization = gravity + c_es * force
         self._gravity_initialization = sp.lambdify((z, u),
@@ -209,12 +216,14 @@ class SymbolicNavigation:
                 step.dt / 2 * (h0[6:] + h1[6:] @ step.euler_state_map) @ self.lift(step.start),
                 step.dt / 2 * (d0[6:] + h1[6:] @ step.euler_input_map + d1[6:]))
 
+    def receiver_at_timestamp(self, state, raw, geometry):
+        value, h, d = self._timed_receiver(state, raw, geometry)
+        return np.asarray(value).ravel(), np.asarray(h), np.asarray(d)
+
     def gnss_at(self, step, geometry, epoch):
-        state, m, v, derivative = self.dense(step, epoch)
-        value, h, d = self.observe(state, step.raw, geometry)
-        jac = h[:6] @ m @ self.lift(step.start)
-        jac[:, 18] -= h[:6] @ derivative
-        return value[:6], jac, h[:6] @ v + d[:6]
+        state, m, v, _ = self.dense(step, epoch)
+        value, h, d = self.receiver_at_timestamp(state, step.raw, geometry)
+        return value, h @ m @ self.lift(step.start), h @ v + d
 
     def inject(self, state, delta):
         result = state.copy()

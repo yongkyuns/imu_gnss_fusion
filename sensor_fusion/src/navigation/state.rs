@@ -42,7 +42,7 @@ pub struct NominalState {
     pub b_f: Vector3<Sensor>,
     pub b_omega: Vector3<Sensor>,
     pub q_cs: Rotation<Car, Sensor>,
-    /// Physical GNSS epoch = GNSS timestamp minus this offset.
+    /// Residual GNSS timing offset used in the timestamp-associated measurement model.
     pub delay_s: f32,
     /// Positive upward from the IMU to the antenna in car coordinates.
     pub height_m: f32,

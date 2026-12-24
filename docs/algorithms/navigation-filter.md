@@ -274,16 +274,22 @@ it does not replace raw IMU inputs with a smoothed measurement.
 
 ### GNSS time and partial velocity
 
-The residual clock convention is $t_m=t_g-\hat\tau$. Position and velocity
-predictions are evaluated at $t_m$ on the dense trajectory. Their timing column
-is
+The residual clock convention is $t_m=t_g-\hat\tau$. The interval is selected
+by the reported timestamp $t_g$. At that epoch, the GNSS observation model uses
+a first-order approximation of the measurement at the effective epoch $t_m$:
 
 $$
-\mathbf H_{X,\tau}=-\frac{d\hat{\mathbf h}_X(t)}{dt}\bigg|_{t=t_m}.
+\hat{\mathbf h}_p(t_g,\hat\tau)=\mathbf p_A(t_g)-\hat\tau\mathbf v_A(t_g),
+\qquad
+\hat{\mathbf h}_v(t_g,\hat\tau)=\mathbf v_A(t_g)-\hat\tau\mathbf a_A(t_g).
 $$
 
-The derivative includes antenna lever motion. Reusing the IMU's colocated
-velocity or acceleration would omit those terms.
+Here $\mathbf a_A$ is antenna acceleration under the local constant-IMU-input
+approximation, including lever acceleration. The timing columns are
+$-\mathbf v_A$ and $-\mathbf a_A$. The state and shared-IMU Jacobians include
+the derivatives of the nominal time-displacement terms. The approximation
+requires a sufficiently small residual offset over which antenna motion is
+locally smooth.
 
 The antenna-velocity model is three dimensional, but only measured directions
 enter the correction. For horizontal NED velocity, let $\mathbf P_v$ contain
@@ -524,12 +530,11 @@ and cadence counters unchanged. Statistical rejection is different: it removes
 a physical observation while allowing prediction and other accepted observations.
 A rejected scheduled constraint still consumes its opportunity.
 
-The core supports one GNSS solution in an unconsumed interval. If the estimated
-delay correction would move that fix outside the interval, the receiver is
-omitted and the step is recomputed from the same prior. It is not corrected a
-second time from the first candidate posterior. Arbitrary out-of-sequence
-trajectory replay is outside this core; the streaming facade provides bounded
-latency handling described in [](../runtime-state-and-persistence.md).
+The core supports one GNSS solution in an unconsumed interval, associated by
+its reported timestamp. The estimated offset remains a measurement-model
+parameter. Arbitrary out-of-sequence trajectory replay is outside this core;
+the streaming facade provides bounded latency handling described in
+[](../runtime-state-and-persistence.md).
 
 The baseline assumes independent accepted receiver errors and a qualified white
 approximation for active constraints. The paper also derives a conditional

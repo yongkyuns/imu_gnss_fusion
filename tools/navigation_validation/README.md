@@ -86,8 +86,8 @@ Hamilton quaternion products. SymPy differentiates:
   `Exp(a + epsilon) Exp(-a)`.
 
 The reference then applies the chain rule through the normalized Euler stage,
-accepted Heun step, dense trajectory, integrated constraints and delayed GNSS
-observation. Its primitive Jacobians come from symbolic differentiation. The
+accepted Heun step, dense trajectory, integrated constraints and the first-order
+timestamp-associated GNSS observation model. Its primitive Jacobians come from symbolic differentiation. The
 Rust implementation evaluates hand-derived directional derivatives and sparse
 observation blocks. The reference does not import or execute those derivatives.
 
@@ -106,7 +106,7 @@ observation epochs. Each case includes:
 | Four instantaneous observation predictions and derivatives | 10, 10 × 21, 10 × 6 |
 | Once-only gravity initialization observation | 3, 3 × 21, 3 × 6 |
 | Integrated velocity and turn constraints | 4, 4 × 21, 4 × 6 |
-| GNSS at its physical epoch, including delay derivative | 6, 6 × 21, 6 × 6 |
+| Timestamp-associated GNSS, including time-offset derivatives | 6, 6 × 21, 6 × 6 |
 | Effective gravity and its position derivative | 3, 3 × 3 |
 | Continuous error dynamics and rotation reset | 21 × 21 each |
 | Independent DOP853 solution at one second | 23 |
@@ -157,7 +157,7 @@ tests exercise the same expectations through `NavigationFilter` where relevant:
 | GNSS outlier | Physical blocks are rejected without changing the prediction or unrelated valid inputs. |
 | Invalid/repeated IMU interval | Input is rejected transactionally; state, epoch and covariance remain unchanged. |
 | Duplicate or unsupported GNSS epoch | No second conditioning or silent reassociation; the prior is preserved on error. |
-| Delay correction leaves the retained aperture | Reject that receiver block and recompute from the unchanged prior. |
+| Delay correction exceeds the aperture duration | Update the clock state and preserve timestamp association for subsequent fixes. |
 | Large and small uncertainty directions in `f32` | Direct UDU factorization retains positive directions without diagonal loading. |
 | Shared IMU source and full joint conditioning | Common-factor covariance differs from an incorrectly independent copy; residual permutations preserve the result. |
 

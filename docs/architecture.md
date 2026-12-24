@@ -90,8 +90,8 @@ perform the numerical conditioning; every block keeps the same noise columns.
 A successful `NavigationFilter::step()` performs this sequence:
 
 1. **Validate the interval and observation epoch.** The interval must start at
-   the current core epoch. A GNSS fix must lie inside it after subtracting the
-   estimated time offset.
+   the current core epoch. A GNSS fix must lie inside it at its reported
+   acquisition timestamp.
 2. **Predict the nominal trajectory and uncertainty.** `Prediction` computes the
    endpoint and the trajectory within the interval, with analytic derivatives
    of the implemented integration map.
@@ -154,12 +154,12 @@ sources for the current interval, not additional estimated states. See
 [algebra and typed quantities](algebra-migration.md) for storage and conditioning
 details.
 
-### Timing rejection and errors
+### Timing association and errors
 
-A correction to the clock offset can move a GNSS fix outside the interval that
-was used to evaluate it. In that case the core recomputes from the original
-prior without the receiver block and reports `timing_rejected`. This avoids
-applying a correction based on an inconsistent time association.
+The reported GNSS timestamp determines association with an IMU interval. The
+clock-offset state contributes to the antenna measurement mean and Jacobian.
+An observation whose timestamp precedes the retained interval is rejected at
+admission.
 
 A statistical rejection can still leave prediction and other measurements
 usable. A numerical or model failure aborts the core step. The streaming wrapper
@@ -173,7 +173,7 @@ stream; see [timing and lifecycle](runtime-state-and-persistence.md).
 | `navigation/state.rs` | Nominal state, local error order, additive corrections, left rotation injection and reset. |
 | `navigation/prediction.rs` | ECEF dynamics, Heun integration, compact analytic Jacobian blocks and within-interval evaluation. |
 | `navigation/measurement/` | Antenna position/velocity, rear-axle velocity, gyro-turn and startup gravity predictions and Jacobians. |
-| `navigation/filter.rs` | Common factor assembly, physical epochs, constraint cadence and eligible duration, correlation, timing retry and commit. |
+| `navigation/filter.rs` | Common factor assembly, physical epochs, constraint cadence and eligible duration, correlation and commit. |
 | `navigation/estimation.rs` | Physical-block gates, scalar innovation history, considered-parameter policy and diagnostics. |
 | `mount_alignment.rs`, `fusion.rs` | Coarse mount acquisition and the shared GNSS seed. |
 | `navigation/initialization.rs` | Gravity refinement of a caller-owned prior. |

@@ -116,15 +116,14 @@ does not add artificial process noise to make it appear adaptive.
 
 ## Clock offset
 
-A positive offset moves the observation to $t_g-\hat\tau$. At constant velocity,
+A positive offset represents an observation at $t_g-\hat\tau$. The first-order
+measurement model accounts for this displacement at the reported timestamp. At constant velocity,
 a position offset and a timestamp offset can produce the same residual.
 Velocity adds little timing information without changing motion.
 
-The correct timing column is the negative time derivative of the **antenna**
-prediction, including lever motion. Using only the IMU's colocated velocity or
-acceleration changes that model. Packet delivery latency is separate and is
-handled by the stream buffer; it is not a reason to estimate a different physical
-acquisition time.
+The timing columns are the negative antenna velocity and acceleration,
+including lever motion. They describe the residual measurement timing while
+packet delivery latency is handled by the stream buffer.
 
 When online identification is unsupported, a characterized finite prior and
 `CalibrationPolicy.time_offset = false` can retain time-offset uncertainty while

@@ -49,7 +49,7 @@ t_s,lat_deg,lon_deg,height_m,vn_mps,ve_mps,vd_mps,pos_std_n_m,pos_std_e_m,pos_st
 
 | Columns | Meaning |
 | --- | --- |
-| `t_s` | Receiver acquisition timestamp, in continuous seconds. The configured GNSS/IMU time offset is applied by the runtime. |
+| `t_s` | Reported receiver acquisition timestamp, in continuous seconds on the IMU time scale. This timestamp determines interval association. |
 | `lat_deg`, `lon_deg`, `height_m` | Antenna position as WGS84 latitude/longitude in degrees and ellipsoidal height in metres. |
 | `vn_mps`, `ve_mps`, `vd_mps` | Antenna velocity in local north/east/down axes $n$, in m/s. |
 | `pos_std_n_m`, `pos_std_e_m`, `pos_std_d_m` | Reported position standard deviations in NED, in metres. |
@@ -162,6 +162,37 @@ cargo run --release -p fusion_tools --bin visualizer --locked -- \
 The noise options are `truth`, `low`, `mid`, and `high`. Add `--profile-only` for
 summaries without a window. Use the CLI's `--help` to inspect controls for sensor
 rates, mounting, seed, time shift, and injected faults.
+
+### GNSS timestamp offset and packet delivery latency
+
+The following synthetic regression generates 100 Hz IMU and 2 Hz GNSS streams
+from the same known trajectory. It adds a signed GNSS timestamp offset while
+keeping the physical GNSS measurements unchanged. A separate preprocessor
+models delivery latency and jitter, orders packets by timestamp and releases
+only packets covered by its holdback. The fusion facade runs with zero transport
+holdback.
+
+```bash
+cargo test -p fusion_tools --release --locked --test synthetic_clock_offset -- --ignored --nocapture
+```
+
+The campaign covers city blocks and figure-eight motion, multiple noise levels
+and seeds, automatic and known mounting, and signed offsets up to 100 ms. It
+checks the mean delay estimate over the final 60 seconds against the injected
+offset (10 ms tolerance). Identical timestamp-ordered inputs must produce
+identical sampled estimates and uncertainty across delivery patterns. The test
+also verifies that packets exceeding the external holdback are handled outside
+the filter. The tight-prior sensitivity cases report convergence for truth and
+mid-noise receiver covariance with offsets of at least 50 ms. The initial delay
+mean is zero in all cases, and its default standard deviation is 100 ms. Mid
+noise includes both motion profiles, two city-block noise seeds, and a sweep of
+offsets with the former 10 ms prior. The larger offsets can require more
+excitation or a broader prior to converge within 15 minutes.
+
+`target/synthetic-clock-offset/summary.csv` records the conditions, convergence
+and admission counts. The per-case CSVs contain time, injected delay, estimated
+delay and one-sigma uncertainty. The CI release synthetic campaign retains them
+as artifacts.
 
 The separate `export_synthetic_replay_generic` binary converts an **existing
 multi-file synthetic dataset** into `imu.csv` and `gnss.csv`:

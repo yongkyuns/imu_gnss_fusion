@@ -713,7 +713,8 @@ conversion. The residual clock offset is defined by
  \label{eq:clock}
 \end{equation}
 Positive $\tau$ means that the physical observation precedes its GNSS timestamp
-on the IMU clock. Packet arrival latency is a separate quantity.
+on the IMU clock. Interval association uses $t_g$; the residual offset enters
+the local measurement equation. Packet arrival latency is a separate quantity.
 
 Use the receiver's covariance of the actual position/velocity solution,
 including their cross-covariance when supplied. If it is expressed in NED,
@@ -925,45 +926,43 @@ test does not prove the transverse-body-rate assumptions.
 
 \subsection{GNSS time-offset Jacobian}
 
-For either antenna observation $X\in\{p_A,v_A\}$, the physical epoch is
-$t=t_g-\hat\tau$ and the timing column is
-\begin{equation}
- \m H_{X,\tau}=-\frac{d\hat{\m h}_X(t)}{dt}.
- \label{eq:levertimecolumn}
-\end{equation}
-This derivative is taken through the actual dense trajectory and its gyro
-evaluation rule. It is not obtained by reusing the colocated IMU velocity or
-acceleration column. More explicitly, with fixed installed lengths,
+For either antenna observation $X\in\{p_A,v_A\}$, the reported epoch is
+$t_g$. A local time-displacement model accounts for the residual clock error
+inside the measurement equation:
 \begin{align}
- \frac{d\hat{\m h}_{p_A}}{dt}
-  &=\dot{\pn}+\dot{\m C_{\tilde e\tilde c}}\m r_A^c,\\
- \frac{d\hat{\m h}_{v_A}}{dt}
-  &=\dot{\vn}+\dot{\m C_{\tilde e\tilde c}}\sk{\hat{\bw}_{ec}^{\,c}}\m r_A^c
-      +\m C_{\tilde e\tilde c}\sk{\dot{\hat{\bw}_{ec}^{\,c}}}\m r_A^c,\\
- \dot{\m C_{\tilde e\tilde c}}&=\dot{\Cns}\Cms\tr+\Cns\dot{\Cms}\tr,\\
- \dot{\hat{\bw}_{ec}^{\,c}}&=\dot{\Cms}(\what-\Cns\tr\wie)
-       +\Cms(\dot{\what}-\dot{\Cns}\tr\wie).
- \label{eq:levertimedense}
+ \hat{\m h}_{p_A}^{\tau}&=\hat{\m h}_{p_A}-\hat\tau\hat{\m h}_{v_A},\\
+ \hat{\m h}_{v_A}^{\tau}&=\hat{\m h}_{v_A}-\hat\tau\hat{\m a}_A,\\
+ \m H_{X,\tau}&=-\frac{d\hat{\m h}_X(t)}{dt}\bigg|_{t_g}.
+ \label{eq:levertimecolumn}
 \end{align}
-Within a held-input interval, the nominal calibration and mounting means are
-constant, so $\dot{\what}=\m0$ and $\dot{\Cms}=\m0$; the derivatives of
-$\Cns$, position and velocity must still come from the normalized Heun dense
-map. This includes every direct gyro term in the observation rule.
-
-For the continuous nominal rigid-body equations, the corresponding identities are
+All quantities are evaluated at $t_g$. The first-order approximation assumes
+locally smooth motion over the residual offset. The antenna derivatives include
+lever motion. With fixed geometry and held sensor-frame angular rate,
 \begin{align}
  \dot{\hat{\m h}}_{p_A}&=\hat{\m h}_{v_A},\\
- \dot{\hat{\m h}}_{v_A}&=\hat{\m a}_I+
+ \dot{\hat{\m h}}_{v_A}=\hat{\m a}_A
+  &=\hat{\m a}_I+
     \m C_{\tilde e\tilde c}\left(\sk{\dot{\hat{\bw}_{ec}^{\,c}}}+
-                         \sk{\hat{\bw}_{ec}^{\,c}}^{\,2}\right)\m r_A^c,
- &\hat{\m a}_I&=-2\sk{\wie}\vn+
-               \m g^e(\pn)+\Cns\fhat .
+                         \sk{\hat{\bw}_{ec}^{\,c}}^{\,2}\right)\m r_A^c,\\
+ \hat{\m a}_I&=-2\sk{\wie}\vn+\m g^e(\pn)+\Cns\fhat,\\
+ \dot{\hat{\bw}_{ec}^{\,c}}&=-\Cms\dot{\Cns}\tr\wie .
  \label{eq:levercontinuousacceleration}
 \end{align}
-They exhibit the angular-acceleration and centripetal terms that a colocated
-timing model omits. The discrete timing model uses
-Eq.~\eqref{eq:levertimedense}, whose derivative is checked against the same
-observation map.
+The nominal calibration and mounting means are constant during this local
+linearization. The acceleration contains both angular-acceleration and
+centripetal contributions. In stacked notation let $\m h_g$ denote the
+instantaneous antenna position and velocity and $\dot{\m h}_g$ their time
+derivative. With $\m e_\tau$ selecting the clock-offset error, the local
+state and sampled-input Jacobians are
+\begin{align}
+ \m H_g^{\tau}&=\m H_g-\hat\tau\m H_{\dot g}
+                     -\dot{\m h}_g\m e_\tau\tr,\\
+ \m D_g^{\tau}&=\m D_g-\hat\tau\m D_{\dot g}.
+ \label{eq:levertimedense}
+\end{align}
+Here $\m H_{\dot g}$ and $\m D_{\dot g}$ differentiate the local antenna
+velocity and acceleration. They preserve the dependence on the same measured
+IMU input. The clock-offset correction is independent of interval selection.
 
 \section{Joint interval update and numerical realization}
 \label{sec:joint}
@@ -1495,12 +1494,11 @@ physical excitation.
 \subsection{Delayed observations on the predicted trajectory}
 \label{sec:timing}
 
-An observation is associated with its physical acquisition epoch,
-$t_g-\hat\tau$, rather than its packet arrival time. Its covariance and all
-shared input-noise terms refer to that same epoch.
-This follows the measurement-epoch principle in
-\cite[Sec.~4.1]{nasa2025}. The dense map and common-noise kernels below
-specify this filter's treatment of the process noise between epochs.
+An observation is associated with its reported acquisition timestamp $t_g$.
+Its predicted mean uses the clock-displacement model of
+Eq.~\eqref{eq:levertimecolumn}. The covariance and shared input-noise terms
+are referenced to the reported timestamp. The dense map and common-noise
+kernels specify the filter's treatment of the process noise between epochs.
 
 For $0\le s\le h$, let $\beta=s^2/(2h)$ and use the dense extension
 \begin{equation}
@@ -1516,49 +1514,30 @@ With $\m N_s=\m N(\m r_s)$, its derivatives are
  \dot{\tz}_s&=\m N_s[(1-s/h)\m k_0+(s/h)\m k_1].
  \label{eq:densejac}
 \end{align}
-Let $\m H_g$ be the fixed-epoch antenna observation Jacobian, with no time-offset
-column yet, and let $\m D_g$ be its direct IMU-noise coefficient.
-Define $\mathsf H_g=\m H_g\m J_-(\tz_s)$ and let $\m e_\tau$ select the
-time-offset error coordinate. Since $s=t_g-\hat\tau-t_k$, the rows appended
+Let $\m H_g^{\tau}$ and $\m D_g^{\tau}$ be the local observation Jacobians
+including all time-offset terms in Eq.~\eqref{eq:levertimedense}. Define
+$\mathsf H_g=\m H_g^{\tau}\m J_-(\tz_s)$. Since $s=t_g-t_k$, the rows appended
 to the joint factor use
 \begin{align}
- \m A_{g,k}&=\mathsf H_g\m M_s\m J_+(\tz_k)
-               -(\mathsf H_g\dot{\tz}_s)\m e_\tau\tr,\\
- \m D_{g,k}&=\mathsf H_g\m V_s+\m D_g.
+ \m A_{g,k}&=\mathsf H_g\m M_s\m J_+(\tz_k),\\
+ \m D_{g,k}&=\mathsf H_g\m V_s+\m D_g^{\tau}.
  \label{eq:gnssdensejac}
 \end{align}
-The timing column is thus the negative derivative of the actual antenna
-prediction, including its rotational lever velocity. It is not obtained by
-copying the IMU-origin velocity or acceleration into the antenna observation.
 
-The held IMU input is constant inside one aperture, so its direct time
-derivative in this selected measurement map is zero. The map is piecewise
-smooth; crossing an aperture boundary requires a new association and
-consistent relinearization of the affected trajectory and observations. In particular, antenna velocity uses an interval-reconstructed
-angular rate. Second-order prediction accuracy does not by itself certify
-the accuracy of that rate at an arbitrary interior timestamp. The supported
-sampling/motion profile must bound the resulting lever-velocity error; material
-unresolved rate variation requires finer physical sampling or a separately
-qualified reconstruction.
-
+The held IMU input is constant inside one aperture. Antenna velocity and
+acceleration use an interval-reconstructed angular rate. Second-order
+prediction accuracy does not by itself certify the accuracy of that rate at
+an arbitrary interior timestamp. The supported sampling and motion profile
+must bound the resulting lever error; unresolved rate variation requires
+finer physical sampling or a separately qualified reconstruction.
 
 The continuous latent sources comprise the six bias-correction drives and
 the timing drive. Set
 $\m B_\ell(t)=\m G_\ell(t)\m Q_\ell(t)^{1/2}$ and let
 $\bPhi(t,u)$ be the transition of the continuous error dynamics from $u$ to
-$t$. For each GNSS observation $g$ at its physical epoch $t_{m,g}$, define
-\begin{equation}
- \m H_g^{\rm aug}
-   =\m H_g-\m d_g\m e_\tau\tr,
- \qquad
- \m d_g=\mathsf H_g\dot{\tz}(t_{m,g}).
- \label{eq:latenttimingH}
-\end{equation}
-Here $\m H_g$ is the fixed-epoch tangent Jacobian without a timing column,
-and $\m d_g$ uses the same dense observation derivative as
-Eq.~\eqref{eq:gnssdensejac}. The start-state timing contribution remains in
-that equation; the same sensitivity below acts on timing drift between the
-interval start and the observation epoch.
+$t$. For each GNSS observation $g$ at its reported epoch $t_g$, the same
+local Jacobian $\m H_g^{\tau}$ acts on timing drift and other error sources
+between the interval start and its reported timestamp.
 
 For a latent noise impulse at $u\in[t_k,t_{k+1}]$, the endpoint, constraint
 integral and GNSS snapshot kernels are
@@ -1570,8 +1549,8 @@ integral and GNSS snapshot kernels are
    \qquad X\in\{N,T\},\\
  \m K_g(u)&=
  \begin{cases}
-  \m H_g^{\rm aug}\bPhi(t_{m,g},u)\m B_\ell(u),&u\le t_{m,g},\\
-  \m0,&u>t_{m,g}.
+  \m H_g^{\tau}\bPhi(t_g,u)\m B_\ell(u),&u\le t_g,\\
+  \m0,&u>t_g.
  \end{cases}
  \label{eq:latentepochkernels}
 \end{align}
@@ -1601,16 +1580,9 @@ integrated-constraint rows. IMU sample noise and receiver noise remain in
 their separate factors.
 
 
-If a changed time offset changes an interval association, relinearization
-uses one fixed prior distribution and transports all trial Jacobians into
-its tangent coordinates. For a trial correction $\m a^{(j)}$, each process
-or observation map retains its affine expansion
-\begin{equation}
- \m f(\m a)\simeq\m f(\m a^{(j)})+
-           \m F^{(j)}(\m a-\m a^{(j)}).
-\end{equation}
-This is relinearization of the same likelihood, not repeated independent
-conditioning on the same observation.
+Clock-offset corrections leave the reported observation epoch and interval
+association unchanged. The local time-displacement model is evaluated with
+the current prior and the same shared process and receiver noise factors.
 
 Constant-velocity position data can confound delay with position error;
 velocity supplies little timing information without changing motion.
@@ -1853,10 +1825,9 @@ For a held raw gyro input the compensated rate now satisfies
  \dot{\hat{\bw}}_{is}=\dot{\hat{\m b}}_\omega ,
  \label{eq:gmratederivative}
 \end{equation}
-so the constant-compensated-rate simplification following
-Eq.~\eqref{eq:levertimedense} applies only to the baseline. Time-offset
-columns use the derivative of the changed dense observation map, including
-this bias contribution.
+so the local antenna-acceleration model for this extension must also include
+the derivative of the gyro correction. The time-offset Jacobians then follow
+from the corresponding local observation model.
 
 For comparison, the isolated scalar continuous-time model has exact
 transition $\phi_b=e^{-h/T_b}$ and innovation variance

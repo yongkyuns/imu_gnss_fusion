@@ -420,8 +420,8 @@ impl Prediction {
         result
     }
 
-    /// Antenna position/velocity transported to interval-start errors, including
-    /// the delay derivative of this exact normalized dense map.
+    /// Timestamp-associated antenna position/velocity transported to interval-start
+    /// errors. The clock offset enters the local measurement model only.
     pub fn gnss_at(&self, offset: f32, geometry: &Geometry) -> Result<Model<6>, ModelError> {
         let dense = self.dense(offset)?;
         Ok(self.gnss_from_dense(&dense, geometry))
@@ -430,7 +430,7 @@ impl Prediction {
     /// Transport antenna observations from an already evaluated dense state.
     /// The supplied dense state must come from this physical prediction.
     pub fn gnss_from_dense(&self, dense: &DensePrediction, geometry: &Geometry) -> Model<6> {
-        let instantaneous = measurement::gnss(&dense.state, self.input, geometry);
+        let instantaneous = measurement::gnss_at_timestamp(&dense.state, self.input, geometry);
         Self::transport_gnss(dense, &instantaneous)
     }
 
@@ -448,10 +448,6 @@ impl Prediction {
             for row in 0..6 {
                 result.h[(row, column)] += instantaneous.h[(row, column)];
             }
-        }
-        let delay_derivative = instantaneous.h.matvec(&dense.time_derivative);
-        for r in 0..6 {
-            result.h[(r, 18)] -= delay_derivative[r];
         }
         result
     }
@@ -803,6 +799,7 @@ mod tests {
         values[3..6].copy_from_slice(&[8., -2., 1.]);
         values[6..10].copy_from_slice(&[0.8, 0.2, -0.3, 0.4]);
         values[16..20].copy_from_slice(&[0.1, 0.3, 0.7, -0.4]);
+        values[20] = 0.06;
         values[21] = 1.7;
         values[22] = 2.3;
         let state = NominalState::from_array(values).unwrap();
@@ -817,15 +814,14 @@ mod tests {
         .unwrap();
         for offset in [0., 0.0037, prediction.dt] {
             let dense = prediction.dense(offset).unwrap();
-            let instantaneous =
-                measurement::gnss(&dense.state, prediction.input, &Geometry::default());
+            let instantaneous = measurement::gnss_at_timestamp(
+                &dense.state,
+                prediction.input,
+                &Geometry::default(),
+            );
             let actual = Prediction::transport_gnss(&dense, &instantaneous);
-            let mut expected_h = instantaneous.h * dense.transition();
+            let expected_h = instantaneous.h * dense.transition();
             let expected_d = instantaneous.h * dense.input_jacobian() + instantaneous.d;
-            let time = instantaneous.h * dense.time_derivative;
-            for row in 0..6 {
-                expected_h[(row, 18)] -= time[row];
-            }
             assert_eq!(actual.value, instantaneous.value);
             for (a, b) in actual.h.iter().zip(expected_h.iter()) {
                 assert!((a - b).abs() <= 2e-6 + 4e-6 * b.abs());

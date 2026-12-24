@@ -50,7 +50,7 @@ impl MountAlignment {
     ) {
         self.imu_end = Some(end);
         let stationary = self.fix.is_some_and(|fix| {
-            let age = end - (fix.t_s - f64::from(config.delay_s));
+            let age = end - fix.t_s;
             age <= f64::from(config.motion_window_max_s)
                 && speed(fix) <= config.max_stationary_speed_mps
         }) && input.angular_rate.as_vector().norm()

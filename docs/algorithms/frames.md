@@ -206,8 +206,9 @@ $$
 t_m=t_g-\hat\tau.
 $$
 
-Packet delivery latency is separate. Input epochs are continuous seconds, not
-civil time with leap discontinuities. Angles use radians except explicitly named
+The reported timestamp determines interval association; the offset changes the
+GNSS observation model. Packet delivery latency is separate. Input epochs are
+continuous seconds, not civil time with leap discontinuities. Angles use radians except explicitly named
 degree fields such as `lat_deg` and `lon_deg`.
 
 For input types and conversion boundaries, continue with

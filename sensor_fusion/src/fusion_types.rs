@@ -88,8 +88,8 @@ pub struct InitializationConfig {
 }
 #[derive(Clone, Copy, Debug)]
 pub struct TimingConfig {
-    /// Fixed buffering latency. Must cover positive clock offset and packet
-    /// lateness; output epoch explicitly reports this intentional latency.
+    /// Fixed buffering latency covering packet delivery lateness. The output
+    /// epoch explicitly reports this intentional latency.
     pub buffer_latency_s: f64,
 }
 #[derive(Clone, Copy, Debug)]
@@ -161,7 +161,7 @@ impl Default for Config {
                 initial_travel_direction: InitialTravelDirection::Forward,
                 prior_std: vector![
                     10.; 10.; 15.; 1.; 1.; 1.; 0.09; 0.09; 0.18; 0.15; 0.15; 0.15; 0.002; 0.002;
-                    0.002; 0.15; 0.15; 0.18; 0.01; 0.25; 0.5
+                    0.002; 0.15; 0.15; 0.18; 0.1; 0.25; 0.5
                 ],
                 delay_s: 0.,
                 antenna_height_m: 0.,
