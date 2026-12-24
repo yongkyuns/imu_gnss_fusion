@@ -353,7 +353,7 @@ impl InnovationAccumulator {
             present: self.count + self.invalid,
             accepted: self.accepted,
             invalid: self.invalid,
-            mean_dimension_normalized_nis: (self.count > 0).then(|| self.nis / self.count as f64),
+            mean_dimension_normalized_nis: (self.count > 0).then_some(self.nis / self.count as f64),
             mean_whitened_residual: self.mean.map(|v| v / self.count.max(1) as f64),
             mean_whitened_squared_residual: self.square.map(|v| v / self.count.max(1) as f64),
             lag_one_product: self.lag.map(|v| v / self.pairs.max(1) as f64),

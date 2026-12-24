@@ -520,8 +520,8 @@ fn whiten_block(
     for row in 0..dimensions {
         for column in 0..=row {
             let mut value = correlation[start + row][start + column];
-            for k in 0..column {
-                value -= lower[row][k] * lower[column][k];
+            for (&a, &b) in lower[row][..column].iter().zip(&lower[column][..column]) {
+                value -= a * b;
             }
             if !value.is_finite() {
                 return Err(CovarianceFailure::NonFiniteStatistic);
