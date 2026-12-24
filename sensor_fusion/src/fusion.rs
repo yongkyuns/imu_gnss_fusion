@@ -452,9 +452,9 @@ impl SensorFusion {
         was_initialized: bool,
     ) -> Update {
         let health = self.health();
-        let event = self.report.map_or(0, |r| {
-            u32::from(r.diagnostics.rejected_mask() & 3) | if r.timing_rejected { 3 } else { 0 }
-        });
+        let event = self
+            .report
+            .map_or(0, |r| u32::from(r.diagnostics.rejected_mask() & 3));
         Update {
             state: health.state,
             mount_ready: self.mount_ready(),
@@ -620,7 +620,7 @@ impl SensorFusion {
             .estimator
             .as_ref()
             .ok_or(RuntimeError::RequiresInitialization)?;
-        if sample.t_s - f64::from(filter.state().delay_s) <= filter.epoch_s() {
+        if sample.t_s <= filter.epoch_s() {
             return Err(RuntimeError::ObservationTooLate);
         }
         if self.gnss_len == GNSS_CAPACITY {
@@ -687,7 +687,7 @@ impl SensorFusion {
 
     fn try_initialize(&mut self, gnss: GnssSample) -> Result<(), RuntimeError> {
         let config = self.config.initialization;
-        let epoch = gnss.t_s - f64::from(config.delay_s);
+        let epoch = gnss.t_s;
         if self.latest_imu.is_some_and(|imu| imu.t_s < epoch) {
             return Ok(());
         }
@@ -746,9 +746,12 @@ impl SensorFusion {
         });
         let q_nc = Rotation::<Ned, Car>::from_euler_zyx(0., 0., heading)
             .ok_or(RuntimeError::InvalidInput)?;
+        let velocity_e = q_en * velocity;
         let state = NominalState {
-            x_e: position,
-            v_e: q_en * velocity,
+            // Seed at the reported timestamp, using the receiver velocity for
+            // a first-order position correction from the initial offset prior.
+            x_e: position + velocity_e.cast::<f64>() * f64::from(config.delay_s),
+            v_e: velocity_e,
             q_es: q_en * q_nc * mount,
             b_f: Vector3::default(),
             b_omega: Vector3::default(),
@@ -788,17 +791,16 @@ impl SensorFusion {
                 .estimator
                 .as_mut()
                 .ok_or(RuntimeError::RequiresInitialization)?;
-            let delay = f64::from(filter.state().delay_s);
             let mut observation = None;
             if let Some(g) = self.gnss[0] {
-                let epoch = g.stamp_s - delay;
+                let epoch = g.stamp_s;
                 if epoch < entry.interval.start_s {
                     self.pop_gnss();
                     return Err(RuntimeError::ObservationTooLate);
                 }
                 if epoch <= entry.interval.end_s {
                     if self.gnss_len > 1
-                        && self.gnss[1].is_some_and(|g| g.stamp_s - delay <= entry.interval.end_s)
+                        && self.gnss[1].is_some_and(|g| g.stamp_s <= entry.interval.end_s)
                     {
                         self.remove_gnss(1);
                         return Err(RuntimeError::MultipleFixesInAperture);
@@ -822,18 +824,11 @@ impl SensorFusion {
                 }
             };
             if observation.is_some() {
-                self.last_gnss_rejection_mask = if report.timing_rejected {
-                    GNSS_EVENT_POSITION_REJECTED | GNSS_EVENT_VELOCITY_REJECTED
-                } else {
-                    u32::from(report.diagnostics.rejected_mask())
-                        & (GNSS_EVENT_POSITION_REJECTED | GNSS_EVENT_VELOCITY_REJECTED)
-                };
+                self.last_gnss_rejection_mask = u32::from(report.diagnostics.rejected_mask())
+                    & (GNSS_EVENT_POSITION_REJECTED | GNSS_EVENT_VELOCITY_REJECTED);
             }
-            if observation.is_some()
-                && !report.timing_rejected
-                && report.diagnostics.blocks[..2].iter().any(|b| b.accepted)
-            {
-                self.last_accepted_gnss_s = observation.map(|g| g.stamp_s - delay);
+            if observation.is_some() && report.diagnostics.blocks[..2].iter().any(|b| b.accepted) {
+                self.last_accepted_gnss_s = observation.map(|g| g.stamp_s);
             }
             self.distance_m += filter.state().v_e.as_vector().norm()
                 * (entry.interval.end_s - entry.interval.start_s) as f32;

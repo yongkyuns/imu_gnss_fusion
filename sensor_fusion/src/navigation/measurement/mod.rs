@@ -84,6 +84,39 @@ pub fn gnss(state: &NominalState, input: ImuInput, geometry: &Geometry) -> Model
     let k = kinematics(state, input);
     let p = gnss_position::antenna_position_with_kinematics(state, geometry, &k);
     let v = gnss_velocity::antenna_velocity_with_kinematics(state, geometry, &k);
+    stack_receiver(p, v)
+}
+
+/// Receiver observation associated with its reported acquisition timestamp.
+/// A residual clock offset changes the predicted position and velocity through
+/// a first-order local time displacement; it does not change input consumption.
+pub(crate) fn gnss_at_timestamp(
+    state: &NominalState,
+    input: ImuInput,
+    geometry: &Geometry,
+) -> Model<6> {
+    let k = kinematics(state, input);
+    let mut position = gnss_position::antenna_position_with_kinematics(state, geometry, &k);
+    let mut velocity = gnss_velocity::antenna_velocity_with_kinematics(state, geometry, &k);
+    let acceleration =
+        gnss_velocity::antenna_acceleration_with_kinematics(state, input, geometry, &k);
+    let delay = state.delay_s;
+    position.value -= velocity.value * f64::from(delay);
+    position.h -= velocity.h * delay;
+    position.d -= velocity.d * delay;
+    for row in 0..3 {
+        position.h[(row, super::state::ErrorIndex::DELAY)] = -velocity.value[row] as f32;
+    }
+    velocity.value -= acceleration.value * f64::from(delay);
+    velocity.h -= acceleration.h * delay;
+    velocity.d -= acceleration.d * delay;
+    for row in 0..3 {
+        velocity.h[(row, super::state::ErrorIndex::DELAY)] = -acceleration.value[row] as f32;
+    }
+    stack_receiver(position, velocity)
+}
+
+fn stack_receiver(p: Model<3>, v: Model<3>) -> Model<6> {
     let mut result = Model::<6>::zero();
     *result.value.segment_mut_at::<3, 0>() = p.value;
     *result.value.segment_mut_at::<3, 3>() = v.value;

@@ -18,15 +18,16 @@ angular-rate means it contains. A `GnssSample.t_s` marks receiver acquisition.
 Both use continuous seconds on the agreed time scale; network or driver arrival
 time is a separate property.
 
-For the estimated GNSS-to-IMU offset $\hat\tau$, the physical measurement epoch is
+The wrapper associates each fix with the IMU interval containing its reported
+acquisition timestamp. The residual GNSS-to-IMU clock offset is estimated within
+the antenna position and velocity observation model.
 
-$$
-t_m = t_g - \hat\tau.
-$$
+Firmware can own transport buffering and timestamp ordering before calling the
+facade. For that integration set `Config.timing.buffer_latency_s` to zero, and
+submit observations in common timestamp order (GNSS before IMU at equal
+endpoints). The estimated clock offset is independent of the transport holdback.
 
-A positive offset places the measurement earlier than its GNSS timestamp. The
-streaming wrapper holds raw intervals long enough for the corresponding fix to
-arrive. On an IMU call, the processing watermark is
+When the facade owns transport buffering, its processing watermark on an IMU call is
 
 $$
 t_{\mathrm{watermark}} = t_{\mathrm{latest\ IMU}} - L,
@@ -42,10 +43,10 @@ stream normally reports a state about ten input intervals behind the newest
 sample. This is intentional waiting for input. The filter does not extrapolate
 that result to packet arrival time.
 
-Choose latency to cover expected packet lateness and positive time offset while
-remaining within the queue capacity at the actual sensor rate. The model uses
-acquisition epochs; increasing the queue does not enable replay of arbitrary
-already-consumed observations.
+Choose latency to cover expected packet lateness while remaining within the
+queue capacity at the actual sensor rate. The model uses acquisition epochs;
+increasing the queue does not enable replay of arbitrary already-consumed
+observations.
 
 ### Bounded storage
 
@@ -71,11 +72,10 @@ horizontal rows or no rows according to the receiver's availability. A missing
 component contributes no observation. The selected receiver rows retain any
 supplied covariance between them.
 
-If a clock correction would move a fix into another aperture, the core retries
-the same prediction from the original prior without that receiver observation.
-`StepReport.timing_rejected` identifies this outcome. Other accepted constraints
-can still contribute. The receiver fix is consumed by that attempt; it is not
-conditioned again at a different time.
+The receiver block is evaluated at the reported timestamp. Its clock-offset
+sensitivity and nominal time-displacement term participate in the statistical
+innovation test for the scheduled observation. Updating the offset leaves the
+associated interval and subsequent packet ordering unchanged.
 
 ### Constraint cadence
 

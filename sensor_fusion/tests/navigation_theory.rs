@@ -891,7 +891,7 @@ mod scenarios {
         let observed = get("joint_receiver_value");
         let fix = GnssObservation {
             velocity_projection: sensor_fusion::navigation::VelocityProjection::Ecef,
-            stamp_s: get("epoch")[0] + f64::from(state.delay_s),
+            stamp_s: get("epoch")[0],
             position_e: Position::from_array(core::array::from_fn(|i| observed[i])),
             velocity_e: Vector3::from_array(core::array::from_fn(|i| observed[3 + i] as f32)),
             covariance: MeasurementCovariance::correlated(matrix6("joint_receiver_covariance"))
@@ -1056,7 +1056,7 @@ mod scenarios {
     }
 
     #[test]
-    fn delay_update_outside_supported_aperture_retries_from_the_original_prior() {
+    fn clock_correction_can_exceed_the_aperture_without_changing_association() {
         let (mut state, raw) = stationary();
         state.v_e[0] = 10.;
         let mut cfg = config();
@@ -1070,9 +1070,8 @@ mod scenarios {
             0.,
         )
         .unwrap();
-        let mut predicted = filter.clone();
-        let event = interval(&filter, raw, 0.1);
-        let observation = Prediction::new(&state, raw, 0.1)
+        let event = interval(&filter, raw, 0.01);
+        let observation = Prediction::new(&state, raw, 0.01)
             .unwrap()
             .gnss_at(0.01, &Geometry::default())
             .unwrap();
@@ -1102,13 +1101,33 @@ mod scenarios {
                 },
             )
             .unwrap();
-        predicted.step(event, Observations::default()).unwrap();
-        assert!(report.timing_rejected);
-        assert_eq!(filter.state(), predicted.state());
-        assert_eq!(
-            filter.covariance().to_covariance(),
-            predicted.covariance().to_covariance()
-        );
+        assert!(!report.timing_rejected);
+        assert_eq!(report.epoch_s, event.end_s);
+        assert!((filter.state().delay_s - 0.03).abs() < 2e-4);
+        assert!(filter.covariance().variances()[18] < variances[18] / 100.);
+
+        // The new estimate exceeds the aperture duration. The next fix still
+        // belongs to the next timestamp interval and can be conditioned there.
+        let next = interval(&filter, raw, 0.01);
+        let prediction = Prediction::new(filter.state(), raw, 0.01).unwrap();
+        let expected = prediction.gnss_at(0.01, &Geometry::default()).unwrap();
+        let next_fix = GnssObservation {
+            stamp_s: next.end_s,
+            position_e: Position::from_array(core::array::from_fn(|i| expected.value[i])),
+            velocity_e: Vector3::from_array(core::array::from_fn(|i| expected.value[3 + i] as f32)),
+            ..fix
+        };
+        let next_report = filter
+            .step(
+                next,
+                Observations {
+                    gnss: Some(next_fix),
+                    ..Observations::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(next_report.epoch_s, next.end_s);
+        assert_eq!(next_report.diagnostics.accepted_rows, 6);
     }
 
     /// Run explicitly in release mode; host timings have no portable CI limit.

@@ -82,9 +82,8 @@ def expected_values(model):
 def joint_reference(model, step, geometry, epoch):
     """Independent complete-aperture common factor and full joint posterior.
 
-    The delay is a considered parameter in this algebra case, so the deliberately
-    general constraint residual cannot change its aperture association. Its prior,
-    drift and every cross-covariance still participate in the calculation.
+    The delay is a considered parameter in this algebra case. Its prior, drift
+    and every cross-covariance still participate in the calculation.
     """
     std = np.array([1., 1.3, .8, .3, .2, .25, .03, .02, .04,
                     .02, .01, .03, .002, .0015, .001, .04, .05, .03, .02, .2, .3])
@@ -107,10 +106,9 @@ def joint_reference(model, step, geometry, epoch):
     midpoint = model.dense(step, step.dt / 2)[0]
     a = model.continuous(midpoint, step.raw)
     h_constraint = model.observe(midpoint, step.raw, geometry)[1][6:] @ model.lift(midpoint)
-    dense, _, _, derivative = model.dense(step, epoch)
-    _, h_gnss_ambient, _ = model.observe(dense, step.raw, geometry)
-    h_gnss = h_gnss_ambient[:6] @ model.lift(dense)
-    h_gnss[:, 18] -= h_gnss_ambient[:6] @ derivative
+    dense, _, _, _ = model.dense(step, epoch)
+    _, h_gnss_ambient, _ = model.receiver_at_timestamp(dense, step.raw, geometry)
+    h_gnss = h_gnss_ambient @ model.lift(dense)
     injection = np.zeros((ERROR, 7))
     injection[9:15, :6] = np.eye(6)
     injection[18, 6] = 1.

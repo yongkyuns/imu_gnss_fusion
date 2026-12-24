@@ -88,7 +88,8 @@ same offset twice. Their signs are described in
 `initialization.prior_std` supplies the standard deviations for the starting
 diagonal covariance in the [core error ordering](algorithms/navigation-filter.md#state).
 Position, velocity and sensor attitude use ECEF axes. Bias corrections use
-sensor axes and mounting errors use car axes.
+sensor axes and mounting errors use car axes. The default initial clock offset
+mean is zero with a standard deviation of 0.1 s (`prior_std[18]`).
 
 ## Frame and precision types
 
@@ -157,7 +158,7 @@ do not add navigation measurements.
 | `ImuSample.t_s` | End of the physical measured-mean interval, in continuous seconds. |
 | `ImuSample.gyro_radps` | Interval-mean angular rate in calibrated sensor axes. |
 | `ImuSample.accel_mps2` | Interval-mean specific force in sensor axes. |
-| `GnssSample.t_s` | Receiver acquisition timestamp, before the estimated residual clock offset. |
+| `GnssSample.t_s` | Reported receiver acquisition timestamp, used for interval association. |
 | `GnssSample.lat_deg/lon_deg/height_m` | WGS84 latitude/longitude degrees and ellipsoidal height. |
 | `GnssSample.vel_ned_mps` | Measured north/east/down velocity at the fix. |
 | `GnssSample.velocity_mode` | Three measured velocity components, horizontal only, or no velocity likelihood. |
@@ -188,6 +189,9 @@ Input timestamps must increase within each sensor stream. GNSS and IMU may
 arrive in different orders as long as acquisition epochs fit the configured
 buffering window. The [streaming contract](runtime-state-and-persistence.md)
 describes the output delay, buffer bounds and recovery behavior.
+Firmware that handles transport lateness before this facade can set
+`timing.buffer_latency_s = 0` and submit the merged stream in acquisition-time
+order, with GNSS preceding IMU at a shared interval endpoint.
 
 ### Partial receiver velocity
 
@@ -307,7 +311,7 @@ let report = filter.step(
 
 An interval must begin exactly at `filter.epoch_s()`, have positive duration
 within `max_interval_s`, and represent a new physical measured mean. GNSS must
-lie inside that interval after subtracting the nominal time offset. One step
+lie inside that interval at its reported acquisition timestamp. One step
 accepts at most one GNSS solution. Supplying the same mean as several independent
 intervals would change its noise model.
 

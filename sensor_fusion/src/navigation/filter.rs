@@ -38,7 +38,7 @@ pub struct ImuInterval {
     pub input: ImuInput,
 }
 
-/// Receiver PVT at one timestamp, before the estimated GNSS-to-IMU time offset.
+/// Receiver PVT at its reported acquisition timestamp.
 #[derive(Clone, Copy, Debug)]
 pub struct GnssObservation {
     pub stamp_s: f64,
@@ -159,8 +159,8 @@ impl From<ModelError> for FilterError {
 pub struct StepReport {
     pub epoch_s: f64,
     pub diagnostics: UpdateDiagnostics,
-    /// The linearized delay correction would leave this input aperture. That
-    /// receiver block was omitted and the same prior recomputed without it.
+    /// Retained for compatibility. The clock-offset state no longer changes
+    /// aperture association, so a completed step reports false.
     pub timing_rejected: bool,
     pub correction: ErrorState,
 }
@@ -379,7 +379,7 @@ impl NavigationFilter {
         if dt > self.config.max_interval_s {
             return Err(FilterError::IntervalTooLong);
         }
-        let gnss_offset = if let Some(g) = observations.gnss {
+        let gnss_epoch_offset = if let Some(g) = observations.gnss {
             if !g.stamp_s.is_finite()
                 || !g.position_e.is_finite()
                 || (g.velocity_projection.dimensions() > 0 && !g.velocity_e.is_finite())
@@ -389,7 +389,7 @@ impl NavigationFilter {
             if self.last_gnss_stamp_s.is_some_and(|last| g.stamp_s <= last) {
                 return Err(FilterError::DuplicateObservation);
             }
-            let offset = g.stamp_s - f64::from(self.state.delay_s) - interval.start_s;
+            let offset = g.stamp_s - interval.start_s;
             if offset < 0.0 || offset > interval.end_s - interval.start_s {
                 return Err(FilterError::ObservationOutsideInterval);
             }
@@ -476,38 +476,15 @@ impl NavigationFilter {
         // introducing additional matrix-sized locals on the embedded stack.
         let prediction_storage = Prediction::new(&self.state, interval.input, dt);
         let prediction = prediction_storage.as_ref().map_err(|error| *error)?;
-        let mut correction_storage = self.condition(
+        let correction_storage = self.condition(
             prior,
             prediction,
             observations,
-            gnss_offset,
+            gnss_epoch_offset,
             measured_aperture_s,
             valid_duration,
         );
-        let mut correction = correction_storage.as_mut().map_err(|error| *error)?;
-        let mut timing_rejected = false;
-        if let Some(offset) = gnss_offset {
-            let corrected_offset = offset - correction.estimate.delta[18];
-            let receiver_accepted = correction.diagnostics.blocks[..2]
-                .iter()
-                .any(|b| b.accepted);
-            if receiver_accepted && !(0.0..=dt).contains(&corrected_offset) {
-                // Fixed-prior retry, not a second conditioning of the first posterior.
-                correction_storage = self.condition(
-                    prior,
-                    prediction,
-                    Observations {
-                        gnss: None,
-                        ..observations
-                    },
-                    None,
-                    measured_aperture_s,
-                    valid_duration,
-                );
-                correction = correction_storage.as_mut().map_err(|error| *error)?;
-                timing_rejected = true;
-            }
-        }
+        let correction = correction_storage.as_ref().map_err(|error| *error)?;
         let candidate = prediction.end.inject(&correction.estimate.delta)?;
         // Commit only after all state and factor calculations succeed.
         self.state = candidate;
@@ -522,7 +499,7 @@ impl NavigationFilter {
         Ok(StepReport {
             epoch_s: self.epoch_s,
             diagnostics: correction.diagnostics,
-            timing_rejected,
+            timing_rejected: false,
             correction: correction.estimate.delta,
         })
     }
@@ -550,7 +527,7 @@ impl NavigationFilter {
         covariance: &DenseCovariance,
         prediction: &Prediction,
         observations: Observations,
-        gnss_offset: Option<f32>,
+        gnss_epoch_offset: Option<f32>,
         measured_aperture_s: f32,
         pseudo_valid_duration_s: [f32; 2],
     ) -> Result<DenseCorrection, FilterError> {
@@ -559,7 +536,7 @@ impl NavigationFilter {
                 covariance,
                 prediction,
                 observations,
-                gnss_offset,
+                gnss_epoch_offset,
                 measured_aperture_s,
                 pseudo_valid_duration_s,
             )
@@ -582,7 +559,7 @@ impl NavigationFilter {
         covariance: &DenseCovariance,
         prediction: &Prediction,
         observations: Observations,
-        gnss_offset: Option<f32>,
+        gnss_epoch_offset: Option<f32>,
         measured_aperture_s: f32,
         pseudo_valid_duration_s: [f32; 2],
     ) -> Result<DenseCorrection, FilterError> {
@@ -593,7 +570,7 @@ impl NavigationFilter {
         prediction.forecast_factors(&white, &mut update.error);
         scale_sample_noise(&mut update.error, mean_scale);
         let midpoint = prediction.state_at(prediction.dt * 0.5)?;
-        let latent = LatentQuadrature::new(prediction, &midpoint, &self.config, gnss_offset);
+        let latent = LatentQuadrature::new(prediction, &midpoint, &self.config, gnss_epoch_offset);
         latent.fill_error(prediction.dt, &mut update.error);
         let rear_column = 27 + latent.columns();
         let turn_column = rear_column
@@ -619,7 +596,7 @@ impl NavigationFilter {
             turn_column,
             receiver_column,
         };
-        if let (Some(gnss), Some(offset)) = (observations.gnss, gnss_offset) {
+        if let (Some(gnss), Some(offset)) = (observations.gnss, gnss_epoch_offset) {
             self.condition_receiver(
                 &mut update,
                 prediction,
@@ -657,15 +634,11 @@ impl NavigationFilter {
     ) -> Result<(), FilterError> {
         let dense = prediction.dense(offset)?;
         let mut instantaneous =
-            measurement::gnss(&dense.state, prediction.input, &self.config.geometry);
+            measurement::gnss_at_timestamp(&dense.state, prediction.input, &self.config.geometry);
         let mut model = Prediction::transport_gnss(&dense, &instantaneous);
         gnss.velocity_projection.apply(&mut model);
         gnss.velocity_projection.apply(&mut instantaneous);
-        let mut local_h = instantaneous.h;
-        let timing_derivative = &local_h * &dense.time_derivative;
-        for (row, derivative) in timing_derivative.iter().enumerate() {
-            local_h[(row, 18)] -= derivative;
-        }
+        let local_h = instantaneous.h;
 
         let gates = self.config.gates.limits();
         let dimensions = gnss.velocity_projection.dimensions();
@@ -905,7 +878,7 @@ impl LatentQuadrature {
         prediction: &Prediction,
         midpoint: &NominalState,
         config: &FilterConfig,
-        gnss_offset: Option<f32>,
+        gnss_epoch_offset: Option<f32>,
     ) -> Self {
         let intensity = config.noise.bias_clock.factor();
         let mut result = Self {
@@ -946,7 +919,7 @@ impl LatentQuadrature {
             result.source_count += 1;
         }
         if result.source_count != 0 {
-            let split = gnss_offset.unwrap_or(prediction.dt);
+            let split = gnss_epoch_offset.unwrap_or(prediction.dt);
             for (lo, hi) in [(0.0, split), (split, prediction.dt)] {
                 if hi <= lo {
                     continue;

@@ -17,7 +17,7 @@ records describe the estimator. They are not additional aiding measurements.
 | `Update.error` | A packet admission, timing, model or numerical error. Ordinary innovation rejection is reported separately. |
 | `NavigationMotion.epoch_s` or `NavigationSolution.epoch_s` | The actual state epoch after buffering and processing. Use this time on plots and map comparisons. |
 | `StepReport.epoch_s` | The endpoint of the interval represented by that report. |
-| `StepReport.timing_rejected` | A proposed clock correction would move the GNSS fix outside its associated interval; the core recomputed from the same prior without it. |
+| `StepReport.timing_rejected` | Compatibility field, always `false` with timestamp-based association. |
 
 A wrapper call can drain more than one interval. The returned report is the
 latest successful one, not a list of every step taken by that call. If a later
@@ -171,7 +171,7 @@ is false; they are not a calibration-persistence verdict.
 
 1. Check `Update.error` and the output epoch to establish whether processing
    advanced to the time being inspected.
-2. Check `timing_rejected` and each block's presence before interpreting its NIS.
+2. Check each block's presence before interpreting its NIS.
 3. Inspect accepted/rejected results and the actual velocity dimension.
 4. Compare uncertainty with `Config.health` and check the reason mask.
 5. Check current tilt and yaw readiness separately from the latched phase.

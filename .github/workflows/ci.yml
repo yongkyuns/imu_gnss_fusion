@@ -88,12 +88,24 @@ jobs:
         # Fixed epochs across independent runs, before plot decimation.
         run: cargo test -p fusion_tools --release --test covariance_consistency --locked -- --ignored --nocapture
 
+      - name: Synthetic GNSS timestamp-offset and transport campaign
+        run: cargo test -p fusion_tools --release --test synthetic_clock_offset --locked -- --ignored --nocapture
+
       - name: Retain covariance campaign reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: covariance-consistency-${{ matrix.os_name }}
           path: target/covariance-smoke
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Retain synthetic timestamp-offset campaign reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: synthetic-clock-offset-${{ matrix.os_name }}
+          path: target/synthetic-clock-offset
           if-no-files-found: error
           retention-days: 14
 

@@ -243,8 +243,8 @@ fn observer_sees_each_committed_interval_once_without_changing_the_filter() {
 }
 
 #[test]
-fn late_arrival_inside_buffer_matches_direct_physical_epoch_processing() {
-    for delay in [0., 0.005, -0.005] {
+fn delayed_delivery_uses_the_reported_epoch_independent_of_clock_state() {
+    for delay in [0., 0.06, -0.06] {
         let (config, state, prior, raw) = fixture(0., 0.05, delay);
         let mut streaming = SensorFusion::from_prior(config, state, prior, 0.).unwrap();
         let mut direct = NavigationFilter::new(config.filter, state, prior, 0.).unwrap();
@@ -257,7 +257,7 @@ fn late_arrival_inside_buffer_matches_direct_physical_epoch_processing() {
                 None
             );
         }
-        let gnss = fix(0.025 + f64::from(delay));
+        let gnss = fix(0.025);
         assert_eq!(streaming.process_gnss(gnss).error, None);
         // Rejected duplicate must not produce another receiver likelihood.
         assert_eq!(
@@ -360,7 +360,8 @@ fn epoch_precision_preserves_100_hz_intervals_at_large_absolute_times() {
 
 #[test]
 fn nonfinite_packets_and_late_gnss_do_not_poison_subsequent_input() {
-    let (config, state, prior, raw) = fixture(0., 0., 0.);
+    // A negative clock offset must not make a genuinely late packet admissible.
+    let (config, state, prior, raw) = fixture(0., 0., -0.05);
     let mut stream = SensorFusion::from_prior(config, state, prior, 0.).unwrap();
     assert_eq!(stream.process_imu(imu(0., raw)).error, None);
     assert_eq!(stream.process_imu(imu(0.01, raw)).error, None);
@@ -692,6 +693,7 @@ fn known_mount_waits_only_for_speed_and_seeds_the_configured_diagonal() {
     let mount = upside_down_mount();
     let mut config = Config::default();
     config.initialization.mount_mode = sensor_fusion::MountMode::Manual(mount);
+    config.initialization.delay_s = 0.06;
     let mut stream = SensorFusion::with_config(config).unwrap();
     let mut gnss = fix(1.);
     gnss.vel_ned_mps = Vector3::new(0., 19.99 / 3.6, 0.);
@@ -704,6 +706,7 @@ fn known_mount_waits_only_for_speed_and_seeds_the_configured_diagonal() {
     assert!(stream.process_gnss(gnss).navigation_started);
     let filter = stream.navigation().unwrap();
     assert_eq!(filter.epoch_s(), gnss.t_s);
+    assert_eq!(filter.state().delay_s, config.initialization.delay_s);
     assert_eq!(filter.state().q_cs, mount);
     assert_eq!(filter.state().b_f, Vector3::default());
     assert_eq!(filter.state().b_omega, Vector3::default());
@@ -714,6 +717,15 @@ fn known_mount_waits_only_for_speed_and_seeds_the_configured_diagonal() {
         expected.to_covariance()
     );
     let q_en = geodetic::ned_to_ecef(gnss.lat_deg.to_radians(), gnss.lon_deg.to_radians()).unwrap();
+    let receiver_position = geodetic::geodetic_to_ecef(
+        gnss.lat_deg.to_radians(),
+        gnss.lon_deg.to_radians(),
+        gnss.height_m,
+    )
+    .unwrap();
+    let expected_position = receiver_position
+        + (q_en * gnss.vel_ned_mps).cast::<f64>() * f64::from(config.initialization.delay_s);
+    assert_eq!(filter.state().x_e, expected_position);
     let q_nc = Rotation::<Ned, Car>::from_euler_zyx(0., 0., core::f32::consts::FRAC_PI_2).unwrap();
     assert!(
         quaternion_distance_rad(
