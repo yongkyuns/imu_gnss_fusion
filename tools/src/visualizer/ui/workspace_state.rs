@@ -44,6 +44,9 @@ pub(super) enum AnalysisPlot {
     MountYaw,
     GyroCorrection,
     AccelCorrection,
+    GnssImuDelay,
+    AntennaHeight,
+    RearAxleDistance,
     RawGyro,
     RawAccel,
     Initialization,
@@ -54,7 +57,7 @@ pub(super) enum AnalysisPlot {
 }
 
 impl AnalysisPlot {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 25] = [
         Self::Speed,
         Self::Roll,
         Self::Pitch,
@@ -70,6 +73,9 @@ impl AnalysisPlot {
         Self::MountYaw,
         Self::GyroCorrection,
         Self::AccelCorrection,
+        Self::GnssImuDelay,
+        Self::AntennaHeight,
+        Self::RearAxleDistance,
         Self::RawGyro,
         Self::RawAccel,
         Self::Initialization,
@@ -94,8 +100,11 @@ impl AnalysisPlot {
             Self::MountRoll => "Mount roll · deg",
             Self::MountPitch => "Mount pitch · deg",
             Self::MountYaw => "Mount yaw · deg",
-            Self::GyroCorrection => "Gyro correction · deg/s",
-            Self::AccelCorrection => "Specific-force correction · m/s²",
+            Self::GyroCorrection => "Gyro bias correction · deg/s",
+            Self::AccelCorrection => "Accelerometer bias correction · m/s²",
+            Self::GnssImuDelay => "GNSS/IMU delay · s",
+            Self::AntennaHeight => "Antenna height · m",
+            Self::RearAxleDistance => "Rear-axle distance · m",
             Self::RawGyro => "Measured angular rate · deg/s",
             Self::RawAccel => "Measured specific force · m/s²",
             Self::Initialization => "Navigation initialization markers",
@@ -149,6 +158,14 @@ impl AnalysisPlot {
             }
             Self::GyroCorrection => trace_refs(&data.navigation_bias_gyro),
             Self::AccelCorrection => trace_refs(&data.navigation_bias_accel),
+            Self::GnssImuDelay | Self::AntennaHeight | Self::RearAxleDistance => {
+                let name = match self {
+                    Self::GnssImuDelay => "GNSS/IMU delay",
+                    Self::AntennaHeight => "antenna height",
+                    _ => "rear-axle distance",
+                };
+                concat_trace_refs_matching([data.navigation_parameters.as_slice()], &[name])
+            }
             Self::RawGyro => trace_refs(&data.imu_raw_gyro),
             Self::RawAccel => trace_refs(&data.imu_raw_accel),
             Self::Initialization => concat_trace_refs_matching(
@@ -553,5 +570,33 @@ mod tests {
         assert!(AnalysisPlot::GyroCorrection.traces(&data).is_empty());
         // Catalog filtering leaves the data and compatibility keys untouched.
         assert_eq!(data.navigation_cmp_att.len(), 3);
+    }
+
+    #[test]
+    fn catalog_exposes_each_estimated_scalar_state() {
+        let states = [
+            (AnalysisPlot::GnssImuDelay, "Navigation GNSS/IMU delay [s]"),
+            (AnalysisPlot::AntennaHeight, "Navigation antenna height [m]"),
+            (
+                AnalysisPlot::RearAxleDistance,
+                "Navigation rear-axle distance [m]",
+            ),
+        ];
+        let data = PlotData {
+            navigation_parameters: states
+                .iter()
+                .map(|(_, name)| Trace {
+                    name: (*name).to_owned(),
+                    points: vec![[0.0, 1.0]],
+                })
+                .collect(),
+            ..Default::default()
+        };
+        for (plot, name) in states {
+            assert!(AnalysisPlot::ALL.contains(&plot));
+            assert_eq!(plot.traces(&data).len(), 1);
+            assert_eq!(plot.traces(&data)[0].name, name);
+            assert!(super::super::uncertainty::sigma_channel(name).is_some());
+        }
     }
 }

@@ -38,11 +38,22 @@ impl App {
                     });
                 });
                 ui.horizontal_wrapped(|ui| {
-                    let label = self.workspace.applied.as_ref().map(|run| run.label.as_str()).unwrap_or("Choose a recording or synthetic scenario");
-                    ui.add(egui::Label::new(egui::RichText::new(label).color(self.ui_theme.palette().muted_text)).truncate()).on_hover_text(label);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let show_label = !self.draw_native_recording_picker(ui);
+                    #[cfg(target_arch = "wasm32")]
+                    let show_label = true;
+                    if show_label {
+                        let label = self.workspace.applied.as_ref().map(|run| run.label.as_str()).unwrap_or("Choose a recording or synthetic scenario");
+                        ui.add(egui::Label::new(egui::RichText::new(label).color(self.ui_theme.palette().muted_text)).truncate()).on_hover_text(label);
+                    }
                     if self.workspace.settings_changed { ui.colored_label(self.ui_theme.palette().warning, "Settings changed · results unchanged"); }
                     #[cfg(target_arch = "wasm32")]
                     if self.web_datasets.loading_replay || self.web_datasets.loading_dataset { ui.spinner(); ui.weak(&self.web_status); }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if let Some(status) = &self.replay_status {
+                        if self.native_replay_job.is_some() { ui.spinner(); ui.weak(status); }
+                        else if status.contains("failed") { ui.colored_label(self.ui_theme.palette().warning, status); }
+                    }
                 });
                 if self.workspace.initialization_incomplete(&self.data) {
                     ui.horizontal_wrapped(|ui| {
@@ -66,7 +77,7 @@ impl App {
                 ui.horizontal_wrapped(|ui| {
                     ui.selectable_value(&mut self.page, Page::Overview, "Workspace");
                     ui.menu_button(if self.page == Page::Overview { "Analysis views" } else { "Analysis views · open" }, |ui| {
-                        for (page, label) in [(Page::Motion,"Motion"),(Page::Mount,"Alignment & mounting"),(Page::Calibration,"Sensor corrections"),(Page::Sensors,"Input sensors"),(Page::Events,"Road events"),(Page::Diagnostics,"Measurement diagnostics")] {
+                        for (page, label) in [(Page::Motion,"Motion"),(Page::Mount,"Alignment & mounting"),(Page::Calibration,"Calibration states"),(Page::Sensors,"Input sensors"),(Page::Events,"Road events"),(Page::Diagnostics,"Measurement diagnostics")] {
                             if ui.selectable_label(self.page == page, label).clicked() { self.page = page; ui.close(); }
                         }
                     });
@@ -97,8 +108,11 @@ impl App {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let _ = ctx;
-            self.refresh_from_replay();
+            if let Some(catalog) = &self.native_recordings {
+                self.start_native_recording(catalog.selected(), ctx);
+            } else {
+                self.refresh_from_replay();
+            }
         }
     }
 
@@ -122,9 +136,14 @@ impl App {
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
-        self.replay
-            .as_ref()
-            .is_some_and(|replay| replay.synthetic.is_some())
+        {
+            self.native_replay_job.is_none()
+                && (self.native_recordings.is_some()
+                    || self
+                        .replay
+                        .as_ref()
+                        .is_some_and(|replay| replay.synthetic.is_some()))
+        }
     }
 
     fn draw_run_action(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -140,14 +159,40 @@ impl App {
         } else {
             "Run evaluation"
         };
-        let clicked = ui.scope(|ui| {
-            ui.visuals_mut().selection.bg_fill = palette.accent;
-            ui.visuals_mut().override_text_color = Some(palette.on_accent);
-            #[cfg(target_arch = "wasm32")]
-            { draw_web_run_button(ui, enabled, busy, progress, if busy { "Running…" } else { label }) }
-            #[cfg(not(target_arch = "wasm32"))]
-            { ui.add_enabled(enabled, egui::Button::new(label).fill(palette.accent)).on_hover_text(if enabled { "Evaluate the current configuration" } else { "Open a synthetic scenario to rerun here; recorded data is replayed from the command line or browser" }).clicked() }
-        }).inner;
+        let clicked = ui
+            .scope(|ui| {
+                ui.visuals_mut().selection.bg_fill = palette.accent;
+                ui.visuals_mut().override_text_color = Some(palette.on_accent);
+                #[cfg(target_arch = "wasm32")]
+                {
+                    draw_web_run_button(
+                        ui,
+                        enabled,
+                        busy,
+                        progress,
+                        if busy { "Running…" } else { label },
+                    )
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    ui.add_enabled(
+                        enabled,
+                        egui::Button::new(if self.native_replay_job.is_some() {
+                            "Running…"
+                        } else {
+                            label
+                        })
+                        .fill(palette.accent),
+                    )
+                    .on_hover_text(if enabled {
+                        "Evaluate the current configuration"
+                    } else {
+                        "Run unavailable"
+                    })
+                    .clicked()
+                }
+            })
+            .inner;
         if clicked {
             self.run_selected_input(ctx);
         }
@@ -167,7 +212,7 @@ impl App {
                     |ui| self.draw_input_picker(ui),
                 );
                 #[cfg(not(target_arch = "wasm32"))]
-                ui.label("Inputs are supplied when launching the native visualizer.");
+                if self.native_recordings.is_none() { ui.label("Inputs are supplied when launching the native visualizer."); }
                 ui.separator();
                 if let Some([start, end]) = self.workspace.recording_range {
                     ui.label(format!("Duration  {:.1} s", end - start));

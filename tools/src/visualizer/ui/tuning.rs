@@ -31,13 +31,16 @@ pub(super) fn draw_navigation_tuning(
             );
             value(
                 ui,
-                &format!("Accel correction drift {} [m²/s⁵]", ["X", "Y", "Z"][i]),
+                &format!("Accel bias correction drift {} [m²/s⁵]", ["X", "Y", "Z"][i]),
                 &mut cfg.noise.bias_clock[i][i],
                 1e-10,
             );
             value(
                 ui,
-                &format!("Gyro correction drift {} [rad²/s³]", ["X", "Y", "Z"][i]),
+                &format!(
+                    "Gyro bias correction drift {} [rad²/s³]",
+                    ["X", "Y", "Z"][i]
+                ),
                 &mut cfg.noise.bias_clock[i + 3][i + 3],
                 1e-12,
             );
@@ -147,8 +150,8 @@ pub(super) fn draw_initialization_tuning(ui: &mut egui::Ui, cfg: &mut FusionTuni
         (0, "Position", "m"),
         (3, "Velocity", "m/s"),
         (6, "Sensor attitude", "rad"),
-        (9, "Accelerometer correction", "m/s²"),
-        (12, "Gyro correction", "rad/s"),
+        (9, "Accelerometer bias correction", "m/s²"),
+        (12, "Gyro bias correction", "rad/s"),
         (15, "Mounting", "rad"),
     ] {
         ui.collapsing(format!("{label} prior standard deviation"), |ui| {

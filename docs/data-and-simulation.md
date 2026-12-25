@@ -194,6 +194,22 @@ and admission counts. The per-case CSVs contain time, injected delay, estimated
 delay and one-sigma uncertainty. The CI release synthetic campaign retains them
 as artifacts.
 
+### Rear-axle distance
+
+The rear-axle distance regression uses independent rigid-body kinematics to
+generate 100 Hz IMU and 2 Hz GNSS measurements at a known longitudinal offset
+from the rear axle. The vehicle starts at rest and follows a repeating figure
+eight during a ten-minute simulation, providing turns of both signs. The test
+covers true distances of 0, 1.5 and 2.5 m, incorrect initial means, the default
+0.5 m and wider 1 m prior standard deviations, noiseless and mid-noise data, and known and
+automatic mounting. It requires the rear distance error to be at most
+0.1 m at one-second checkpoints in the final minute and its final standard
+deviation to be below 0.1 m, with navigation usable at the end.
+
+```bash
+cargo test -p fusion_tools --release --locked --test synthetic_rear_axle -- --ignored --nocapture
+```
+
 The separate `export_synthetic_replay_generic` binary converts an **existing
 multi-file synthetic dataset** into `imu.csv` and `gnss.csv`:
 

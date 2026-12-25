@@ -136,6 +136,7 @@ testing
 development/symbolic-validation
 development/covariance-consistency
 development/covariance-results
+development/nhc-covariance-study
 development/recorded-noise-profile
 development/ci
 development/datasets

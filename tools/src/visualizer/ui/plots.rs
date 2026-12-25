@@ -544,6 +544,9 @@ fn compact_signal_key(name: &str) -> Option<&'static str> {
         "velE" | "vE" => "velocity east",
         "velD" | "vD" => "velocity down",
         "horizontal speed" | "speed" => "speed",
+        "GNSS/IMU delay" => "GNSS/IMU delay",
+        "antenna height" => "antenna height",
+        "rear-axle distance" => "rear-axle distance",
         _ => return None,
     })
 }

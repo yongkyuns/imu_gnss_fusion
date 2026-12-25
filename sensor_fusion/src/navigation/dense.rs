@@ -8,6 +8,7 @@ use super::covariance::NumericalError;
 use super::estimation::{
     BlockDiagnostic, ConditionError, MeasurementKind, ObservationBlock, UpdateDiagnostics,
 };
+#[cfg(test)]
 use super::state::ErrorState;
 #[cfg(not(feature = "std"))]
 #[allow(unused_imports)]
@@ -21,7 +22,7 @@ const JOINT: usize = N + OBS;
 
 #[derive(Clone, Copy, Debug)]
 /// Symmetric covariance of the 21-dimensional local error state.
-pub struct DenseCovariance(pub(crate) Matrix<N, N>);
+pub struct DenseCovariance<const D: usize = N>(pub(crate) Matrix<D, D>);
 
 impl DenseCovariance {
     pub fn to_covariance(&self) -> Matrix<N, N> {
@@ -81,30 +82,30 @@ fn checked_variances<const M: usize>(variance: Vector<M>) -> Result<Vector<M>, N
     Ok(variance)
 }
 
-pub(crate) struct DenseEstimate {
-    pub delta: ErrorState,
-    pub covariance: DenseCovariance,
+pub(crate) struct DenseEstimate<const D: usize = N> {
+    pub delta: Vector<D>,
+    pub covariance: DenseCovariance<D>,
 }
 
-pub(crate) struct DenseCorrection {
-    pub estimate: DenseEstimate,
+pub(crate) struct DenseCorrection<const D: usize = N> {
+    pub estimate: DenseEstimate<D>,
     pub diagnostics: UpdateDiagnostics,
 }
 
-pub(crate) struct DenseConditioner<'a, const C: usize> {
-    pub error: Factor<N, C>,
+pub(crate) struct DenseConditioner<'a, const C: usize, const D: usize = N, const J: usize = JOINT> {
+    pub error: Factor<D, C>,
     pub columns: usize,
-    prior: &'a DenseCovariance,
-    considered: [bool; N],
+    prior: &'a DenseCovariance<D>,
+    considered: [bool; D],
     diagnostics: UpdateDiagnostics,
     factors: Factor<OBS, C>,
-    weighted: [[f32; N]; OBS],
+    weighted: [[f32; D]; OBS],
     residual: [f32; OBS],
     rows: usize,
 }
 
-impl<'a, const C: usize> DenseConditioner<'a, C> {
-    pub fn new(considered: [bool; N], prior: &'a DenseCovariance) -> Self {
+impl<'a, const C: usize, const D: usize, const J: usize> DenseConditioner<'a, C, D, J> {
+    pub fn new(considered: [bool; D], prior: &'a DenseCovariance<D>) -> Self {
         Self {
             error: Factor::zero(),
             columns: 0,
@@ -112,7 +113,7 @@ impl<'a, const C: usize> DenseConditioner<'a, C> {
             considered,
             diagnostics: UpdateDiagnostics::default(),
             factors: Factor::zero(),
-            weighted: [[0.0; N]; OBS],
+            weighted: [[0.0; D]; OBS],
             residual: [0.0; OBS],
             rows: 0,
         }
@@ -130,7 +131,7 @@ impl<'a, const C: usize> DenseConditioner<'a, C> {
         if !(gate_limit.is_finite() && gate_limit >= 0.0) {
             return Err(ConditionError::InvalidGate);
         }
-        let mut weighted = [[0.0; N]; M];
+        let mut weighted = [[0.0; D]; M];
         let mut lower = [[0.0f32; M]; M];
         let mut whitened = [0.0f32; M];
         let mut nis = 0.0;
@@ -202,13 +203,13 @@ impl<'a, const C: usize> DenseConditioner<'a, C> {
         Ok(())
     }
 
-    fn weight(&self, row: &[f32]) -> [f32; N] {
-        let mut out = [0.0; N];
-        for (j, &coefficient) in row[..N].iter().enumerate() {
+    fn weight(&self, row: &[f32]) -> [f32; D] {
+        let mut out = [0.0; D];
+        for (j, &coefficient) in row[..D].iter().enumerate() {
             if coefficient != 0.0 {
                 for (value, prior) in out
                     .iter_mut()
-                    .zip(self.prior.0.as_slice()[j * N..(j + 1) * N].iter())
+                    .zip(self.prior.0.as_slice()[j * D..(j + 1) * D].iter())
                 {
                     *value += coefficient * prior;
                 }
@@ -217,8 +218,8 @@ impl<'a, const C: usize> DenseConditioner<'a, C> {
         out
     }
 
-    pub fn finish(&self, state_columns: usize) -> Result<DenseCorrection, NumericalError> {
-        let view = Conditioning {
+    pub fn finish(&self, state_columns: usize) -> Result<DenseCorrection<D>, NumericalError> {
+        let view = Conditioning::<D, J> {
             error: FactorRows::from_factor(&self.error),
             factors: FactorRows::from_factor(&self.factors),
             columns: self.columns,
@@ -257,23 +258,23 @@ impl<'a> FactorRows<'a> {
     }
 }
 
-struct Conditioning<'a> {
+struct Conditioning<'a, const D: usize, const J: usize> {
     error: FactorRows<'a>,
     factors: FactorRows<'a>,
     columns: usize,
-    prior: &'a DenseCovariance,
-    considered: &'a [bool; N],
+    prior: &'a DenseCovariance<D>,
+    considered: &'a [bool; D],
     diagnostics: &'a UpdateDiagnostics,
-    weighted: &'a [[f32; N]; OBS],
+    weighted: &'a [[f32; D]; OBS],
     residual: &'a [f32; OBS],
     rows: usize,
 }
 
-impl Conditioning<'_> {
+impl<const D: usize, const J: usize> Conditioning<'_, D, J> {
     // The cubic joint update and state covariance work is identical for
     // receiver and IMU-only epochs. Compile it once without widening storage.
     #[inline(never)]
-    fn finish(&self, state_columns: usize) -> Result<DenseCorrection, NumericalError> {
+    fn finish(&self, state_columns: usize) -> Result<DenseCorrection<D>, NumericalError> {
         debug_assert!(state_columns <= self.columns);
         // Prediction-only epochs have no joint observation covariance to build.
         if self.rows == 0 {
@@ -282,33 +283,33 @@ impl Conditioning<'_> {
                 covariance[(i, j)] = value;
                 covariance[(j, i)] = value;
             });
-            return self.corrected(covariance, ErrorState::zeros());
+            return self.corrected(covariance, Vector::<D>::zeros());
         }
         // Lower triangle contains both state covariance and the joint likelihood.
-        let mut joint = [[0.0; JOINT]; JOINT];
+        let mut joint = [[0.0; J]; J];
         state_covariance(&self.prior.0, self.error, state_columns, |i, j, value| {
             joint[i][j] = value;
         });
         for i in 0..self.rows {
             let row = self.factors.row(i, self.columns);
             let weighted = &self.weighted[i];
-            for (j, value) in joint[N + i][..N].iter_mut().enumerate() {
+            for (j, value) in joint[D + i][..D].iter_mut().enumerate() {
                 // Receiver and constraint noise enters only the observation
                 // rows. It has no products with an end-state factor row.
-                let start = state_noise_start(j).min(state_columns);
+                let start = state_noise_start::<D>(j).min(state_columns);
                 let error = self.error.row(j, state_columns);
                 *value = state_prior_cross(j, weighted, error)
                     + dot_noise(&row[start..state_columns], &error[start..state_columns]);
             }
-            for (j, value) in joint[N + i][N..=N + i].iter_mut().enumerate() {
+            for (j, value) in joint[D + i][D..=D + i].iter_mut().enumerate() {
                 *value = cross(weighted, row, self.factors.row(j, self.columns));
             }
         }
 
         let mut residual = *self.residual;
-        let mut delta = ErrorState::zeros();
+        let mut delta = Vector::<D>::zeros();
         for i in 0..self.rows {
-            let axis = N + i;
+            let axis = D + i;
             let variance = joint[axis][axis];
             if !variance.is_finite() {
                 return Err(NumericalError::NonFinite);
@@ -320,10 +321,10 @@ impl Conditioning<'_> {
             let mut innovation = joint[axis];
             // Read the cross-covariances with later residuals from the stored
             // triangle before changing any of those rows.
-            for (later, row) in joint[..N + self.rows].iter().enumerate().skip(axis + 1) {
+            for (later, row) in joint[..D + self.rows].iter().enumerate().skip(axis + 1) {
                 innovation[later] = row[axis];
             }
-            for j in 0..N {
+            for j in 0..D {
                 let gain = innovation[j] * inverse;
                 if !self.considered[j] {
                     delta[j] += gain * residual[i];
@@ -338,10 +339,10 @@ impl Conditioning<'_> {
                 }
             }
             for j in i + 1..self.rows {
-                let axis_j = N + j;
+                let axis_j = D + j;
                 let gain = joint[axis_j][axis] * inverse;
                 residual[j] -= gain * residual[i];
-                for (value, weight) in joint[axis_j][..N].iter_mut().zip(&innovation) {
+                for (value, weight) in joint[axis_j][..D].iter_mut().zip(&innovation) {
                     *value -= gain * weight;
                 }
                 for (value, weight) in joint[axis_j][axis + 1..=axis_j]
@@ -353,16 +354,16 @@ impl Conditioning<'_> {
             }
         }
 
-        let mut covariance = Matrix::<N, N>::from_fn(|i, j| joint[i.max(j)][i.min(j)]);
+        let mut covariance = Matrix::<D, D>::from_fn(|i, j| joint[i.max(j)][i.min(j)]);
         reset_covariance(&mut covariance, &delta);
         self.corrected(covariance, delta)
     }
 
     fn corrected(
         &self,
-        covariance: Matrix<N, N>,
-        delta: ErrorState,
-    ) -> Result<DenseCorrection, NumericalError> {
+        covariance: Matrix<D, D>,
+        delta: Vector<D>,
+    ) -> Result<DenseCorrection<D>, NumericalError> {
         validate_covariance(&covariance)?;
         if !delta.iter().all(|v| v.is_finite()) {
             return Err(NumericalError::NonFinite);
@@ -396,8 +397,10 @@ pub(crate) fn write_forecast<const C: usize>(
     validate_covariance(&covariance.0)
 }
 
-fn validate_covariance(covariance: &Matrix<N, N>) -> Result<(), NumericalError> {
-    for i in 0..N {
+pub(super) fn validate_covariance<const D: usize>(
+    covariance: &Matrix<D, D>,
+) -> Result<(), NumericalError> {
+    for i in 0..D {
         if covariance[(i, i)] < 0.0 {
             return Err(NumericalError::NegativeVariance);
         }
@@ -408,19 +411,19 @@ fn validate_covariance(covariance: &Matrix<N, N>) -> Result<(), NumericalError> 
     Ok(())
 }
 
-fn state_covariance(
-    prior: &Matrix<N, N>,
+fn state_covariance<const D: usize>(
+    prior: &Matrix<D, D>,
     error: FactorRows<'_>,
     columns: usize,
     mut write: impl FnMut(usize, usize, f32),
 ) {
-    for i in 0..N {
+    for i in 0..D {
         let left = error.row(i, columns);
         let weighted = state_weight(prior, i, left);
-        let left_start = state_noise_start(i);
+        let left_start = state_noise_start::<D>(i);
         for j in 0..=i {
             let right = error.row(j, columns);
-            let start = left_start.max(state_noise_start(j)).min(columns);
+            let start = left_start.max(state_noise_start::<D>(j)).min(columns);
             let value =
                 state_prior_cross(j, &weighted, right) + dot_noise(&left[start..], &right[start..]);
             write(i, j, value);
@@ -428,17 +431,26 @@ fn state_covariance(
     }
 }
 
-fn state_weight(prior: &Matrix<N, N>, axis: usize, row: &[f32]) -> [f32; N] {
-    let mut out = [0.0; N];
+fn state_weight<const D: usize>(prior: &Matrix<D, D>, axis: usize, row: &[f32]) -> [f32; D] {
+    let mut out = [0.0; D];
     match axis {
-        0..=2 => weight_block::<0, 12>(prior, row, &mut out),
-        3..=5 => weight_block::<0, 15>(prior, row, &mut out),
+        0..=2 => weight_block::<0, 12, D>(prior, row, &mut out),
+        3..=5 => weight_block::<0, 15, D>(prior, row, &mut out),
         6..=8 => {
-            weight_block::<6, 3>(prior, row, &mut out);
-            weight_block::<12, 3>(prior, row, &mut out);
+            weight_block::<6, 3, D>(prior, row, &mut out);
+            weight_block::<12, 3, D>(prior, row, &mut out);
         }
-        // The last twelve transition rows are exactly identity.
-        _ => out.copy_from_slice(&prior.as_slice()[axis * N..(axis + 1) * N]),
+        // The last twelve navigation transition rows are exactly identity.
+        9..=20 => out.copy_from_slice(&prior.as_slice()[axis * D..(axis + 1) * D]),
+        // Independent residual process states have diagonal decay.
+        _ => {
+            for (value, weight) in out
+                .iter_mut()
+                .zip(&prior.as_slice()[axis * D..(axis + 1) * D])
+            {
+                *value = row[axis] * weight;
+            }
+        }
     }
     out
 }
@@ -446,30 +458,31 @@ fn state_weight(prior: &Matrix<N, N>, axis: usize, row: &[f32]) -> [f32; N] {
 // These are the nonzero blocks of DynamicJacobian::transition. Keep the
 // accumulation in ascending source order, as in the dense control.
 #[inline]
-fn weight_block<const START: usize, const LEN: usize>(
-    prior: &Matrix<N, N>,
+fn weight_block<const START: usize, const LEN: usize, const D: usize>(
+    prior: &Matrix<D, D>,
     row: &[f32],
-    out: &mut [f32; N],
+    out: &mut [f32; D],
 ) {
     for (offset, &coefficient) in row[START..START + LEN].iter().enumerate() {
-        let base = (START + offset) * N;
-        for (value, weight) in out.iter_mut().zip(&prior.as_slice()[base..base + N]) {
+        let base = (START + offset) * D;
+        for (value, weight) in out.iter_mut().zip(&prior.as_slice()[base..base + D]) {
             *value += coefficient * weight;
         }
     }
 }
 
 #[inline]
-fn state_prior_cross(axis: usize, weighted: &[f32; N], right: &[f32]) -> f32 {
+fn state_prior_cross<const D: usize>(axis: usize, weighted: &[f32; D], right: &[f32]) -> f32 {
     let mut prior = 0.0;
     match axis {
-        0..=2 => dot_block::<0, 12>(weighted, right, &mut prior),
-        3..=5 => dot_block::<0, 15>(weighted, right, &mut prior),
+        0..=2 => dot_block::<0, 12, D>(weighted, right, &mut prior),
+        3..=5 => dot_block::<0, 15, D>(weighted, right, &mut prior),
         6..=8 => {
-            dot_block::<6, 3>(weighted, right, &mut prior);
-            dot_block::<12, 3>(weighted, right, &mut prior);
+            dot_block::<6, 3, D>(weighted, right, &mut prior);
+            dot_block::<12, 3, D>(weighted, right, &mut prior);
         }
-        _ => prior = weighted[axis],
+        9..=20 => prior = weighted[axis],
+        _ => prior = weighted[axis] * right[axis],
     }
     prior
 }
@@ -477,17 +490,17 @@ fn state_prior_cross(axis: usize, weighted: &[f32; N], right: &[f32]) -> f32 {
 // IMU sample noise drives the dynamic rows. Bias and clock get latent
 // process noise. Mount and fixed geometry have no driving noise.
 #[inline]
-fn state_noise_start(axis: usize) -> usize {
+fn state_noise_start<const D: usize>(axis: usize) -> usize {
     match axis {
-        0..=8 => N,
-        9..=14 | 18 => N + 6,
+        0..=8 => D,
+        9..=14 | 18 | 21..=22 => D + 6,
         _ => usize::MAX,
     }
 }
 
 #[inline]
-fn dot_block<const START: usize, const LEN: usize>(
-    weighted: &[f32; N],
+fn dot_block<const START: usize, const LEN: usize, const D: usize>(
+    weighted: &[f32; D],
     right: &[f32],
     sum: &mut f32,
 ) {
@@ -499,10 +512,10 @@ fn dot_block<const START: usize, const LEN: usize>(
     }
 }
 
-fn cross(weighted: &[f32; N], left: &[f32], right: &[f32]) -> f32 {
+fn cross<const D: usize>(weighted: &[f32; D], left: &[f32], right: &[f32]) -> f32 {
     let mut prior = 0.0;
-    dot_block::<0, N>(weighted, right, &mut prior);
-    prior + dot_noise(&left[N..], &right[N..])
+    dot_block::<0, D, D>(weighted, right, &mut prior);
+    prior + dot_noise(&left[D..], &right[D..])
 }
 
 #[inline]
@@ -514,21 +527,21 @@ fn dot_noise(left: &[f32], right: &[f32]) -> f32 {
     noise
 }
 
-fn reset_covariance(covariance: &mut Matrix<N, N>, delta: &ErrorState) {
+fn reset_covariance<const D: usize>(covariance: &mut Matrix<D, D>, delta: &Vector<D>) {
     for base in [6, 15] {
         let rotation = Vector::from_array([delta[base], delta[base + 1], delta[base + 2]]);
         if rotation.iter().all(|&axis| axis == 0.0) {
             continue;
         }
         let reset = left_jacobian(&rotation);
-        for column in 0..N {
+        for column in 0..D {
             let original = Vector::from_fn(|axis, _| covariance[(base + axis, column)]);
             let transformed = reset * original;
             for (axis, &value) in transformed.iter().enumerate() {
                 covariance[(base + axis, column)] = value;
             }
         }
-        for row in 0..N {
+        for row in 0..D {
             let original = Vector::from_fn(|axis, _| covariance[(row, base + axis)]);
             let transformed = reset * original;
             for (axis, &value) in transformed.iter().enumerate() {
@@ -536,8 +549,8 @@ fn reset_covariance(covariance: &mut Matrix<N, N>, delta: &ErrorState) {
             }
         }
     }
-    for column in 0..N {
-        for row in column + 1..N {
+    for column in 0..D {
+        for row in column + 1..D {
             covariance[(column, row)] = covariance[(row, column)];
         }
     }
@@ -635,7 +648,7 @@ mod tests {
             for j in 0..update.columns {
                 update.error[(i, j)] = if j < N {
                     transition[(i, j)]
-                } else if j >= state_noise_start(i) {
+                } else if j >= state_noise_start::<N>(i) {
                     ((i * 13 + j * 5) % 29) as f32 / 37.0 - 0.35
                 } else {
                     0.0

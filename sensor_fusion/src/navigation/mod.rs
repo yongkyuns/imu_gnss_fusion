@@ -24,4 +24,6 @@ pub use filter::{
     ConstraintValidity, FilterError, GnssObservation, ImuInterval, NavigationFilter,
     NavigationSnapshot, Observations, Phase, StepReport, VelocityProjection,
 };
+#[cfg(feature = "diagnostic-innovations")]
+pub use filter::{GaussMarkovNhcConfig, GaussMarkovNhcSnapshot};
 pub use state::{ERROR_DIM, NominalState};

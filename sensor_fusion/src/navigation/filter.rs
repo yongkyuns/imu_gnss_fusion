@@ -3,7 +3,9 @@
 use super::config::{ConfigError, FilterConfig, MeasurementCovariance};
 use super::covariance::{NumericalError, Udu};
 use super::dense::{DenseConditioner, DenseCorrection, DenseCovariance, write_forecast};
-use super::estimation::{self, MeasurementKind, ObservationBlock, UpdateDiagnostics};
+use super::estimation::{
+    self, ConditionError, MeasurementKind, ObservationBlock, UpdateDiagnostics,
+};
 use super::geodetic::{EARTH_RATE, Ecef, Mat3, Ned, Position};
 use super::measurement::{self, Model};
 use super::prediction::{ImuInput, Prediction, nominal_end};
@@ -21,6 +23,37 @@ pub const FACTOR_COLUMNS: usize = 65;
 const FORECAST_FACTOR_COLUMNS: usize = 21 + 6 + 2 * 7;
 // A vehicle-only correction can add four constraint noise columns.
 const IMU_FACTOR_COLUMNS: usize = FORECAST_FACTOR_COLUMNS + 4;
+
+#[cfg(feature = "diagnostic-innovations")]
+#[path = "gauss_markov.rs"]
+mod gauss_markov;
+#[cfg(feature = "diagnostic-innovations")]
+#[path = "nhc_geometry.rs"]
+mod nhc_geometry;
+#[cfg(feature = "diagnostic-innovations")]
+use gauss_markov::GaussMarkovState;
+#[cfg(feature = "diagnostic-innovations")]
+pub use gauss_markov::{GaussMarkovNhcConfig, GaussMarkovNhcSnapshot};
+
+trait BlockConditioner<const C: usize> {
+    fn update<const M: usize>(
+        &mut self,
+        block: &ObservationBlock<C, M>,
+        kind: MeasurementKind,
+        gate: f32,
+    ) -> Result<(), ConditionError>;
+}
+
+impl<const C: usize> BlockConditioner<C> for DenseConditioner<'_, C> {
+    fn update<const M: usize>(
+        &mut self,
+        block: &ObservationBlock<C, M>,
+        kind: MeasurementKind,
+        gate: f32,
+    ) -> Result<(), ConditionError> {
+        DenseConditioner::update(self, block, kind, gate)
+    }
+}
 
 /// Initialization lifecycle status. Both phases condition the same complete
 /// joint state on all accepted observations; phase never masks gain entries.
@@ -234,6 +267,8 @@ pub struct NavigationFilter {
     last_gnss_stamp_s: Option<f64>,
     intervals_since_pseudo: u16,
     pseudo_valid_duration_s: [f32; 2],
+    #[cfg(feature = "diagnostic-innovations")]
+    gauss_markov: Option<GaussMarkovState>,
 }
 
 impl NavigationFilter {
@@ -290,6 +325,8 @@ impl NavigationFilter {
             last_gnss_stamp_s: None,
             intervals_since_pseudo: 0,
             pseudo_valid_duration_s: [0.; 2],
+            #[cfg(feature = "diagnostic-innovations")]
+            gauss_markov: None,
         })
     }
 
@@ -352,6 +389,22 @@ impl NavigationFilter {
             observations,
             (interval.end_s - interval.start_s) as f32,
         )
+    }
+
+    /// Host experiment: condition this aperture with an independently supplied
+    /// rear-velocity noise intensity. The baseline configuration is restored
+    /// on success and on error. No estimator state is reinitialized.
+    #[cfg(feature = "diagnostic-innovations")]
+    pub fn step_with_rear_axle_noise(
+        &mut self,
+        interval: ImuInterval,
+        observations: Observations,
+        noise: super::config::SpectralDensity<2>,
+    ) -> Result<StepReport, FilterError> {
+        let baseline = core::mem::replace(&mut self.config.noise.rear_axle, noise);
+        let result = self.step(interval, observations);
+        self.config.noise.rear_axle = baseline;
+        result
     }
 
     /// Startup can consume the unused remainder of a physical input aperture.
@@ -445,10 +498,31 @@ impl NavigationFilter {
             if batch.apertures == stride {
                 let mut candidate_covariance = DenseCovariance(Matrix::zeros());
                 self.flush_covariance(&batch, &mut candidate_covariance)?;
+                #[cfg(feature = "diagnostic-innovations")]
+                let residual_candidate = self
+                    .gauss_markov
+                    .map(|state| state.forecast(&batch.prediction()?))
+                    .transpose()?;
                 self.covariance = candidate_covariance;
+                #[cfg(feature = "diagnostic-innovations")]
+                {
+                    self.gauss_markov = residual_candidate;
+                }
                 self.pending_covariance = None;
             } else {
                 self.pending_covariance = Some(batch);
+            }
+            #[cfg(feature = "diagnostic-innovations")]
+            if let Some(state) = &mut self.gauss_markov {
+                state.advance_forward_reference(&self.state, &candidate, dt);
+                state.record_gyro(
+                    interval.input,
+                    dt,
+                    pseudo_due,
+                    measured_aperture_s,
+                    false,
+                    (&self.state, &candidate, &self.config.noise.imu.factor()),
+                );
             }
             self.state = candidate;
             self.epoch_s = interval.end_s;
@@ -476,6 +550,37 @@ impl NavigationFilter {
         // introducing additional matrix-sized locals on the embedded stack.
         let prediction_storage = Prediction::new(&self.state, interval.input, dt);
         let prediction = prediction_storage.as_ref().map_err(|error| *error)?;
+        #[cfg(feature = "diagnostic-innovations")]
+        let (correction_storage, residual_candidate) = if let Some(state) = self.gauss_markov {
+            let prior_residual = if let Some(batch) = &self.pending_covariance {
+                state.forecast(&batch.prediction()?)?
+            } else {
+                state
+            };
+            let (correction, residual) = self.condition_gauss_markov(
+                prior,
+                prediction,
+                observations,
+                gnss_epoch_offset,
+                measured_aperture_s,
+                valid_duration,
+                prior_residual,
+            )?;
+            (Ok::<_, FilterError>(correction), Some(residual))
+        } else {
+            (
+                self.condition(
+                    prior,
+                    prediction,
+                    observations,
+                    gnss_epoch_offset,
+                    measured_aperture_s,
+                    valid_duration,
+                ),
+                None,
+            )
+        };
+        #[cfg(not(feature = "diagnostic-innovations"))]
         let correction_storage = self.condition(
             prior,
             prediction,
@@ -489,10 +594,29 @@ impl NavigationFilter {
         // Commit only after all state and factor calculations succeed.
         self.state = candidate;
         self.covariance = correction.estimate.covariance;
+        #[cfg(feature = "diagnostic-innovations")]
+        {
+            self.gauss_markov = residual_candidate;
+        }
         self.pending_covariance = None;
         self.epoch_s = interval.end_s;
         self.intervals_since_pseudo = if pseudo_due { 0 } else { intervals };
         self.pseudo_valid_duration_s = if pseudo_due { [0.; 2] } else { valid_duration };
+        #[cfg(feature = "diagnostic-innovations")]
+        if let Some(state) = &mut self.gauss_markov {
+            state.record_gyro(
+                interval.input,
+                dt,
+                pseudo_due,
+                measured_aperture_s,
+                observations.gnss.is_some(),
+                (
+                    &prediction.start,
+                    &prediction.end,
+                    &self.config.noise.imu.factor(),
+                ),
+            );
+        }
         if let Some(g) = observations.gnss {
             self.last_gnss_stamp_s = Some(g.stamp_s);
         }
@@ -624,7 +748,7 @@ impl NavigationFilter {
     #[allow(clippy::too_many_arguments, clippy::op_ref)]
     fn condition_receiver<const C: usize>(
         &self,
-        update: &mut DenseConditioner<'_, C>,
+        update: &mut impl BlockConditioner<C>,
         prediction: &Prediction,
         midpoint: &NominalState,
         sources: &ApertureSources<'_>,
@@ -676,7 +800,7 @@ impl NavigationFilter {
     #[inline(never)]
     fn condition_constraints<const C: usize>(
         &self,
-        update: &mut DenseConditioner<'_, C>,
+        update: &mut impl BlockConditioner<C>,
         prediction: &Prediction,
         midpoint: &NominalState,
         sources: &ApertureSources<'_>,
@@ -1264,6 +1388,47 @@ mod tests {
             assert_eq!(candidate.0, reference.estimate.covariance.0);
             assert_eq!(filter.covariance().to_covariance(), prior);
         }
+    }
+
+    #[cfg(feature = "diagnostic-innovations")]
+    #[test]
+    fn diagnostic_rear_noise_override_uses_full_step_and_restores_baseline() {
+        let (mut filter, input) = prediction_flush_fixture();
+        filter.config.pseudo_measurement_stride = core::num::NonZeroU16::new(1).unwrap();
+        let baseline = filter.config.noise.rear_axle.intensity();
+        let noise =
+            super::super::config::SpectralDensity::diagonal(Vector::from_array([0.2, 0.01]))
+                .unwrap();
+        let mut reference = filter.clone();
+        reference.config.noise.rear_axle = noise;
+        let observations = Observations {
+            gnss: None,
+            constraints: ConstraintValidity {
+                rear_axle: true,
+                gyro_turn: false,
+            },
+        };
+        let interval = ImuInterval {
+            start_s: 0.,
+            end_s: 0.01,
+            input,
+        };
+        filter
+            .step_with_rear_axle_noise(interval, observations, noise)
+            .unwrap();
+        reference.step(interval, observations).unwrap();
+        assert_eq!(filter.state(), reference.state());
+        assert_eq!(
+            filter.covariance().to_covariance(),
+            reference.covariance().to_covariance()
+        );
+        assert_eq!(filter.config.noise.rear_axle.intensity(), baseline);
+        assert!(matches!(
+            filter.step_with_rear_axle_noise(interval, observations, noise),
+            Err(FilterError::NonContiguousInterval)
+        ));
+        assert_eq!(filter.config.noise.rear_axle.intensity(), baseline);
+        assert_eq!(filter.epoch_s(), interval.end_s);
     }
 
     #[test]

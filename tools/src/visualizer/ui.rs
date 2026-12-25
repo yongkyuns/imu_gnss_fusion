@@ -14,6 +14,8 @@ mod controls;
 mod downloads;
 mod inspector;
 mod maps;
+#[cfg(not(target_arch = "wasm32"))]
+mod native_recordings;
 mod orthogonal;
 mod pages;
 mod plots;
@@ -31,6 +33,8 @@ mod windows;
 mod workspace;
 mod workspace_state;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use native_recordings::NativeRecordingCatalog;
 use runtime::create_app;
 #[cfg(target_arch = "wasm32")]
 use state::NamedText;
@@ -81,6 +85,10 @@ pub struct App {
     launch_input_description: Option<String>,
     #[cfg(not(target_arch = "wasm32"))]
     replay_status: Option<String>,
+    #[cfg(not(target_arch = "wasm32"))]
+    native_recordings: Option<NativeRecordingCatalog>,
+    #[cfg(not(target_arch = "wasm32"))]
+    native_replay_job: Option<native_recordings::NativeReplayJob>,
     #[cfg(target_arch = "wasm32")]
     web_imu_csv: Option<NamedText>,
     #[cfg(target_arch = "wasm32")]
@@ -133,6 +141,8 @@ pub struct LaunchSettings {
     pub misalignment: VisualizerMountMode,
     pub filter_cfg: FusionTuningConfig,
     pub gnss_outages: GnssOutageConfig,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub native_recordings: Option<NativeRecordingCatalog>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]

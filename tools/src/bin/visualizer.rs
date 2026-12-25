@@ -11,11 +11,6 @@ use anyhow::Result;
 #[cfg(not(target_arch = "wasm32"))]
 use clap::{Parser, ValueEnum};
 #[cfg(not(target_arch = "wasm32"))]
-use fusion_tools::datasets::generic_replay::{
-    load_gnss_samples, load_imu_samples, load_reference_attitude_samples,
-    load_reference_motion_samples, load_reference_mount_samples, load_reference_position_samples,
-};
-#[cfg(not(target_arch = "wasm32"))]
 use fusion_tools::eval::gnss_ins::wrap_deg180;
 #[cfg(not(target_arch = "wasm32"))]
 use fusion_tools::eval::state_summary::{SummaryMode, summarize_trace_pair};
@@ -24,22 +19,24 @@ use fusion_tools::eval::trace::sample_nearest_value;
 #[cfg(not(target_arch = "wasm32"))]
 use fusion_tools::visualizer::model::{PlotData, Trace, VisualizerMountMode};
 #[cfg(not(target_arch = "wasm32"))]
-use fusion_tools::visualizer::pipeline::generic::GenericReplayInput;
-#[cfg(not(target_arch = "wasm32"))]
 use fusion_tools::visualizer::pipeline::synthetic::{
     SyntheticNoiseMode, SyntheticVisualizerConfig, build_synthetic_plot_data,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use fusion_tools::visualizer::pipeline::{FusionTuningConfig, GnssOutageConfig};
 #[cfg(not(target_arch = "wasm32"))]
-use fusion_tools::visualizer::replay_job::{GenericReplayJobConfig, run_generic_replay_job};
+use fusion_tools::visualizer::replay_job::{
+    GenericReplayJobConfig, load_generic_replay_dir, run_generic_replay_job,
+};
 #[cfg(not(target_arch = "wasm32"))]
 use fusion_tools::visualizer::stats::{
     group_stats, max_gap_sec, max_gap_trace, max_step_abs, trace_stats, trace_time_bounds,
     trace_value_bounds,
 };
 #[cfg(not(target_arch = "wasm32"))]
-use fusion_tools::visualizer::ui::{LaunchSettings, ReplayState, run_visualizer};
+use fusion_tools::visualizer::ui::{
+    LaunchSettings, NativeRecordingCatalog, ReplayState, run_visualizer,
+};
 
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Parser, Debug)]
@@ -69,13 +66,83 @@ struct Args {
     /// Scale the filter's assumed receiver standard deviation; truth is unchanged.
     #[arg(long, default_value_t = 1.0)]
     consistency_gnss_noise_scale: f64,
+    /// Scale physical and assumed gyro white-noise standard deviations together.
+    #[arg(long, default_value_t = 1.0)]
+    consistency_gyro_white_noise_scale: f64,
+    /// Scale the assumed lateral NHC standard deviation; truth is unchanged.
+    #[arg(long, default_value_t = 1.0)]
+    consistency_rear_axle_y_noise_scale: f64,
+    /// Scale the assumed vertical NHC standard deviation; truth is unchanged.
+    #[arg(long, default_value_t = 1.0)]
+    consistency_rear_axle_z_noise_scale: f64,
+    /// Add motion-conditioned lateral NHC intensity (known-prior campaign).
+    #[arg(long)]
+    consistency_adaptive_nhc_y: bool,
+    /// Add motion-conditioned vertical NHC intensity (known-prior campaign).
+    #[arg(long)]
+    consistency_adaptive_nhc_z: bool,
+    /// Persistent lateral-slip correlation time used for the adaptive intensity.
+    #[arg(long, default_value_t = 10.0)]
+    consistency_nhc_lateral_correlation_s: f64,
+    /// Persistent body/path pitch correlation time used for the adaptive intensity.
+    #[arg(long, default_value_t = 5.0)]
+    consistency_nhc_vertical_correlation_s: f64,
+    /// Enable two Gauss-Markov rear-velocity residual states (known-prior campaign).
+    #[arg(long)]
+    consistency_gauss_markov_nhc: bool,
+    #[arg(long, default_value_t = 0.2)]
+    consistency_gm_lateral_std_mps: f32,
+    #[arg(long, default_value_t = 0.1)]
+    consistency_gm_vertical_std_mps: f32,
+    #[arg(long, default_value_t = 10.0)]
+    consistency_gm_lateral_correlation_s: f32,
+    #[arg(long, default_value_t = 5.0)]
+    consistency_gm_vertical_correlation_s: f32,
+    #[arg(long, default_value_t = 0.01)]
+    consistency_gm_white_std_mps: f32,
+    /// Diagnostic control treating the white standard deviation as per-update.
+    #[arg(long)]
+    consistency_gm_per_update_white_remainder: bool,
+    /// Diagnostic comparison with the instantaneous noisy rear-distance derivative.
+    #[arg(long)]
+    consistency_gm_raw_distance_jacobian: bool,
+    /// Diagnostic comparison with the instantaneous rear-motion mounting derivative.
+    #[arg(long)]
+    consistency_gm_raw_mount_jacobian: bool,
+    /// Diagnostic comparison with an additive colored-residual error reset.
+    #[arg(long)]
+    consistency_gm_additive_residual_reset: bool,
+    /// Diagnostic comparison with an additive ECEF velocity error reset.
+    #[arg(long)]
+    consistency_gm_additive_velocity_reset: bool,
+    /// Diagnostic comparison with the roll-only residual reset.
+    #[arg(long)]
+    consistency_gm_roll_only_residual_reset: bool,
+    /// Diagnostic comparison with the variable-order historical rate fit.
+    #[arg(long)]
+    consistency_gm_adaptive_rate_fit: bool,
+    /// Diagnostic comparison using the instantaneous estimated forward velocity.
+    #[arg(long)]
+    consistency_gm_instant_speed_regressor: bool,
+    /// Diagnostic comparison with the preceding single-window gyro fit.
+    #[arg(long)]
+    consistency_gm_local_rate_fit: bool,
+    /// Withhold NHC, keeping otherwise applicable gyro-turn observations.
+    #[arg(long)]
+    consistency_disable_rear_axle: bool,
     /// Hold height's mean while retaining its uncertainty and correlations.
     #[arg(long)]
     consistency_consider_height: bool,
+    /// Hold rear distance's mean while retaining its uncertainty and correlations.
+    #[arg(long)]
+    consistency_consider_rear_distance: bool,
     #[arg(value_name = "LOGFILE")]
     logfile: Option<PathBuf>,
     #[arg(long, value_name = "DIR")]
     generic_replay_dir: Option<PathBuf>,
+    /// JSON catalog of local CSV replay directories to switch between in the UI.
+    #[arg(long, value_name = "JSON", requires = "generic_replay_dir")]
+    generic_replay_catalog: Option<PathBuf>,
     #[arg(long, alias = "synthetic-scenario")]
     synthetic_motion_def: Option<PathBuf>,
     #[arg(long, value_enum, default_value_t = SyntheticNoiseArg::Truth)]
@@ -159,7 +226,9 @@ impl From<SyntheticNoiseArg> for SyntheticNoiseMode {
 fn main() -> Result<()> {
     let args = Args::parse();
     if args.consistency_suite {
-        use fusion_tools::eval::consistency::{ConsistencyConfig, run_campaign};
+        use fusion_tools::eval::consistency::{
+            ConsistencyConfig, GaussMarkovNhcSettings, run_campaign,
+        };
         anyhow::ensure!(
             args.synthetic_imu_hz.fract() == 0.0
                 && (20.0..=1000.0).contains(&args.synthetic_imu_hz),
@@ -173,7 +242,44 @@ fn main() -> Result<()> {
             pseudo_stride: args.consistency_pseudo_stride,
             assumed_imu_noise_scale: args.consistency_imu_noise_scale,
             assumed_gnss_noise_scale: args.consistency_gnss_noise_scale,
+            gyro_white_noise_scale: args.consistency_gyro_white_noise_scale,
+            assumed_rear_axle_noise_scale: [
+                args.consistency_rear_axle_y_noise_scale,
+                args.consistency_rear_axle_z_noise_scale,
+            ],
+            adaptive_rear_axle: [
+                args.consistency_adaptive_nhc_y,
+                args.consistency_adaptive_nhc_z,
+            ],
+            adaptive_rear_axle_correlation_s: [
+                args.consistency_nhc_lateral_correlation_s,
+                args.consistency_nhc_vertical_correlation_s,
+            ],
+            gauss_markov_nhc: args
+                .consistency_gauss_markov_nhc
+                .then_some(GaussMarkovNhcSettings {
+                    stationary_std_mps: [
+                        args.consistency_gm_lateral_std_mps,
+                        args.consistency_gm_vertical_std_mps,
+                    ],
+                    correlation_time_s: [
+                        args.consistency_gm_lateral_correlation_s,
+                        args.consistency_gm_vertical_correlation_s,
+                    ],
+                    white_std_mps: args.consistency_gm_white_std_mps,
+                    fixed_white_intensity: !args.consistency_gm_per_update_white_remainder,
+                    independent_distance_sensitivity: !args.consistency_gm_raw_distance_jacobian,
+                    conditional_mount_sensitivity: !args.consistency_gm_raw_mount_jacobian,
+                    transport_residual_error: !args.consistency_gm_additive_residual_reset,
+                    transport_velocity_error: !args.consistency_gm_additive_velocity_reset,
+                    transport_mount_speed_error: !args.consistency_gm_roll_only_residual_reset,
+                    stable_rate_fit: !args.consistency_gm_adaptive_rate_fit,
+                    physical_speed_forecast: !args.consistency_gm_instant_speed_regressor,
+                    historical_rate_fit: !args.consistency_gm_local_rate_fit,
+                }),
+            disable_rear_axle: args.consistency_disable_rear_axle,
             estimate_antenna_height: !args.consistency_consider_height,
+            estimate_rear_axle_distance: !args.consistency_consider_rear_distance,
             cases: args.consistency_cases,
         })?;
         report.write(&args.consistency_output)?;
@@ -204,27 +310,14 @@ fn main() -> Result<()> {
     ) =
         args.generic_replay_dir.as_ref()
     {
-        let imu = load_imu_samples(replay_dir)?;
-        let gnss = load_gnss_samples(replay_dir)?;
-        let reference_attitude = load_reference_attitude_samples(replay_dir)?;
-        let reference_mount = load_reference_mount_samples(replay_dir)?;
-        let reference_position = load_reference_position_samples(replay_dir)?;
-        let reference_motion = load_reference_motion_samples(replay_dir)?;
-        let input_records = imu.len()
-            + gnss.len()
-            + reference_attitude.len()
-            + reference_mount.len()
-            + reference_position.len()
-            + reference_motion.len();
+        let replay = load_generic_replay_dir(replay_dir)?;
+        let input_records = replay.imu.len()
+            + replay.gnss.len()
+            + replay.reference_attitude.len()
+            + replay.reference_mount.len()
+            + replay.reference_position.len()
+            + replay.reference_motion.len();
         let t_read = Instant::now();
-        let replay = GenericReplayInput {
-            imu,
-            gnss,
-            reference_attitude,
-            reference_mount,
-            reference_position,
-            reference_motion,
-        };
         let data = run_generic_replay_job(
             &replay,
             GenericReplayJobConfig::complete(args.misalignment, filter_cfg, gnss_outages),
@@ -329,6 +422,7 @@ fn main() -> Result<()> {
         group_stats("navigation_meas_accel", &data.navigation_meas_accel),
         group_stats("navigation_bias_gyro", &data.navigation_bias_gyro),
         group_stats("navigation_bias_accel", &data.navigation_bias_accel),
+        group_stats("navigation_parameters", &data.navigation_parameters),
         group_stats("navigation_cov_bias", &data.navigation_cov_bias),
         group_stats("navigation_cov_nonbias", &data.navigation_cov_nonbias),
         group_stats("navigation_mount_sigma", &data.navigation_mount_sigma),
@@ -453,6 +547,14 @@ fn main() -> Result<()> {
             eprintln!("[profile] max_step_abs group={} value={:.6}", group, step);
         }
     }
+    for trace in &data.navigation_parameters {
+        if let Some(last) = trace.points.last() {
+            eprintln!(
+                "[profile] estimated_parameter signal={} time_s={:.3} value={:.6}",
+                trace.name, last[0], last[1]
+            );
+        }
+    }
     print_map_bounds("navigation_map", &data.navigation_map);
     print_navigation_nhc_window_summaries(&data, tmin);
     print_mount_allocation_summaries(&data, tmin, tmax);
@@ -493,6 +595,11 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    let native_recordings = args
+        .generic_replay_dir
+        .as_deref()
+        .map(|dir| NativeRecordingCatalog::load(dir, args.generic_replay_catalog.as_deref()))
+        .transpose()?;
     run_visualizer(
         data,
         has_itow,
@@ -502,6 +609,7 @@ fn main() -> Result<()> {
             misalignment: args.misalignment,
             filter_cfg,
             gnss_outages,
+            native_recordings,
         }),
     )
 }

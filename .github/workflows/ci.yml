@@ -88,8 +88,8 @@ jobs:
         # Fixed epochs across independent runs, before plot decimation.
         run: cargo test -p fusion_tools --release --test covariance_consistency --locked -- --ignored --nocapture
 
-      - name: Synthetic GNSS timestamp-offset and transport campaign
-        run: cargo test -p fusion_tools --release --test synthetic_clock_offset --locked -- --ignored --nocapture
+      - name: Synthetic GNSS timestamp-offset, transport and rear-axle campaigns
+        run: cargo test -p fusion_tools --release --test synthetic_clock_offset --test synthetic_rear_axle --locked -- --ignored --nocapture
 
       - name: Retain covariance campaign reports
         if: always()

@@ -207,6 +207,24 @@ pub fn run_generic_replay_job(
     )
 }
 
+/// Load one native replay directory, including its optional comparison streams.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn load_generic_replay_dir(dir: &std::path::Path) -> Result<GenericReplayInput> {
+    use crate::datasets::generic_replay::{
+        load_gnss_samples, load_imu_samples, load_reference_attitude_samples,
+        load_reference_motion_samples, load_reference_mount_samples,
+        load_reference_position_samples,
+    };
+    Ok(GenericReplayInput {
+        imu: load_imu_samples(dir)?,
+        gnss: load_gnss_samples(dir)?,
+        reference_attitude: load_reference_attitude_samples(dir)?,
+        reference_mount: load_reference_mount_samples(dir)?,
+        reference_position: load_reference_position_samples(dir)?,
+        reference_motion: load_reference_motion_samples(dir)?,
+    })
+}
+
 pub fn run_generic_csv_replay_job(job: GenericReplayCsvJob<'_>) -> Result<PlotData> {
     let replay = parse_generic_replay_csvs_with_optional_motion(
         job.imu_csv,
@@ -303,6 +321,7 @@ pub fn decimate_for_transport(data: &mut PlotData, max_points_per_trace: usize) 
     decimate_group(&mut data.navigation_meas_accel, max_points_per_trace);
     decimate_band_group(&mut data.navigation_bias_gyro, max_points_per_trace);
     decimate_band_group(&mut data.navigation_bias_accel, max_points_per_trace);
+    decimate_band_group(&mut data.navigation_parameters, max_points_per_trace);
     decimate_band_group(&mut data.navigation_cov_bias, max_points_per_trace);
     decimate_band_group(&mut data.navigation_cov_nonbias, max_points_per_trace);
     decimate_band_group(&mut data.navigation_mount_sigma, max_points_per_trace);

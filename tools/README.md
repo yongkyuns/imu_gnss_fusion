@@ -21,6 +21,25 @@ cargo run --release -p fusion_tools --bin visualizer -- \
   --generic-replay-dir /path/to/replay-dir
 ```
 
+To switch among local recordings in the native workspace, supply an ordered
+JSON catalog and an initial replay directory:
+
+```json
+{"recordings": [{"label": "Drive 1", "path": "drive-1"}, {"label": "Drive 2", "path": "drive-2"}]}
+```
+
+Paths are relative to the catalog file. Each directory contains `imu.csv` and
+`gnss.csv`. Open the catalog with:
+
+```bash
+cargo run --release -p fusion_tools --bin visualizer -- \
+  --generic-replay-dir /path/to/drive-1 \
+  --generic-replay-catalog /path/to/recordings.json
+```
+
+The header recording selector and previous/next buttons evaluate the selected
+input. The current configuration is used for each run.
+
 Run a synthetic motion scenario:
 
 ```bash

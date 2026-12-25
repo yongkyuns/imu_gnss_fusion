@@ -50,6 +50,7 @@ pub(super) fn run(
         ..sensor_fusion::Config::default()
     };
     runtime_config.timing.buffer_latency_s = 0.1;
+    runtime_config.constraints.rear_axle &= !settings.disable_rear_axle;
     // Approximate installation priors, chosen independently of the truth
     // constants. Automatic mount/yaw acquisition and zero sensor-correction
     // means are the production defaults; no true initial attitude is supplied.

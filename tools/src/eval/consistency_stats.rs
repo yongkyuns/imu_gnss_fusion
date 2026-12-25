@@ -258,6 +258,23 @@ struct CoordinateMoments {
     covered: [usize; 3],
 }
 
+impl CoordinateMoments {
+    fn observe(&mut self, error: f64, variance: f64, normalized: f64, weight: f64) {
+        update_mean(&mut self.mean_error, error, weight);
+        update_mean(&mut self.mean_squared_error, error * error, weight);
+        update_mean(&mut self.mean_variance, variance, weight);
+        update_mean(&mut self.mean_normalized_error, normalized, weight);
+        update_mean(
+            &mut self.mean_squared_normalized_error,
+            normalized * normalized,
+            weight,
+        );
+        for (level, &threshold) in COVERAGE_SIGMAS.iter().enumerate() {
+            self.covered[level] += usize::from(normalized.abs() <= threshold);
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 struct NeesMoments {
     mean: f64,
@@ -351,50 +368,11 @@ impl ConsistencyAccumulator {
         error: &[f64; STATE_DIMENSION],
         covariance: &[[f64; STATE_DIMENSION]; STATE_DIMENSION],
     ) -> Result<(), CovarianceFailure> {
-        let mut normalized = [0.0; STATE_DIMENSION];
-        let mut sigma = [0.0; STATE_DIMENSION];
-        for j in 0..STATE_DIMENSION {
-            if !error[j].is_finite() {
-                return Err(CovarianceFailure::NonFiniteError { coordinate: j });
-            }
-            if !covariance[j][j].is_finite() {
-                return Err(CovarianceFailure::NonFiniteCovariance { row: j, column: j });
-            }
-            if covariance[j][j] <= 0.0 {
-                return Err(CovarianceFailure::NonPositiveVariance { coordinate: j });
-            }
-            sigma[j] = covariance[j][j].sqrt();
-            normalized[j] = error[j] / sigma[j];
-            if !(error[j] * error[j]).is_finite() || !(normalized[j] * normalized[j]).is_finite() {
-                return Err(CovarianceFailure::NonFiniteStatistic);
-            }
-        }
-        // Scaling to a correlation matrix avoids mixing metres, radians and seconds
-        // in the Cholesky pivot test. Only roundoff-sized asymmetry is averaged.
-        let mut correlation = [[0.0; STATE_DIMENSION]; STATE_DIMENSION];
-        let mut max_asymmetry: f64 = 0.0;
-        for row in 0..STATE_DIMENSION {
-            correlation[row][row] = 1.0;
-            for column in 0..row {
-                for (r, c) in [(row, column), (column, row)] {
-                    if !covariance[r][c].is_finite() {
-                        return Err(CovarianceFailure::NonFiniteCovariance { row: r, column: c });
-                    }
-                }
-                let a = (covariance[row][column] / sigma[row]) / sigma[column];
-                let b = (covariance[column][row] / sigma[row]) / sigma[column];
-                if !a.is_finite() || !b.is_finite() {
-                    return Err(CovarianceFailure::NonFiniteStatistic);
-                }
-                let asymmetry = (a - b).abs();
-                max_asymmetry = max_asymmetry.max(asymmetry);
-                if asymmetry > SYMMETRY_TOLERANCE {
-                    return Err(CovarianceFailure::AsymmetricCovariance { row, column });
-                }
-                correlation[row][column] = a * 0.5 + b * 0.5;
-                correlation[column][row] = correlation[row][column];
-            }
-        }
+        let NormalizedPair {
+            normalized,
+            correlation,
+            max_asymmetry,
+        } = normalize_pair(error, covariance)?;
         let whitened = whiten_block(&normalized, &correlation, 0, STATE_DIMENSION)?;
         let full_nees = squared_length(&whitened, STATE_DIMENSION)?;
         let mut block_nees = [0.0; 9];
@@ -409,19 +387,7 @@ impl ConsistencyAccumulator {
         self.valid_runs += 1;
         let weight = 1.0 / self.valid_runs as f64;
         for j in 0..STATE_DIMENSION {
-            let moments = &mut self.coordinates[j];
-            update_mean(&mut moments.mean_error, error[j], weight);
-            update_mean(&mut moments.mean_squared_error, error[j] * error[j], weight);
-            update_mean(&mut moments.mean_variance, covariance[j][j], weight);
-            update_mean(&mut moments.mean_normalized_error, normalized[j], weight);
-            update_mean(
-                &mut moments.mean_squared_normalized_error,
-                normalized[j] * normalized[j],
-                weight,
-            );
-            for (level, &threshold) in COVERAGE_SIGMAS.iter().enumerate() {
-                moments.covered[level] += usize::from(normalized[j].abs() <= threshold);
-            }
+            self.coordinates[j].observe(error[j], covariance[j][j], normalized[j], weight);
             update_mean(&mut self.mean_whitened_error[j], whitened[j], weight);
             for k in 0..STATE_DIMENSION {
                 update_mean(
@@ -504,19 +470,141 @@ impl ConsistencyAccumulator {
     }
 }
 
+/// Diagnostic statistics for the enlarged joint state, in addition to the
+/// original 21-state marginal scored by `ConsistencyAccumulator`.
+#[derive(Clone, Debug, Serialize)]
+pub struct AugmentedNhcSummary {
+    pub valid_runs: usize,
+    pub joint_nees: NeesSummary,
+    pub residual_nees: NeesSummary,
+    pub residual_mean_error_mps: [f64; 2],
+    pub residual_rmse_mps: [f64; 2],
+    pub residual_predicted_rms_sigma_mps: [f64; 2],
+    pub residual_coverage_95: [f64; 2],
+}
+
+#[derive(Default)]
+pub(super) struct AugmentedNhcAccumulator {
+    valid_runs: usize,
+    joint: NeesMoments,
+    residual: NeesMoments,
+    axes: [CoordinateMoments; 2],
+}
+
+impl AugmentedNhcAccumulator {
+    pub fn observe(
+        &mut self,
+        error: &[f64; 23],
+        covariance: &[[f64; 23]; 23],
+    ) -> Result<(), CovarianceFailure> {
+        let NormalizedPair {
+            normalized,
+            correlation,
+            ..
+        } = normalize_pair(error, covariance)?;
+        let joint = squared_length(&whiten_block(&normalized, &correlation, 0, 23)?, 23)?;
+        let residual = squared_length(&whiten_block(&normalized, &correlation, 21, 2)?, 2)?;
+        self.valid_runs += 1;
+        let weight = 1. / self.valid_runs as f64;
+        self.joint.observe(joint, weight);
+        self.residual.observe(residual, weight);
+        for axis in 0..2 {
+            let i = 21 + axis;
+            self.axes[axis].observe(error[i], covariance[i][i], normalized[i], weight);
+        }
+        Ok(())
+    }
+
+    pub fn summarize(&self) -> Option<AugmentedNhcSummary> {
+        let n = self.valid_runs;
+        (n > 0).then(|| AugmentedNhcSummary {
+            valid_runs: n,
+            joint_nees: self
+                .joint
+                .summarize("navigation_and_nhc_residual", 0, 23, n),
+            residual_nees: self.residual.summarize("nhc_residual", 21, 2, n),
+            residual_mean_error_mps: self.axes.map(|axis| axis.mean_error),
+            residual_rmse_mps: self.axes.map(|axis| axis.mean_squared_error.sqrt()),
+            residual_predicted_rms_sigma_mps: self.axes.map(|axis| axis.mean_variance.sqrt()),
+            residual_coverage_95: self.axes.map(|axis| axis.covered[1] as f64 / n as f64),
+        })
+    }
+}
+
 fn update_mean(mean: &mut f64, value: f64, weight: f64) {
     // A convex combination avoids overflowing a difference between opposite signs.
     *mean = (1.0 - weight) * *mean + weight * value;
 }
 
-fn whiten_block(
-    normalized: &[f64; STATE_DIMENSION],
-    correlation: &[[f64; STATE_DIMENSION]; STATE_DIMENSION],
+struct NormalizedPair<const D: usize> {
+    normalized: [f64; D],
+    correlation: [[f64; D]; D],
+    max_asymmetry: f64,
+}
+
+fn normalize_pair<const D: usize>(
+    error: &[f64; D],
+    covariance: &[[f64; D]; D],
+) -> Result<NormalizedPair<D>, CovarianceFailure> {
+    let mut normalized = [0.0; D];
+    let mut sigma = [0.0; D];
+    for j in 0..D {
+        if !error[j].is_finite() {
+            return Err(CovarianceFailure::NonFiniteError { coordinate: j });
+        }
+        if !covariance[j][j].is_finite() {
+            return Err(CovarianceFailure::NonFiniteCovariance { row: j, column: j });
+        }
+        if covariance[j][j] <= 0.0 {
+            return Err(CovarianceFailure::NonPositiveVariance { coordinate: j });
+        }
+        sigma[j] = covariance[j][j].sqrt();
+        normalized[j] = error[j] / sigma[j];
+        if !(error[j] * error[j]).is_finite() || !(normalized[j] * normalized[j]).is_finite() {
+            return Err(CovarianceFailure::NonFiniteStatistic);
+        }
+    }
+    // Scaling to a correlation matrix avoids mixing metres, radians and seconds
+    // in the Cholesky pivot test. Only roundoff-sized asymmetry is averaged.
+    let mut correlation = [[0.0; D]; D];
+    let mut max_asymmetry: f64 = 0.0;
+    for row in 0..D {
+        correlation[row][row] = 1.0;
+        for column in 0..row {
+            for (r, c) in [(row, column), (column, row)] {
+                if !covariance[r][c].is_finite() {
+                    return Err(CovarianceFailure::NonFiniteCovariance { row: r, column: c });
+                }
+            }
+            let a = (covariance[row][column] / sigma[row]) / sigma[column];
+            let b = (covariance[column][row] / sigma[row]) / sigma[column];
+            if !a.is_finite() || !b.is_finite() {
+                return Err(CovarianceFailure::NonFiniteStatistic);
+            }
+            let asymmetry = (a - b).abs();
+            max_asymmetry = max_asymmetry.max(asymmetry);
+            if asymmetry > SYMMETRY_TOLERANCE {
+                return Err(CovarianceFailure::AsymmetricCovariance { row, column });
+            }
+            correlation[row][column] = a * 0.5 + b * 0.5;
+            correlation[column][row] = correlation[row][column];
+        }
+    }
+    Ok(NormalizedPair {
+        normalized,
+        correlation,
+        max_asymmetry,
+    })
+}
+
+fn whiten_block<const D: usize>(
+    normalized: &[f64; D],
+    correlation: &[[f64; D]; D],
     start: usize,
     dimensions: usize,
-) -> Result<[f64; STATE_DIMENSION], CovarianceFailure> {
-    let mut lower = [[0.0; STATE_DIMENSION]; STATE_DIMENSION];
-    let mut whitened = [0.0; STATE_DIMENSION];
+) -> Result<[f64; D], CovarianceFailure> {
+    let mut lower = [[0.0; D]; D];
+    let mut whitened = [0.0; D];
     for row in 0..dimensions {
         for column in 0..=row {
             let mut value = correlation[start + row][start + column];
@@ -549,8 +637,8 @@ fn whiten_block(
     Ok(whitened)
 }
 
-fn squared_length(
-    values: &[f64; STATE_DIMENSION],
+fn squared_length<const D: usize>(
+    values: &[f64; D],
     dimensions: usize,
 ) -> Result<f64, CovarianceFailure> {
     let result = values[..dimensions].iter().map(|v| v * v).sum::<f64>();

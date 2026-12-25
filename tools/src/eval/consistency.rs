@@ -3,8 +3,8 @@
 //! has at most one sample per seed; trajectory samples are not independent runs.
 
 use super::consistency_stats::{
-    ConsistencyAccumulator, ConsistencySummary, CoverageAssessment, PointwiseNisAccumulator,
-    PointwiseNisSummary,
+    AugmentedNhcAccumulator, AugmentedNhcSummary, ConsistencyAccumulator, ConsistencySummary,
+    CoverageAssessment, PointwiseNisAccumulator, PointwiseNisSummary,
 };
 use super::gnss_ins::{quat_conj, quat_from_rpy_deg, quat_mul};
 use crate::synthetic::gnss_ins_path::{AxisNoise, BiasProcess, sample_bias_history};
@@ -16,9 +16,9 @@ use sensor_fusion::navigation::covariance::Udu;
 use sensor_fusion::navigation::geodetic::Position;
 use sensor_fusion::navigation::prediction::ImuInput;
 use sensor_fusion::navigation::{
-    ConstraintValidity, FilterConfig, GnssObservation, ImuInterval, InnovationGates,
-    MeasurementCovariance, NavigationFilter, NavigationSnapshot, NominalState, Observations,
-    SpectralDensity, StepReport, VelocityProjection,
+    ConstraintValidity, FilterConfig, GaussMarkovNhcConfig, GnssObservation, ImuInterval,
+    InnovationGates, MeasurementCovariance, NavigationFilter, NavigationSnapshot, NominalState,
+    Observations, SpectralDensity, StepReport, VelocityProjection,
 };
 use serde::Serialize;
 use stack_algebra::robotics::Vector3;
@@ -29,9 +29,16 @@ use std::path::Path;
 #[path = "consistency_attitude.rs"]
 mod attitude;
 use attitude::CarAttitudeAccumulator;
+#[path = "consistency_colored_nhc.rs"]
+mod colored_nhc;
+#[path = "consistency_nhc.rs"]
+mod nhc;
 #[path = "consistency_startup.rs"]
 mod startup;
 pub use attitude::CarAttitudeSummary;
+use colored_nhc::ColoredNhcTruth;
+pub use nhc::NhcWeightSummary;
+use nhc::{AdaptiveNhc, NhcWeightAccumulator};
 pub use startup::StartupEvents;
 
 const ANCHOR: [f64; 3] = [0.7609635538695277, -1.3861365585282964, 120.0];
@@ -56,8 +63,21 @@ pub struct ConsistencyConfig {
     pub pseudo_stride: u16,
     pub assumed_imu_noise_scale: f64,
     pub assumed_gnss_noise_scale: f64,
+    /// Scale true and assumed gyro white-noise standard deviation together.
+    pub gyro_white_noise_scale: f64,
+    /// Scale assumed lateral and vertical NHC standard deviations independently.
+    pub assumed_rear_axle_noise_scale: [f64; 2],
+    /// Experimental motion-conditioned intensity, enabled independently per axis.
+    pub adaptive_rear_axle: [bool; 2],
+    /// Assumed correlation times for persistent lateral slip and pitch mismatch.
+    pub adaptive_rear_axle_correlation_s: [f64; 2],
+    pub gauss_markov_nhc: Option<GaussMarkovNhcSettings>,
+    /// Withhold NHC while retaining otherwise applicable gyro-turn observations.
+    pub disable_rear_axle: bool,
     /// A considered height retains its prior uncertainty and cross-covariance.
     pub estimate_antenna_height: bool,
+    /// A considered rear distance retains its installation prior uncertainty.
+    pub estimate_rear_axle_distance: bool,
     pub cases: Vec<String>,
 }
 impl Default for ConsistencyConfig {
@@ -70,12 +90,55 @@ impl Default for ConsistencyConfig {
             pseudo_stride: 10,
             assumed_imu_noise_scale: 1.0,
             assumed_gnss_noise_scale: 1.0,
+            gyro_white_noise_scale: 1.0,
+            assumed_rear_axle_noise_scale: [1.0; 2],
+            adaptive_rear_axle: [false; 2],
+            adaptive_rear_axle_correlation_s: nhc::DEFAULT_PERSISTENT_CORRELATION_S,
+            gauss_markov_nhc: None,
+            disable_rear_axle: false,
             estimate_antenna_height: true,
+            estimate_rear_axle_distance: true,
             cases: vec![
                 "stationary".into(),
                 "accel_brake".into(),
                 "figure_eight".into(),
             ],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct GaussMarkovNhcSettings {
+    pub stationary_std_mps: [f32; 2],
+    pub correlation_time_s: [f32; 2],
+    /// Independent white remainder averaged over a 0.1 s reference interval.
+    pub white_std_mps: f32,
+    pub fixed_white_intensity: bool,
+    pub independent_distance_sensitivity: bool,
+    pub conditional_mount_sensitivity: bool,
+    pub transport_residual_error: bool,
+    pub transport_velocity_error: bool,
+    pub transport_mount_speed_error: bool,
+    pub stable_rate_fit: bool,
+    pub physical_speed_forecast: bool,
+    pub historical_rate_fit: bool,
+}
+
+impl Default for GaussMarkovNhcSettings {
+    fn default() -> Self {
+        Self {
+            stationary_std_mps: [0.2, 0.1],
+            correlation_time_s: [10., 5.],
+            white_std_mps: 0.01,
+            fixed_white_intensity: true,
+            independent_distance_sensitivity: true,
+            conditional_mount_sensitivity: true,
+            transport_residual_error: true,
+            transport_velocity_error: true,
+            transport_mount_speed_error: true,
+            stable_rate_fit: true,
+            physical_speed_forecast: true,
+            historical_rate_fit: true,
         }
     }
 }
@@ -93,6 +156,8 @@ pub enum Scenario {
     Outage120,
     PitchRoll,
     VehicleConstraints,
+    StraightConstraints,
+    OutageConstraints,
     GnssColored,
     GnssCorrelated,
     BiasRandomWalk,
@@ -100,10 +165,21 @@ pub enum Scenario {
     UnderstatedImu,
     Slip,
     SlipQualified,
+    MildSlip,
+    TurnSlip,
+    Heave,
+    PitchMismatch,
+    TurnSlipHeave,
+    ColoredNhc,
+    ColoredNhcOutage,
+    GradedRoad,
+    GradedRoadOutage,
+    BumpyRoad,
+    BumpyRoadOutage,
     Startup,
 }
 impl Scenario {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 30] = [
         Self::Propagation,
         Self::Stationary,
         Self::AccelBrake,
@@ -113,6 +189,8 @@ impl Scenario {
         Self::Outage120,
         Self::PitchRoll,
         Self::VehicleConstraints,
+        Self::StraightConstraints,
+        Self::OutageConstraints,
         Self::GnssColored,
         Self::GnssCorrelated,
         Self::BiasRandomWalk,
@@ -120,6 +198,17 @@ impl Scenario {
         Self::UnderstatedImu,
         Self::Slip,
         Self::SlipQualified,
+        Self::MildSlip,
+        Self::TurnSlip,
+        Self::Heave,
+        Self::PitchMismatch,
+        Self::TurnSlipHeave,
+        Self::ColoredNhc,
+        Self::ColoredNhcOutage,
+        Self::GradedRoad,
+        Self::GradedRoadOutage,
+        Self::BumpyRoad,
+        Self::BumpyRoadOutage,
         Self::Startup,
     ];
     pub fn name(self) -> &'static str {
@@ -133,6 +222,8 @@ impl Scenario {
             Self::Outage120 => "outage_120",
             Self::PitchRoll => "pitch_roll",
             Self::VehicleConstraints => "vehicle_constraints",
+            Self::StraightConstraints => "straight_constraints",
+            Self::OutageConstraints => "outage_constraints",
             Self::GnssColored => "gnss_colored",
             Self::GnssCorrelated => "gnss_correlated",
             Self::BiasRandomWalk => "bias_random_walk",
@@ -140,13 +231,28 @@ impl Scenario {
             Self::UnderstatedImu => "understated_imu",
             Self::Slip => "slip",
             Self::SlipQualified => "slip_qualified",
+            Self::MildSlip => "mild_slip",
+            Self::TurnSlip => "turn_slip",
+            Self::Heave => "heave",
+            Self::PitchMismatch => "pitch_mismatch",
+            Self::TurnSlipHeave => "turn_slip_heave",
+            Self::ColoredNhc => "colored_nhc",
+            Self::ColoredNhcOutage => "colored_nhc_outage",
+            Self::GradedRoad => "graded_road",
+            Self::GradedRoadOutage => "graded_road_outage",
+            Self::BumpyRoad => "bumpy_road",
+            Self::BumpyRoadOutage => "bumpy_road_outage",
             Self::Startup => "startup",
         }
     }
     fn duration_s(self) -> u16 {
         match self {
             Self::Propagation | Self::Stationary => 30,
-            Self::Outage120 => 170,
+            Self::Outage120
+            | Self::OutageConstraints
+            | Self::ColoredNhcOutage
+            | Self::GradedRoadOutage
+            | Self::BumpyRoadOutage => 170,
             Self::Startup => 90,
             _ => 60,
         }
@@ -156,11 +262,41 @@ impl Scenario {
             Self::VehicleConstraints => {
                 "Known Gaussian prior; exact planar constraints with positive deployment residual noise. Conservative residual model, not a matched chi-square null."
             }
+            Self::StraightConstraints => {
+                "Exact rolling constraints with straight acceleration and braking; no direct rear-distance excitation and gyro-turn observations withheld."
+            }
+            Self::OutageConstraints => {
+                "Exact rolling figure eight with GNSS withheld from 30 to 150 seconds and vehicle constraints active."
+            }
             Self::Slip => {
-                "Deliberate mismatch: body lateral slip while rear-axle constraint remains enabled; production gates active."
+                "Deliberate mismatch: seven-degree body lateral slip; rear-axle constraint enabled unless withheld by configuration; production gates active."
             }
             Self::SlipQualified => {
                 "Same physical sideslip as slip, with invalid vehicle pseudo observations withheld through ConstraintValidity. This tests a caller-supplied validity decision, not automatic slip detection."
+            }
+            Self::MildSlip => {
+                "One-degree persistent body sideslip on the figure eight, nominal NHC and gyro-turn enabled unless NHC is withheld by configuration; production gates active."
+            }
+            Self::TurnSlip => {
+                "Actual rear-axle point has yaw-correlated lateral slip v_y = 0.4 m times yaw rate, equivalent to a zero-lateral-velocity point 0.4 m farther rearward. Nominal NHC and gyro-turn enabled unless NHC is withheld; production gates active."
+            }
+            Self::Heave => {
+                "Four-centimetre sinusoidal vertical chassis motion at 0.83 Hz, nominal lateral/vertical NHC and gyro-turn enabled unless NHC is withheld by configuration; production gates active."
+            }
+            Self::PitchMismatch => {
+                "Two-degree chassis pitch relative to the planar path tangent, causing persistent vertical NHC residual. Transverse angular-rate constraint withheld because the body is pitched relative to the turn axis."
+            }
+            Self::TurnSlipHeave => {
+                "Yaw-correlated lateral slip equivalent to a 0.4 m point displacement combined with four-centimetre, 0.83 Hz chassis heave; production gates active."
+            }
+            Self::ColoredNhc | Self::ColoredNhcOutage => {
+                "Stationary independent OU lateral/vertical rear-point velocities (0.2/0.1 m/s, 10/5 s). Sensor motion is generated from the resulting physical trajectory; gyro-turn constraints withheld to isolate NHC. The outage variant withholds GNSS from 30 to 150 seconds."
+            }
+            Self::GradedRoad | Self::GradedRoadOutage => {
+                "3D rolling motion on varying road grades and bank angles, with tangent-aligned pitch and the matched lateral/vertical OU residual. Legitimate roll/pitch rates are unrestrained. The outage variant withholds GNSS from 30 to 150 seconds."
+            }
+            Self::BumpyRoad | Self::BumpyRoadOutage => {
+                "Graded and banked 3D road motion with the matched OU residual plus occasional physical 4–6 cm chassis heave and transient pitch/roll responses. Transverse gyro-turn constraints withheld. The outage variant withholds GNSS from 30 to 150 seconds."
             }
             Self::GnssColored => {
                 "Deliberate mismatch: stationary AR(1) receiver errors with 5 s correlation time; reported per-fix covariance is correct, independence assumption is false."
@@ -186,11 +322,46 @@ impl Scenario {
         }
     }
     fn constraints(self) -> bool {
-        matches!(self, Self::VehicleConstraints | Self::Slip)
+        matches!(
+            self,
+            Self::VehicleConstraints
+                | Self::StraightConstraints
+                | Self::OutageConstraints
+                | Self::Slip
+                | Self::MildSlip
+                | Self::TurnSlip
+                | Self::Heave
+                | Self::PitchMismatch
+                | Self::TurnSlipHeave
+                | Self::ColoredNhc
+                | Self::ColoredNhcOutage
+                | Self::GradedRoad
+                | Self::GradedRoadOutage
+                | Self::BumpyRoad
+                | Self::BumpyRoadOutage
+        )
+    }
+    fn colored_rear_velocity(self) -> bool {
+        matches!(
+            self,
+            Self::ColoredNhc
+                | Self::ColoredNhcOutage
+                | Self::GradedRoad
+                | Self::GradedRoadOutage
+                | Self::BumpyRoad
+                | Self::BumpyRoadOutage
+        )
     }
     fn gnss_visible(self, t: f64) -> bool {
         !(matches!(self, Self::Propagation)
-            || matches!(self, Self::Outage120) && (30.0..150.0).contains(&t))
+            || matches!(
+                self,
+                Self::Outage120
+                    | Self::OutageConstraints
+                    | Self::ColoredNhcOutage
+                    | Self::GradedRoadOutage
+                    | Self::BumpyRoadOutage
+            ) && (30.0..150.0).contains(&t))
     }
 }
 
@@ -222,6 +393,7 @@ pub struct CaseReport {
     pub startup_events: Vec<SeededStartupEvents>,
     pub checkpoints: Vec<CheckpointReport>,
     pub innovations: [InnovationSummary; 4],
+    pub nhc_weights: Option<NhcWeightSummary>,
 }
 #[derive(Debug, Serialize)]
 pub struct SeededStartupEvents {
@@ -246,6 +418,7 @@ pub struct CheckpointReport {
     pub car_attitude: CarAttitudeSummary,
     /// Original physical blocks at this fixed epoch, before statistical gating.
     pub innovations: [PointwiseNisSummary; 4],
+    pub augmented_nhc: Option<AugmentedNhcSummary>,
 }
 impl CheckpointReport {
     fn new(
@@ -278,6 +451,7 @@ impl CheckpointReport {
             state,
             car_attitude,
             innovations,
+            augmented_nhc: None,
         }
     }
 }
@@ -384,10 +558,23 @@ pub fn run_campaign(config: ConsistencyConfig) -> Result<CampaignReport> {
         config.assumed_imu_noise_scale.is_finite()
             && config.assumed_imu_noise_scale > 0.0
             && config.assumed_gnss_noise_scale.is_finite()
-            && config.assumed_gnss_noise_scale > 0.0,
+            && config.assumed_gnss_noise_scale > 0.0
+            && config.gyro_white_noise_scale.is_finite()
+            && config.gyro_white_noise_scale > 0.0
+            && config
+                .assumed_rear_axle_noise_scale
+                .iter()
+                .all(|s| s.is_finite() && *s > 0.0),
         "assumed noise scales must be finite and positive"
     );
     ensure!(!config.cases.is_empty(), "select at least one case");
+    ensure!(
+        config
+            .adaptive_rear_axle_correlation_s
+            .iter()
+            .all(|t| (*t as f32).is_finite() && *t > 0.),
+        "adaptive NHC correlation times must be finite and positive"
+    );
     let selected = if config.cases.iter().any(|name| name == "all") {
         ensure!(config.cases.len() == 1, "use all alone");
         Scenario::ALL.to_vec()
@@ -404,6 +591,46 @@ pub fn run_campaign(config: ConsistencyConfig) -> Result<CampaignReport> {
             })
             .collect::<Result<Vec<_>>>()?
     };
+    ensure!(
+        !config.adaptive_rear_axle.iter().any(|enabled| *enabled)
+            || !selected
+                .iter()
+                .any(|scenario| matches!(scenario, Scenario::Startup)),
+        "adaptive NHC is currently a known-prior core experiment; select cases other than startup"
+    );
+    if let Some(gm) = config.gauss_markov_nhc {
+        ensure!(
+            config.pseudo_stride > 1
+                || (!gm.independent_distance_sensitivity && !gm.conditional_mount_sensitivity),
+            "conditional Gauss-Markov geometry requires pseudo stride > 1 for disjoint gyro apertures"
+        );
+        ensure!(
+            !selected
+                .iter()
+                .any(|scenario| matches!(scenario, Scenario::Startup)),
+            "Gauss-Markov NHC is a known-prior core experiment; select cases other than startup"
+        );
+        ensure!(
+            !config.adaptive_rear_axle.iter().any(|enabled| *enabled),
+            "select Gauss-Markov NHC or adaptive white NHC weighting"
+        );
+        ensure!(
+            gm.stationary_std_mps
+                .iter()
+                .chain(&gm.correlation_time_s)
+                .all(|x| x.is_finite() && *x > 0.)
+                && gm.white_std_mps.is_finite()
+                && gm.white_std_mps >= 0.,
+            "invalid Gauss-Markov NHC parameters"
+        );
+    }
+    ensure!(
+        config.gyro_white_noise_scale == 1.0
+            || !selected
+                .iter()
+                .any(|scenario| matches!(scenario, Scenario::Startup)),
+        "matched gyro scaling is a known-prior core experiment"
+    );
     let mut cases = Vec::new();
     for scenario in selected {
         eprintln!(
@@ -413,6 +640,7 @@ pub fn run_campaign(config: ConsistencyConfig) -> Result<CampaignReport> {
         );
         cases.push(run_case(scenario, &config)?);
     }
+    let gyro_intensity = 1e-7 * config.gyro_white_noise_scale.powi(2);
     Ok(CampaignReport {
         schema_version: 1,
         settings: config,
@@ -421,7 +649,14 @@ pub fn run_campaign(config: ConsistencyConfig) -> Result<CampaignReport> {
         truth_initial_accelerometer_bias_sensor: ACCEL_BIAS,
         truth_initial_gyro_bias_sensor: GYRO_BIAS,
         truth_clock_and_lengths: [DELAY_S, HEIGHT_M, REAR_M],
-        truth_nominal_imu_white_intensity: [1e-4, 1e-4, 1e-4, 1e-7, 1e-7, 1e-7],
+        truth_nominal_imu_white_intensity: [
+            1e-4,
+            1e-4,
+            1e-4,
+            gyro_intensity,
+            gyro_intensity,
+            gyro_intensity,
+        ],
         gnss_hz: 2.0,
         conventions: "21 true-minus-estimate errors: ECEF position/velocity, Log(C_es,true C_es,est^T) in ECEF, negative physical accelerometer/gyro bias in sensor axes, Log(C_cs,true C_cs,est^T) in car axes, receiver timestamp offset, antenna height, rear distance. Covariance is after injection/reset at the same epoch.",
         statistical_scope: "Each checkpoint has at most one sample per independent seed. Intervals are pointwise, not suite-wide. Missing/failed runs are explicit; successful subsets cannot establish unconditional consistency. The 92–98% engineering coverage tolerance is a study criterion, not a universal filter guarantee.",
@@ -432,11 +667,38 @@ pub fn run_campaign(config: ConsistencyConfig) -> Result<CampaignReport> {
 fn filter_config(scenario: Scenario, settings: &ConsistencyConfig) -> Result<FilterConfig> {
     let mut config = sensor_fusion::Config::default().filter;
     let scale = settings.assumed_imu_noise_scale;
+    let gyro_intensity = 1e-7 * settings.gyro_white_noise_scale.powi(2);
     config.calibration.antenna_height = settings.estimate_antenna_height;
+    config.calibration.rear_axle_distance = settings.estimate_rear_axle_distance;
     config.noise.imu = SpectralDensity::diagonal(Vector::from_array(
-        [1e-4, 1e-4, 1e-4, 1e-7, 1e-7, 1e-7].map(|q| (q * scale * scale) as f32),
+        [
+            1e-4,
+            1e-4,
+            1e-4,
+            gyro_intensity,
+            gyro_intensity,
+            gyro_intensity,
+        ]
+        .map(|q| (q * scale * scale) as f32),
     ))
     .map_err(|e| anyhow!("IMU Q: {e:?}"))?;
+    let [y, z] = settings.assumed_rear_axle_noise_scale.map(|s| s as f32);
+    let scale = Matrix::from_rows([[y, 0.], [0., z]]);
+    config.noise.rear_axle =
+        SpectralDensity::correlated(scale * config.noise.rear_axle.intensity() * scale)
+            .map_err(|e| anyhow!("rear-axle R: {e:?}"))?;
+    if let Some(gm) = settings.gauss_markov_nhc {
+        let represented = f32::from(settings.pseudo_stride) / f32::from(settings.imu_hz);
+        let white_interval = if gm.fixed_white_intensity {
+            0.1
+        } else {
+            represented
+        };
+        config.noise.rear_axle = SpectralDensity::diagonal(Vector::from_array(
+            [gm.white_std_mps.powi(2) * white_interval; 2],
+        ))
+        .map_err(|e| anyhow!("Gauss-Markov white rear-axle R: {e:?}"))?;
+    }
     config.noise.bias_clock =
         SpectralDensity::diagonal(Vector::zeros()).map_err(|e| anyhow!("bias Q: {e:?}"))?;
     if matches!(
@@ -453,7 +715,16 @@ fn filter_config(scenario: Scenario, settings: &ConsistencyConfig) -> Result<Fil
     config.pseudo_measurement_stride = NonZeroU16::new(settings.pseudo_stride).unwrap();
     if !matches!(
         scenario,
-        Scenario::Slip | Scenario::SlipQualified | Scenario::Startup
+        Scenario::Slip
+            | Scenario::SlipQualified
+            | Scenario::MildSlip
+            | Scenario::TurnSlip
+            | Scenario::Heave
+            | Scenario::PitchMismatch
+            | Scenario::TurnSlipHeave
+            | Scenario::BumpyRoad
+            | Scenario::BumpyRoadOutage
+            | Scenario::Startup
     ) {
         config.gates = InnovationGates {
             gnss_position: 1e12,
@@ -479,11 +750,16 @@ fn run_case(scenario: Scenario, settings: &ConsistencyConfig) -> Result<CaseRepo
         .iter()
         .map(|_| CarAttitudeAccumulator::new())
         .collect();
+    let mut augmented_accumulators: Vec<_> = epochs
+        .iter()
+        .map(|_| AugmentedNhcAccumulator::default())
+        .collect();
     let mut checkpoint_nis: Vec<_> = epochs
         .iter()
         .map(|_| [3, 3, 2, 2].map(PointwiseNisAccumulator::new))
         .collect();
     let mut innovations: [InnovationAccumulator; 4] = std::array::from_fn(|_| Default::default());
+    let mut nhc_weights = NhcWeightAccumulator::default();
     let mut failures = Vec::new();
     let mut timing_rejections = 0;
     let mut completed = 0;
@@ -532,6 +808,9 @@ fn run_case(scenario: Scenario, settings: &ConsistencyConfig) -> Result<CaseRepo
                 &mut checkpoint_nis,
                 &mut innovations,
                 &mut timing_rejections,
+                &mut nhc_weights,
+                &mut augmented_accumulators,
+                seed,
                 &mut rng,
             )
         };
@@ -559,17 +838,21 @@ fn run_case(scenario: Scenario, settings: &ConsistencyConfig) -> Result<CaseRepo
             .zip(accumulators)
             .zip(checkpoint_nis)
             .zip(car_accumulators)
-            .map(|(((epoch, acc), nis), car)| {
-                CheckpointReport::new(
+            .zip(augmented_accumulators)
+            .map(|((((epoch, acc), nis), car), augmented)| {
+                let mut report = CheckpointReport::new(
                     f64::from(*epoch),
                     settings.runs,
                     acc.summarize(),
                     car.summarize(),
                     nis.map(|n| n.summarize()),
-                )
+                );
+                report.augmented_nhc = augmented.summarize();
+                report
             })
             .collect(),
         innovations: std::array::from_fn(|i| innovations[i].finish(block_names[i])),
+        nhc_weights: nhc_weights.summarize(),
     })
 }
 
@@ -585,9 +868,19 @@ fn run_known_prior(
     checkpoint_nis: &mut [[PointwiseNisAccumulator; 4]],
     innovations: &mut [InnovationAccumulator; 4],
     timing_rejections: &mut usize,
+    nhc_weights: &mut NhcWeightAccumulator,
+    augmented_accumulators: &mut [AugmentedNhcAccumulator],
+    seed: u64,
     rng: &mut StdRng,
 ) -> std::result::Result<(), (f64, String)> {
-    let initial_truth = truth_state(scenario, 0.0);
+    let mut colored = scenario
+        .colored_rear_velocity()
+        .then(|| ColoredNhcTruth::new(seed));
+    let initial_motion = colored.as_ref().map_or_else(
+        || trajectory(scenario, 0.),
+        |colored| colored.initial(scenario),
+    );
+    let initial_truth = truth_from_motion(initial_motion);
     let true_state =
         NominalState::from_array(initial_truth).map_err(|e| (0.0, format!("truth: {e:?}")))?;
     let perturbation = Vector::from_fn(|i, _| (-PRIOR_STD[i] * gaussian(rng)) as f32);
@@ -596,8 +889,34 @@ fn run_known_prior(
         .map_err(|e| (0.0, format!("initial perturbation: {e:?}")))?;
     let prior = Udu::from_diagonal(Vector::from_array(PRIOR_STD.map(|s| (s * s) as f32)))
         .map_err(|e| (0.0, format!("prior: {e:?}")))?;
-    let mut filter = NavigationFilter::new(config, nominal, prior, 0.0)
-        .map_err(|e| (0.0, format!("construction: {e:?}")))?;
+    let mut filter = if let Some(gm) = settings.gauss_markov_nhc {
+        NavigationFilter::new_gauss_markov_nhc(
+            config,
+            nominal,
+            prior,
+            0.0,
+            GaussMarkovNhcConfig {
+                stationary_std_mps: gm.stationary_std_mps,
+                correlation_time_s: gm.correlation_time_s,
+                independent_distance_sensitivity: gm.independent_distance_sensitivity,
+                conditional_mount_sensitivity: gm.conditional_mount_sensitivity,
+                transport_residual_error: gm.transport_residual_error,
+                transport_velocity_error: gm.transport_velocity_error,
+                transport_mount_speed_error: gm.transport_mount_speed_error,
+                stable_rate_fit: gm.stable_rate_fit,
+                physical_speed_forecast: gm.physical_speed_forecast,
+                historical_rate_fit: gm.historical_rate_fit,
+            },
+        )
+    } else {
+        NavigationFilter::new(config, nominal, prior, 0.0)
+    }
+    .map_err(|e| (0.0, format!("construction: {e:?}")))?;
+    let adaptive_enabled = settings.adaptive_rear_axle.iter().any(|enabled| *enabled);
+    let mut adaptive = AdaptiveNhc::new(
+        &nominal,
+        settings.adaptive_rear_axle_correlation_s.map(|t| t as f32),
+    );
     let snapshot = filter
         .snapshot()
         .map_err(|e| (0.0, format!("snapshot: {e:?}")))?;
@@ -605,6 +924,14 @@ fn run_known_prior(
     car_accumulators[0]
         .observe(&snapshot, &initial_truth)
         .map_err(|e| (0.0, format!("car attitude: {e}")))?;
+    score_augmented(
+        &filter,
+        &snapshot,
+        &initial_truth,
+        initial_motion,
+        &mut augmented_accumulators[0],
+    )
+    .map_err(|e| (0., e.to_string()))?;
     let mut next_checkpoint = 1;
     let dt = 1.0 / f64::from(settings.imu_hz);
     // Separate streams keep the IMU realization identical when fixes are
@@ -660,19 +987,31 @@ fn run_known_prior(
         } else {
             1.0
         };
-        let mut input = *ideal;
+        let colored_nodes = colored
+            .as_mut()
+            .map(|colored| colored.advance(scenario, start, dt));
+        let mut input = if let Some(nodes) = colored_nodes {
+            imu_mean(nodes).map_err(|e| (end, e.to_string()))?
+        } else {
+            *ideal
+        };
         for axis in 0..3 {
             input.specific_force[axis] +=
                 (accel_bias[i].mean[axis] + gaussian(rng) * 0.01 / dt.sqrt() * actual_scale) as f32;
             input.angular_rate[axis] += (gyro_bias[i].mean[axis]
-                + gaussian(rng) * 1e-7_f64.sqrt() / dt.sqrt() * actual_scale)
+                + gaussian(rng) * 1e-7_f64.sqrt() / dt.sqrt()
+                    * actual_scale
+                    * settings.gyro_white_noise_scale)
                 as f32;
         }
         let physical_fix_time = (start + end) * 0.5;
         let gnss = if (i + 1) % (usize::from(settings.imu_hz) / 2) == 0 {
-            let fix = gnss_observation(
+            let motion = colored_nodes
+                .map_or_else(|| trajectory(scenario, physical_fix_time), |nodes| nodes[1]);
+            let fix = gnss_observation_from_motion(
                 scenario,
                 physical_fix_time,
+                motion,
                 settings,
                 &mut gnss_rng,
                 &mut receiver_error,
@@ -683,22 +1022,42 @@ fn run_known_prior(
             None
         };
         let active = scenario.constraints();
-        let report = filter
-            .step(
-                ImuInterval {
-                    start_s: start,
-                    end_s: end,
-                    input,
-                },
-                Observations {
-                    gnss,
-                    constraints: ConstraintValidity {
-                        rear_axle: active,
-                        gyro_turn: active,
-                    },
-                },
-            )
-            .map_err(|e| (end, format!("filter step: {e:?}")))?;
+        let interval = ImuInterval {
+            start_s: start,
+            end_s: end,
+            input,
+        };
+        let observations = Observations {
+            gnss,
+            constraints: ConstraintValidity {
+                rear_axle: active && !settings.disable_rear_axle,
+                gyro_turn: active
+                    && !matches!(
+                        scenario,
+                        Scenario::PitchMismatch | Scenario::StraightConstraints
+                    )
+                    && !scenario.colored_rear_velocity(),
+            },
+        };
+        let opportunity = observations.constraints.rear_axle
+            && (i + 1).is_multiple_of(usize::from(settings.pseudo_stride));
+        let intensity = adaptive.intensity(config.noise.rear_axle, settings.adaptive_rear_axle);
+        // Decide the current weight using completed apertures only. This input
+        // updates the motion estimate for the following opportunity.
+        if adaptive_enabled && observations.constraints.rear_axle {
+            adaptive.observe(filter.state(), input, dt as f32);
+        }
+        if opportunity {
+            nhc_weights.observe(intensity, dt as f32 * f32::from(settings.pseudo_stride));
+        }
+        let report = if opportunity && adaptive_enabled {
+            let noise = SpectralDensity::correlated(intensity)
+                .map_err(|e| (end, format!("adaptive NHC noise: {e:?}")))?;
+            filter.step_with_rear_axle_noise(interval, observations, noise)
+        } else {
+            filter.step(interval, observations)
+        }
+        .map_err(|e| (end, format!("filter step: {e:?}")))?;
         *timing_rejections += usize::from(report.timing_rejected);
         for (block, accumulator) in innovations.iter_mut().enumerate() {
             accumulator.observe(&report, block);
@@ -710,7 +1069,8 @@ fn run_known_prior(
             let snapshot = filter
                 .snapshot()
                 .map_err(|e| (end, format!("snapshot: {e:?}")))?;
-            let mut truth = truth_state(scenario, end);
+            let motion = colored_nodes.map_or_else(|| trajectory(scenario, end), |nodes| nodes[2]);
+            let mut truth = truth_from_motion(motion);
             truth[10..13].copy_from_slice(&accel_bias[i].end.map(|x| -x));
             truth[13..16].copy_from_slice(&gyro_bias[i].end.map(|x| -x));
             score(&snapshot, &truth, &mut accumulators[next_checkpoint])
@@ -718,10 +1078,55 @@ fn run_known_prior(
             car_accumulators[next_checkpoint]
                 .observe(&snapshot, &truth)
                 .map_err(|e| (end, format!("car attitude: {e}")))?;
+            score_augmented(
+                &filter,
+                &snapshot,
+                &truth,
+                motion,
+                &mut augmented_accumulators[next_checkpoint],
+            )
+            .map_err(|e| (end, e.to_string()))?;
             next_checkpoint += 1;
         }
     }
     Ok(())
+}
+
+fn score_augmented(
+    filter: &NavigationFilter,
+    snapshot: &NavigationSnapshot,
+    truth: &[f64; 23],
+    motion: RigidBodySample,
+    accumulator: &mut AugmentedNhcAccumulator,
+) -> Result<()> {
+    let Some(augmented) = filter
+        .gauss_markov_nhc_snapshot()
+        .map_err(|e| anyhow!("augmented snapshot {e:?}"))?
+    else {
+        return Ok(());
+    };
+    ensure!(
+        augmented.epoch_s == snapshot.epoch_s,
+        "augmented epoch mismatch"
+    );
+    ensure!(
+        (0..21)
+            .all(|i| (0..21).all(|j| augmented.covariance[(i, j)] == snapshot.covariance[(i, j)])),
+        "navigation marginal differs from augmented covariance"
+    );
+    let rear_velocity = Matrix::from_rows(motion.car_to_ecef).T()
+        * Vector::from_array(motion.reference.velocity_ecef_mps);
+    let nav_error = state_error(truth, &snapshot.state.to_array());
+    let mut error = [0.; 23];
+    error[..21].copy_from_slice(&nav_error);
+    for i in 0..2 {
+        error[21 + i] = rear_velocity[i + 1] - f64::from(augmented.residual_mps[i]);
+    }
+    let covariance =
+        std::array::from_fn(|i| std::array::from_fn(|j| f64::from(augmented.covariance[(i, j)])));
+    accumulator
+        .observe(&error, &covariance)
+        .map_err(|e| anyhow!("23-state joint covariance: {e}"))
 }
 
 fn observe_checkpoint_nis(report: &StepReport, accumulators: &mut [PointwiseNisAccumulator; 4]) {
@@ -790,7 +1195,9 @@ pub fn state_error(truth: &[f64; 23], estimate: &[f64; 23]) -> [f64; 21] {
     error
 }
 fn truth_state(scenario: Scenario, time: f64) -> [f64; 23] {
-    let motion = trajectory(scenario, time);
+    truth_from_motion(trajectory(scenario, time))
+}
+fn truth_from_motion(motion: RigidBodySample) -> [f64; 23] {
     let point = motion.point([REAR_M, 0.0, 0.0]);
     let mount = quat_from_rpy_deg(MOUNT_DEG[0], MOUNT_DEG[1], MOUNT_DEG[2]);
     let c_es = Matrix::from_rows(motion.car_to_ecef)
@@ -810,28 +1217,31 @@ fn truth_state(scenario: Scenario, time: f64) -> [f64; 23] {
 }
 fn ideal_inputs(scenario: Scenario, hz: u16) -> Result<Vec<ImuInput>> {
     let dt = 1.0 / f64::from(hz);
-    let mount = quat_from_rpy_deg(MOUNT_DEG[0], MOUNT_DEG[1], MOUNT_DEG[2]);
     (0..usize::from(scenario.duration_s()) * usize::from(hz))
         .map(|i| {
             let start = i as f64 / f64::from(hz);
-            let mut force = [0.0; 3];
-            let mut rate = [0.0; 3];
-            // Simpson quadrature over the entire aperture, using continuous truth.
-            for (fraction, weight) in [(0.0, 1.0 / 6.0), (0.5, 4.0 / 6.0), (1.0, 1.0 / 6.0)] {
-                let sample = trajectory(scenario, start + fraction * dt)
-                    .imu([REAR_M, 0.0, 0.0], mount)
-                    .context("invalid rigid-body IMU")?;
-                for axis in 0..3 {
-                    force[axis] += weight * sample.accel_sensor_mps2[axis];
-                    rate[axis] += weight * sample.gyro_sensor_radps[axis];
-                }
-            }
-            Ok(ImuInput {
-                specific_force: Vector3::from_array(force.map(|v| v as f32)),
-                angular_rate: Vector3::from_array(rate.map(|v| v as f32)),
-            })
+            imu_mean([0., 0.5, 1.].map(|fraction| trajectory(scenario, start + fraction * dt)))
         })
         .collect()
+}
+fn imu_mean(nodes: [RigidBodySample; 3]) -> Result<ImuInput> {
+    let mount = quat_from_rpy_deg(MOUNT_DEG[0], MOUNT_DEG[1], MOUNT_DEG[2]);
+    let mut force = [0.0; 3];
+    let mut rate = [0.0; 3];
+    // Simpson quadrature over the entire physical aperture.
+    for (motion, weight) in nodes.into_iter().zip([1. / 6., 4. / 6., 1. / 6.]) {
+        let sample = motion
+            .imu([REAR_M, 0., 0.], mount)
+            .context("invalid rigid-body IMU")?;
+        for axis in 0..3 {
+            force[axis] += weight * sample.accel_sensor_mps2[axis];
+            rate[axis] += weight * sample.gyro_sensor_radps[axis];
+        }
+    }
+    Ok(ImuInput {
+        specific_force: Vector3::from_array(force.map(|v| v as f32)),
+        angular_rate: Vector3::from_array(rate.map(|v| v as f32)),
+    })
 }
 fn gnss_observation(
     scenario: Scenario,
@@ -840,7 +1250,24 @@ fn gnss_observation(
     rng: &mut StdRng,
     previous: &mut [f64; 6],
 ) -> Result<GnssObservation> {
-    let point = trajectory(scenario, time).point([REAR_M + 0.7, 0.2, -HEIGHT_M]);
+    gnss_observation_from_motion(
+        scenario,
+        time,
+        trajectory(scenario, time),
+        settings,
+        rng,
+        previous,
+    )
+}
+fn gnss_observation_from_motion(
+    scenario: Scenario,
+    time: f64,
+    motion: RigidBodySample,
+    settings: &ConsistencyConfig,
+    rng: &mut StdRng,
+    previous: &mut [f64; 6],
+) -> Result<GnssObservation> {
+    let point = motion.point([REAR_M + 0.7, 0.2, -HEIGHT_M]);
     let std = if matches!(scenario, Scenario::Startup) {
         [0.8, 0.8, 0.8, 0.05, 0.05, 0.08]
     } else {
@@ -887,8 +1314,103 @@ fn gnss_observation(
     })
 }
 
-/// Smooth analytic rear-axle trajectory, with yaw along its path tangent.
-fn trajectory(scenario: Scenario, t: f64) -> RigidBodySample {
+/// Elevation, banking and finite-duration suspension motion on a 3D road.
+/// The smooth grade sets the rolling tangent; heave and transient chassis
+/// tilt are additional physical motion, including genuine NHC residuals.
+fn road_profile(
+    t: f64,
+    bumpy: bool,
+    v: [f64; 2],
+    a: [f64; 2],
+    jerk: [f64; 2],
+) -> ([f64; 3], [f64; 3], [f64; 3]) {
+    let sinusoid = |amp: f64, frequency: f64| {
+        let (s, c) = (frequency * t).sin_cos();
+        [
+            amp * s,
+            amp * frequency * c,
+            -amp * frequency.powi(2) * s,
+            -amp * frequency.powi(3) * c,
+        ]
+    };
+    let slow_grade = sinusoid(1.2, 0.1);
+    let short_grade = sinusoid(0.6, 0.19);
+    let [down, down_rate, down_accel, down_jerk] =
+        core::array::from_fn(|i| slow_grade[i] + short_grade[i]);
+    let speed = v[0].hypot(v[1]);
+    let speed_rate = (v[0] * a[0] + v[1] * a[1]) / speed;
+    let speed_accel = (a[0].powi(2) + a[1].powi(2) + v[0] * jerk[0] + v[1] * jerk[1]
+        - speed_rate.powi(2))
+        / speed;
+    let norm2 = speed.powi(2) + down_rate.powi(2);
+    let cross = speed * down_accel - down_rate * speed_rate;
+    let mut pitch = [
+        -down_rate.atan2(speed),
+        -cross / norm2,
+        -(speed * down_jerk - down_rate * speed_accel) / norm2
+            + cross * 2. * (speed * speed_rate + down_rate * down_accel) / norm2.powi(2),
+    ];
+    let bank = sinusoid(0.045, 0.17);
+    let bank_short = sinusoid(0.017, 0.43);
+    let mut roll = core::array::from_fn(|i| bank[i] + bank_short[i]);
+    let mut vertical = [down, down_rate, down_accel];
+    if bumpy {
+        for (center, width, height, sign) in [
+            (14., 0.25_f64, -0.05, 1.),
+            (43., 0.20, -0.04, -1.),
+            (79., 0.28, -0.06, 1.),
+            (113., 0.23, 0.05, -1.),
+            (141., 0.19, -0.05, 1.),
+            (158., 0.25, -0.04, -1.),
+        ] {
+            let x = (t - center) / width;
+            let g = (-0.5 * x * x).exp();
+            let even = [g, -x * g / width, (x * x - 1.) * g / width.powi(2)];
+            let odd = [
+                x * g,
+                (1. - x * x) * g / width,
+                (x.powi(3) - 3. * x) * g / width.powi(2),
+            ];
+            for i in 0..3 {
+                vertical[i] += height * even[i];
+                pitch[i] += 0.025 * sign * odd[i];
+                roll[i] += 0.015 * sign * even[i];
+            }
+        }
+    }
+    (vertical, roll, pitch)
+}
+
+/// Angular rate and acceleration in the moving car frame for ZYX angles.
+fn road_angular_motion(
+    roll: [f64; 3],
+    pitch: [f64; 3],
+    yaw_rate: f64,
+    yaw_accel: f64,
+) -> ([f64; 3], [f64; 3]) {
+    let [r, rd, rdd] = roll;
+    let [p, pd, pdd] = pitch;
+    let (sr, cr) = r.sin_cos();
+    let (sp, cp) = p.sin_cos();
+    (
+        [
+            rd - yaw_rate * sp,
+            pd * cr + yaw_rate * sr * cp,
+            -pd * sr + yaw_rate * cr * cp,
+        ],
+        [
+            rdd - yaw_accel * sp - yaw_rate * cp * pd,
+            pdd * cr - pd * sr * rd
+                + yaw_accel * sr * cp
+                + yaw_rate * (cr * rd * cp - sr * sp * pd),
+            -pdd * sr - pd * cr * rd + yaw_accel * cr * cp
+                - yaw_rate * (sr * rd * cp + cr * sp * pd),
+        ],
+    )
+}
+
+/// Smooth analytic rear-axle trajectory, with tangent-aligned yaw except in slip cases.
+pub fn trajectory(scenario: Scenario, t: f64) -> RigidBodySample {
     let mut p = [0.0; 3];
     let mut v = [0.0; 3];
     let mut a = [0.0; 3];
@@ -899,7 +1421,7 @@ fn trajectory(scenario: Scenario, t: f64) -> RigidBodySample {
     let mut pitch: f64 = 0.0;
     match scenario {
         Scenario::Propagation | Scenario::Stationary => {}
-        Scenario::AccelBrake => {
+        Scenario::AccelBrake | Scenario::StraightConstraints => {
             let w = std::f64::consts::TAU / 30.0;
             p[0] = 8.0 * t + 6.0 / w * (1.0 - (w * t).cos());
             v[0] = 8.0 + 6.0 * (w * t).sin();
@@ -975,12 +1497,43 @@ fn trajectory(scenario: Scenario, t: f64) -> RigidBodySample {
             yaw = vu[1].atan2(vu[0]);
             omega[2] = rate * ud;
             alpha[2] = angular_accel * ud * ud + rate * udd;
+            if matches!(
+                scenario,
+                Scenario::GradedRoad
+                    | Scenario::GradedRoadOutage
+                    | Scenario::BumpyRoad
+                    | Scenario::BumpyRoadOutage
+            ) {
+                let bumpy = matches!(scenario, Scenario::BumpyRoad | Scenario::BumpyRoadOutage);
+                let (vertical, roll_profile, pitch_profile) = road_profile(t, bumpy, vu, au, ju);
+                [p[2], v[2], a[2]] = vertical;
+                roll = roll_profile[0];
+                pitch = pitch_profile[0];
+                (omega, alpha) =
+                    road_angular_motion(roll_profile, pitch_profile, omega[2], alpha[2]);
+            }
             if matches!(scenario, Scenario::Slip | Scenario::SlipQualified) {
                 yaw += 7.0_f64.to_radians();
             }
+            if matches!(scenario, Scenario::MildSlip) {
+                yaw += 1.0_f64.to_radians();
+            }
+            if matches!(scenario, Scenario::Heave | Scenario::TurnSlipHeave) {
+                // A chassis-fixed rear point moves vertically on the suspension.
+                // The signal is correlated physical motion, not receiver noise.
+                let rate = std::f64::consts::TAU * 0.83;
+                p[2] = 0.04 * (rate * t).sin();
+                v[2] = 0.04 * rate * (rate * t).cos();
+                a[2] = -0.04 * rate * rate * (rate * t).sin();
+            }
+            if matches!(scenario, Scenario::PitchMismatch) {
+                pitch = 2.0_f64.to_radians();
+                omega = [-omega[2] * pitch.sin(), 0., omega[2] * pitch.cos()];
+                alpha = [-alpha[2] * pitch.sin(), 0., alpha[2] * pitch.cos()];
+            }
         }
     }
-    RigidBodySample::from_local_ned(
+    let mut motion = RigidBodySample::from_local_ned(
         ANCHOR,
         p,
         v,
@@ -989,7 +1542,13 @@ fn trajectory(scenario: Scenario, t: f64) -> RigidBodySample {
         omega,
         alpha,
     )
-    .unwrap()
+    .unwrap();
+    if matches!(scenario, Scenario::TurnSlip | Scenario::TurnSlipHeave) {
+        // The physical axle lies ahead of the zero-lateral-velocity point.
+        // Keep the true IMU-to-axle geometry fixed while creating yaw-correlated slip.
+        motion.reference = motion.point([0.4, 0.0, 0.0]);
+    }
+    motion
 }
 fn gaussian(rng: &mut StdRng) -> f64 {
     let u = rng.random::<f64>().max(f64::MIN_POSITIVE);
@@ -1246,6 +1805,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn gauss_markov_white_spectral_intensity_is_independent_of_nhc_cadence() {
+        for stride in [2, 5, 10, 20] {
+            let settings = ConsistencyConfig {
+                pseudo_stride: stride,
+                gauss_markov_nhc: Some(GaussMarkovNhcSettings::default()),
+                ..ConsistencyConfig::default()
+            };
+            let config = filter_config(Scenario::ColoredNhc, &settings).unwrap();
+            let intensity = config.noise.rear_axle.intensity();
+            assert!((intensity[(0, 0)] - 1e-5).abs() < 1e-10);
+            assert!((intensity[(1, 1)] - 1e-5).abs() < 1e-10);
+        }
+    }
+
+    #[test]
     fn checkpoint_reports_track_each_population_and_downgrade_missing_coverage() {
         // This deterministic fixture exercises reporting, not Gaussian calibration.
         // Its 475/500 coverage has a Wilson interval inside the engineering range.
@@ -1332,6 +1906,7 @@ mod tests {
             startup_events: vec![],
             checkpoints: vec![checkpoint],
             innovations: std::array::from_fn(|_| InnovationSummary::default()),
+            nhc_weights: None,
         };
         let report = CampaignReport {
             schema_version: 1,
@@ -1430,6 +2005,11 @@ mod tests {
             Scenario::RightTurn,
             Scenario::FigureEight,
             Scenario::PitchRoll,
+            Scenario::MildSlip,
+            Scenario::TurnSlip,
+            Scenario::Heave,
+            Scenario::PitchMismatch,
+            Scenario::TurnSlipHeave,
             Scenario::Startup,
         ] {
             let t = 8.1;
@@ -1454,5 +2034,72 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn yaw_correlated_slip_has_the_intended_rear_velocity() {
+        let motion = trajectory(Scenario::TurnSlip, 8.1);
+        let c_ce = Matrix::from_rows(motion.car_to_ecef).T();
+        let rear_velocity = c_ce * Vector::from_array(motion.reference.velocity_ecef_mps);
+        let rolling_velocity =
+            c_ce * Vector::from_array(motion.point([-0.4, 0., 0.]).velocity_ecef_mps);
+        assert!((rear_velocity[1] - 0.4 * motion.angular_rate_car_radps[2]).abs() < 1e-10);
+        assert!(rolling_velocity[1].abs() < 1e-10);
+    }
+
+    #[test]
+    fn road_grade_and_bump_kinematics_are_consistent_in_three_dimensions() {
+        let dt = 0.0005;
+        for scenario in [Scenario::GradedRoad, Scenario::BumpyRoadOutage] {
+            for t in [8.1, 14.15, 79.25, 141.05] {
+                let before = trajectory(scenario, t - dt);
+                let now = trajectory(scenario, t);
+                let after = trajectory(scenario, t + dt);
+                let before_point = before.point([REAR_M, 0., 0.]);
+                let point = now.point([REAR_M, 0., 0.]);
+                let after_point = after.point([REAR_M, 0., 0.]);
+                let rotation = Matrix::from_rows(now.car_to_ecef);
+                let rotation_rate = (Matrix::from_rows(after.car_to_ecef)
+                    - Matrix::from_rows(before.car_to_ecef))
+                    / (2. * dt);
+                let body_rate = rotation.T() * rotation_rate;
+                let omega = [body_rate[(2, 1)], body_rate[(0, 2)], body_rate[(1, 0)]];
+                for (i, angular_rate) in omega.iter().enumerate() {
+                    assert!(
+                        ((after_point.position_ecef_m[i] - before_point.position_ecef_m[i])
+                            / (2. * dt)
+                            - point.velocity_ecef_mps[i])
+                            .abs()
+                            < 1e-4
+                    );
+                    assert!(
+                        ((after_point.velocity_ecef_mps[i] - before_point.velocity_ecef_mps[i])
+                            / (2. * dt)
+                            - point.acceleration_ecef_mps2[i])
+                            .abs()
+                            < 1e-4
+                    );
+                    assert!((angular_rate - now.angular_rate_car_radps[i]).abs() < 1e-5);
+                    assert!(
+                        ((after.angular_rate_car_radps[i] - before.angular_rate_car_radps[i])
+                            / (2. * dt)
+                            - now.angular_accel_car_radps2[i])
+                            .abs()
+                            < 1e-4
+                    );
+                }
+                if matches!(scenario, Scenario::GradedRoad) {
+                    let velocity =
+                        rotation.T() * Vector::from_array(now.reference.velocity_ecef_mps);
+                    assert!(velocity[1].abs() < 1e-10 && velocity[2].abs() < 1e-10);
+                }
+            }
+        }
+        // A bump at its crest has real vertical acceleration and chassis tilt.
+        let graded = trajectory(Scenario::GradedRoad, 43.);
+        let bumped = trajectory(Scenario::BumpyRoadOutage, 43.);
+        let acceleration = Vector::from_array(bumped.reference.acceleration_ecef_mps2)
+            - Vector::from_array(graded.reference.acceleration_ecef_mps2);
+        assert!(acceleration.norm() > 0.8);
     }
 }

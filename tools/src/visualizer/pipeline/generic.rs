@@ -305,6 +305,7 @@ impl ReplayOutputSampling {
             &mut data.navigation_cmp_att,
             &mut data.navigation_bias_gyro,
             &mut data.navigation_bias_accel,
+            &mut data.navigation_parameters,
             &mut data.navigation_cov_bias,
             &mut data.navigation_cov_nonbias,
             &mut data.navigation_mount_sigma,
@@ -609,6 +610,7 @@ fn build_generic_replay_plot_data_impl(
     let mut navigation_bax = Vec::new();
     let mut navigation_bay = Vec::new();
     let mut navigation_baz = Vec::new();
+    let mut navigation_parameters: [Vec<[f64; 2]>; 3] = std::array::from_fn(|_| Vec::new());
     let mut navigation_motion_gyro: [Vec<[f64; 2]>; 3] = std::array::from_fn(|_| Vec::new());
     let mut navigation_motion_accel: [Vec<[f64; 2]>; 3] = std::array::from_fn(|_| Vec::new());
     let mut navigation_cov = NavigationUncertaintyTraces::default();
@@ -836,6 +838,7 @@ fn build_generic_replay_plot_data_impl(
                         &mut navigation_bax,
                         &mut navigation_bay,
                         &mut navigation_baz,
+                        &mut navigation_parameters,
                         &mut navigation_cov,
                         &mut navigation_mount_dx,
                         &mut navigation_nhc_mount_dx,
@@ -922,6 +925,7 @@ fn build_generic_replay_plot_data_impl(
             &mut navigation_bax,
             &mut navigation_bay,
             &mut navigation_baz,
+            &mut navigation_parameters,
             &mut navigation_cov,
             &mut navigation_mount_dx,
             &mut navigation_nhc_mount_dx,
@@ -1131,6 +1135,18 @@ fn build_generic_replay_plot_data_impl(
                 points: navigation_baz,
             },
         ],
+        navigation_parameters: [
+            "Navigation GNSS/IMU delay [s]",
+            "Navigation antenna height [m]",
+            "Navigation rear-axle distance [m]",
+        ]
+        .into_iter()
+        .zip(navigation_parameters)
+        .map(|(name, points)| Trace {
+            name: name.to_string(),
+            points,
+        })
+        .collect(),
         navigation_meas_gyro: vec![
             Trace {
                 name: "Navigation raw IMU gyro X [deg/s]".to_string(),
@@ -2139,6 +2155,7 @@ fn append_navigation_sample(
     accel_bias_x: &mut Vec<[f64; 2]>,
     accel_bias_y: &mut Vec<[f64; 2]>,
     accel_bias_z: &mut Vec<[f64; 2]>,
+    parameters: &mut [Vec<[f64; 2]>; 3],
     cov: &mut NavigationUncertaintyTraces,
     mount_dx: &mut [Vec<[f64; 2]>; 3],
     _nhc_mount_dx: &mut [Vec<[f64; 2]>; 6],
@@ -2157,14 +2174,13 @@ fn append_navigation_sample(
     if pos_n.last().is_some_and(|point| point[0] == t_s) {
         return;
     }
-    let Some(solution) = fusion.solution() else {
+    let (Some(filter), Some(solution)) = (fusion.navigation(), fusion.solution()) else {
         return;
     };
+    let state = filter.state();
     let position_lla = fusion.position_lla_f64();
     let display_pos = navigation_display_position_ned(
-        fusion
-            .navigation()
-            .map(|filter| filter.state().x_e.into_array()),
+        Some(state.x_e.into_array()),
         navigation,
         ref_gnss,
         ref_ecef,
@@ -2198,6 +2214,13 @@ fn append_navigation_sample(
     accel_bias_x.push([t_s, f64::from(navigation.accelerometer_correction[0])]);
     accel_bias_y.push([t_s, f64::from(navigation.accelerometer_correction[1])]);
     accel_bias_z.push([t_s, f64::from(navigation.accelerometer_correction[2])]);
+    for (trace, value) in
+        parameters
+            .iter_mut()
+            .zip([state.delay_s, state.height_m, state.rear_distance_m])
+    {
+        trace.push([t_s, f64::from(value)]);
+    }
     // Position and velocity means are displayed in the first-GNSS NED frame.
     // Their bands must use the same basis as those means, retaining off-diagonal
     // terms even if the initialization anchor differs from the display origin.
@@ -2814,6 +2837,7 @@ mod tests {
                 trace("Reference roll [deg]"),
             ],
             navigation_cov_nonbias: vec![trace("Navigation car attitude roll sigma [deg]")],
+            navigation_parameters: vec![trace("Navigation rear-axle distance [m]")],
             ..Default::default()
         };
         sampling.preserve_imu_gaps(&mut data);
@@ -2822,6 +2846,7 @@ mod tests {
             &data.imu_raw_gyro[0],
             &data.navigation_cmp_att[0],
             &data.navigation_cov_nonbias[0],
+            &data.navigation_parameters[0],
         ] {
             let breaks: Vec<_> = trace
                 .points
@@ -3102,6 +3127,53 @@ mod tests {
         assert_eq!(traces[9].points[0][1], 0.004);
         assert_eq!(traces[12].name, "Navigation car attitude roll sigma [deg]");
         assert!((traces[12].points[0][1] - 2.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn replay_exports_estimated_scalar_states_and_their_uncertainty() {
+        let imu = (0..=20)
+            .map(|i| GenericImuSample {
+                t_s: f64::from(i) * 0.01,
+                gyro_radps: [0.0; 3],
+                accel_mps2: [0.0, 0.0, -9.80665],
+            })
+            .collect();
+        let gnss = GenericGnssSample::from_numeric_row(&[
+            0.02, 43.0, -79.0, 100.0, 6.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.1, 0.1, 0.1,
+        ])
+        .unwrap();
+        let replay = GenericReplayInput::new(imu, vec![gnss]);
+        let mut config = FusionTuningConfig::default();
+        config.initialization.delay_s = 0.125;
+        config.initialization.antenna_height_m = 1.75;
+        config.initialization.rear_axle_distance_m = 2.25;
+        config.initialization.prior_std[18..21].copy_from_slice(&[0.2, 0.7, 0.8]);
+        let data = build_generic_replay_plot_data_with_navigation_mount_seed(
+            &replay,
+            VisualizerMountMode::Manual,
+            config,
+            GnssOutageConfig::default(),
+            Some([1.0, 0.0, 0.0, 0.0]),
+        )
+        .unwrap();
+        assert!(data.navigation_initialized);
+        for (name, unit, initial, prior_sigma) in [
+            ("GNSS/IMU delay", "s", 0.125, 0.2),
+            ("antenna height", "m", 1.75, 0.7),
+            ("rear-axle distance", "m", 2.25, 0.8),
+        ] {
+            let mean = data
+                .trace_by_name(&format!("Navigation {name} [{unit}]"))
+                .unwrap();
+            let sigma = data
+                .trace_by_name(&format!("Navigation {name} sigma [{unit}]"))
+                .unwrap();
+            assert_eq!(mean.points[0][0], 0.02);
+            assert!((mean.points[0][1] - initial).abs() < 1e-6);
+            assert!((sigma.points[0][1] - prior_sigma).abs() < 1e-6);
+            assert_eq!(mean.points.len(), sigma.points.len());
+            assert_eq!(mean.points.last().unwrap()[0], 0.2);
+        }
     }
 
     #[test]

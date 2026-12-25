@@ -123,6 +123,9 @@ pub struct PlotData {
     pub navigation_meas_accel: Vec<Trace>,
     pub navigation_bias_gyro: Vec<Trace>,
     pub navigation_bias_accel: Vec<Trace>,
+    /// Estimated residual clock offset and installation geometry.
+    #[cfg_attr(target_arch = "wasm32", serde(default))]
+    pub navigation_parameters: Vec<Trace>,
     pub navigation_cov_bias: Vec<Trace>,
     pub navigation_cov_nonbias: Vec<Trace>,
     pub navigation_mount_sigma: Vec<Trace>,
@@ -176,7 +179,7 @@ impl PlotData {
             .any(|trace| !trace.points.is_empty())
     }
 
-    fn trace_groups(&self) -> [&[Trace]; 43] {
+    fn trace_groups(&self) -> [&[Trace]; 44] {
         [
             &self.speed,
             &self.vehicle_motion_gyro,
@@ -195,6 +198,7 @@ impl PlotData {
             &self.navigation_meas_accel,
             &self.navigation_bias_gyro,
             &self.navigation_bias_accel,
+            &self.navigation_parameters,
             &self.navigation_cov_bias,
             &self.navigation_cov_nonbias,
             &self.navigation_mount_sigma,

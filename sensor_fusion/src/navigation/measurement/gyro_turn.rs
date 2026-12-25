@@ -11,6 +11,12 @@ pub(crate) fn axial_rate(state: &NominalState, input: ImuInput) -> Model<1> {
     angular_rate_components::<1, 2>(state, input)
 }
 
+/// Pitch and yaw rate of an independently estimated physical gyro input.
+#[cfg(feature = "diagnostic-innovations")]
+pub(crate) fn rear_lever_rates(state: &NominalState, input: ImuInput) -> Model<2> {
+    angular_rate_components::<2, 1>(state, input)
+}
+
 fn angular_rate_components<const N: usize, const FIRST: usize>(
     state: &NominalState,
     input: ImuInput,

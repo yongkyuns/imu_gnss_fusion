@@ -166,6 +166,10 @@ pub(super) fn create_app(
         launch_input_description: None,
         #[cfg(not(target_arch = "wasm32"))]
         replay_status: None,
+        #[cfg(not(target_arch = "wasm32"))]
+        native_recordings: None,
+        #[cfg(not(target_arch = "wasm32"))]
+        native_replay_job: None,
         #[cfg(target_arch = "wasm32")]
         web_imu_csv: None,
         #[cfg(target_arch = "wasm32")]
@@ -243,10 +247,19 @@ impl App {
         self.tuning_cfg = launch.filter_cfg;
         self.tuning_gnss_outages = launch.gnss_outages;
         self.tuning_misalignment = launch.misalignment;
-        self.launch_input_description = Some(launch.input_description.clone());
+        self.native_recordings = launch.native_recordings;
+        let label = if let Some(catalog) = &self.native_recordings {
+            let description = catalog.selected_description();
+            self.launch_input_description = Some(description.clone());
+            self.current_run_key = Some(description);
+            catalog.selected_label().to_string()
+        } else {
+            self.launch_input_description = Some(launch.input_description.clone());
+            launch.input_description
+        };
         if self.data.has_trace_points() {
             self.workspace.applied = Some(super::workspace_state::RunSnapshot {
-                label: launch.input_description,
+                label,
                 settings: self.current_settings_snapshot(),
             });
         }
@@ -305,13 +318,25 @@ impl App {
 
     pub(super) fn current_settings_snapshot(&self) -> String {
         #[cfg(not(target_arch = "wasm32"))]
-        let input = serde_json::json!({
-            "description": self.launch_input_description,
+        {
+            self.native_settings_snapshot(self.launch_input_description.as_deref())
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.settings_snapshot(self.web_input_snapshot())
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn native_settings_snapshot(&self, description: Option<&str>) -> String {
+        self.settings_snapshot(serde_json::json!({
+            "description": description,
             "synthetic": self.replay.as_ref().and_then(|replay| replay.synthetic.as_ref()),
             "maxRecords": self.replay.as_ref().and_then(|replay| replay.max_records),
-        });
-        #[cfg(target_arch = "wasm32")]
-        let input = self.web_input_snapshot();
+        }))
+    }
+
+    fn settings_snapshot(&self, input: serde_json::Value) -> String {
         serde_json::to_string_pretty(&serde_json::json!({
             "input": input,
             "navigation": self.tuning_cfg,
@@ -410,6 +435,9 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.poll_native_recording();
+
         #[cfg(target_arch = "wasm32")]
         self.consume_dropped_files(ctx);
 
@@ -546,6 +574,7 @@ mod tests {
                 misalignment: VisualizerMountMode::Manual,
                 filter_cfg,
                 gnss_outages,
+                native_recordings: None,
             });
 
             assert!(app.replay.is_none());

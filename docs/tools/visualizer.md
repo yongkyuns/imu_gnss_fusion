@@ -261,15 +261,19 @@ visibility, baseline, and uncertainty settings.
 | --- | --- |
 | **Motion** | NED and car-frame forward/right/down motion, attitude, position, and reference errors. |
 | **Alignment & mounting** | Sensor-to-car roll, pitch, and yaw; mounting uncertainty; reference comparisons; orientation views. |
-| **Sensor corrections** | Additive gyro and specific-force corrections and their uncertainty. |
+| **Calibration states** | GNSS/IMU delay, antenna height, rear-axle distance, and additive gyro and accelerometer bias corrections, with uncertainty. |
 | **Input sensors** | Measured IMU channels and available GNSS signal-quality data. |
 | **Road events** | Detector signals, trip summary, event markers, and trigger traces. |
 | **Measurement diagnostics** | Physical measurement tests, accepted/rejected updates, residuals, and correction details. |
 
 The sensor frame is $s$, the car frame $c$ is forward/right/down, and $n$ is
 north/east/down. Mounting is sensor to car, $q_{cs}$. The displayed car attitude
-is $q_{nc}$; it is derived from the navigation state. The correction plots show
-quantities added to the measured IMU channels. See
+is $q_{nc}$; it is derived from the navigation state. The bias correction plots
+show the estimated quantities added to measured IMU channels, the negative of
+the conventional measurement bias. Delay is a residual GNSS timing offset;
+antenna height is positive upward from the IMU, and rear-axle distance is
+positive rearward from the IMU. These parameters are also available in **Plots**
+with their modeled marginal uncertainty. See
 [API and conventions](../api-and-conventions.md) for the precise input contract.
 
 ## Map and hover

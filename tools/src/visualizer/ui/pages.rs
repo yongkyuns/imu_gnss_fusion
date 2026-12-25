@@ -21,6 +21,7 @@ use super::trace_query::{
     attitude_error_traces, concat_trace_refs, concat_trace_refs_matching, trace_refs,
     vehicle_body_velocity_traces,
 };
+use super::workspace_state::AnalysisPlot;
 use super::{App, LOG_Y_FLOOR, SYNTHETIC_TRAJECTORY_MAX_POINTS};
 
 impl App {
@@ -402,15 +403,36 @@ impl App {
                     let event_markers = self.timeseries_event_markers();
                     plot_response = draw_analysis_sections_page(
                         ui,
-                        "Calibration",
-                        "Additive IMU corrections and navigation uncertainty.",
+                        "Calibration states",
+                        "Estimated timing, installation geometry and additive IMU bias corrections. Each additive correction is the negative of the conventional measurement bias.",
                         vec![
                             plot_section(
-                                "Calibration States",
+                                "Timing and installation geometry",
                                 true,
                                 vec![
                                     run_plot(
-                                        "Gyro Correction",
+                                        AnalysisPlot::GnssImuDelay.title(),
+                                        |data| AnalysisPlot::GnssImuDelay.traces(data),
+                                        true,
+                                    ),
+                                    run_plot(
+                                        AnalysisPlot::AntennaHeight.title(),
+                                        |data| AnalysisPlot::AntennaHeight.traces(data),
+                                        true,
+                                    ),
+                                    run_plot(
+                                        AnalysisPlot::RearAxleDistance.title(),
+                                        |data| AnalysisPlot::RearAxleDistance.traces(data),
+                                        true,
+                                    ),
+                                ],
+                            ),
+                            plot_section(
+                                "IMU bias corrections",
+                                true,
+                                vec![
+                                    run_plot(
+                                        AnalysisPlot::GyroCorrection.title(),
                                         |data| {
                                             concat_trace_refs([data
                                                 .navigation_bias_gyro
@@ -419,7 +441,7 @@ impl App {
                                         true,
                                     ),
                                     run_plot(
-                                        "Accelerometer Correction",
+                                        AnalysisPlot::AccelCorrection.title(),
                                         |data| {
                                             concat_trace_refs([data
                                                 .navigation_bias_accel
