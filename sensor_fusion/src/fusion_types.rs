@@ -122,17 +122,18 @@ pub struct Config {
 }
 
 /// Baseline physical profile for the committed automotive recordings.
-/// IMU white noise and gyro drift are bounded from raw quiet intervals; the
-/// remaining priors and motion residuals require deployment characterization.
+/// IMU white noise is estimated from raw quiet intervals. The lateral
+/// constraint preserves the selected relative weighting for near-rigid rolling.
+/// Nonrigid lateral motion and the remaining priors require characterization.
 impl Default for Config {
     fn default() -> Self {
-        let imu = SpectralDensity::diagonal(vector![1e-4; 1e-4; 1e-4; 1e-7; 1e-7; 1e-7])
+        let imu = SpectralDensity::diagonal(vector![9e-6; 9e-6; 9e-6; 1e-8; 1e-8; 1e-8])
             .expect("positive example intensity");
         let bias_clock =
             SpectralDensity::diagonal(vector![1e-10; 1e-10; 1e-10; 1e-9; 1e-9; 1e-9; 1e-10])
                 .expect("positive example intensity");
         let rear_axle =
-            SpectralDensity::diagonal(vector![0.05; 0.05]).expect("positive example intensity");
+            SpectralDensity::diagonal(vector![0.0045; 0.05]).expect("positive example intensity");
         let gyro_turn =
             SpectralDensity::diagonal(vector![1e-5; 1e-5]).expect("positive example intensity");
         Self {

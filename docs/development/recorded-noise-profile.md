@@ -99,18 +99,71 @@ estimates; they are not laboratory bias-instability measurements.
 
 ## Configured baseline and scope
 
-| Quantity | Per-axis intensity | Interpretation |
-| --- | ---: | --- |
-| Accelerometer white noise | 1e-4 m²/s³ | Above the pooled 0.1-second estimates, with margin for the observed vibration |
-| Gyro white noise | 1e-7 rad²/s | Above all 0.1-second pooled estimates and the per-stop medians through one second |
-| Gyro correction random walk | 1e-9 rad²/s³ | Order-of-magnitude allowance for the observed long-term stopped-mean changes |
+The 0.1 s pooled per-axis white noise density estimates from the quiet intervals
+are $2.43,2.98,2.26\times10^{-3}$ m/s²/√Hz for accelerometer and
+$8.21,9.81,8.39\times10^{-5}$ rad/s/√Hz for gyro. The selected isotropic
+densities are 0.003 and 0.0001 in these units.
 
-The selected white values are common isotropic bounds for this recording
-family. They are stored as continuous intensities: a physical mean over
-duration $T$ has covariance $Q/T$, while its integrated increment has covariance
-$QT$. The one-second gyro mean therefore has a white standard deviation of
-approximately 3.16e-4 rad/s per axis. Changing sample rate does not require
-retuning these configuration values.
+| Quantity | Previous intensity | Current baseline intensity |
+| --- | ---: | ---: |
+| Accelerometer white noise (m²/s³) | 1e-4 | 9e-6 |
+| Gyro white noise (rad²/s) | 1e-7 | 1e-8 |
+| Gyro correction random walk (rad²/s³) | 1e-9 | 1e-9 |
+| Lateral rear-point velocity (m²/s) | 0.05 | 0.0045 |
+| Vertical rear-point velocity (m²/s) | 0.05 | 0.05 |
+
+The lateral constraint intensity scales with the accelerometer white-intensity
+ratio of 0.09 to preserve relative weighting in near-rigid rolling. This is
+a design calibration supported by ideal-motion accuracy, while physical
+lateral rolling variation requires further likelihood characterization.
+The vertical intensity retains its original value.
+
+These values are continuous intensities. A physical mean over duration $T$
+has covariance $Q/T$, while its integrated increment has covariance $QT$.
+At 100 Hz the white standard deviations of the aperture-mean acceleration
+and angular rate are 0.03 m/s² and 0.001 rad/s respectively.
+
+## Baseline qualification
+
+The paired synthetic study used 100 Hz IMU, 2 Hz GNSS, the Allan-derived
+generating intensities, white receiver noise matched in both filters, and
+main's 21-state estimator. The 10/20/50 Hz NHC rate results were closely
+aligned. At 50 Hz, 500 independent seeds (80101–80600) qualified the rigid
+grade/bank and parking/reversing cases with a 120 s GNSS outage.
+
+| Profile | Grade horizontal RMS (m) | Parking horizontal RMS (m) | Grade NEES/21 | Parking NEES/21 |
+| --- | ---: | ---: | ---: | ---: |
+| Previous baseline | 1.109 | 1.497 | 0.291 | 0.325 |
+| Allan IMU, previous NHC | 1.445 | 3.112 | 0.622 | 0.688 |
+| Allan IMU, lateral calibration | 0.697 | 0.910 | 0.586 | 0.661 |
+
+Relative displacement RMS across five simulated reverse arcs per seed
+decreased from 1.120 m to 0.482 m. The wrong-direction count decreased from
+44/2,500 to 0/2,500. Without NHC, four 300-seed cases including matched bias
+random walk produced normalized joint NEES from 1.006 to 1.045 for the
+Allan IMU model, with marginal coverages of 92.0–97.3%.
+
+[![Independent qualification of all 21 navigation states](../_static/validation/allan-imu-baseline/qualification-all-states.png)](../_static/validation/allan-imu-baseline/qualification-all-states.png)
+
+The 21-state covariance remains conservative in rigid rolling. The
+lateral calibration becomes overconfident in the separate correlated
+rolling-point variation control (grade joint NEES/21 26.15 and minimum
+marginal coverage 12% at 50 Hz). The resulting baseline is used for further
+filter studies and requires subsequent physical vehicle-motion qualification.
+
+[![Recorded parking and reverse playback](../_static/validation/allan-imu-baseline/recorded-nhc-control.png)](../_static/validation/allan-imu-baseline/recorded-nhc-control.png)
+
+The covered-parking comparison shows a smooth estimated lateral-calibration
+trajectory close in shape to the previous baseline during the 1170–1180 s
+parking maneuver. The recorded comparison is qualitative and the reference
+trajectory is excluded from the error assessment. The research sweep
+(22,600 valid runs in the study workspace based on `d188f4c`) is retained in
+the [checkpoint results](../_static/validation/allan-imu-baseline/navigation-summary.csv)
+and [all 21 coordinate results](../_static/validation/allan-imu-baseline/all-21-states.csv).
+The `main` labels in those results identify the previous baseline at
+`7364032`; the `lateral` labels identify the selected configuration.
+For a 50 Hz replay, use the [previous profile](../_static/validation/allan-imu-baseline/previous-main.json)
+and [selected profile](../_static/validation/allan-imu-baseline/allan-lateral.json).
 
 The profile does not identify temperature effects, a complete Allan curve,
 cross-axis noise correlations, accelerometer correction drift, receiver error
