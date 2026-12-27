@@ -109,7 +109,8 @@ pub(super) fn run(
     let hz = usize::from(settings.imu_hz);
     let dt = 1.0 / f64::from(settings.imu_hz);
     let mut gnss_rng = StdRng::seed_from_u64(rng.random());
-    let first = noisy_input(inputs[0], dt, rng);
+    let imu_density = nominal_imu_white_intensity().map(f64::sqrt);
+    let first = noisy_input(inputs[0], dt, imu_density, rng);
     // Establish the first interval boundary. This packet is not integrated as
     // an additional aperture and does not provide a known initial state.
     check_update(
@@ -151,7 +152,7 @@ pub(super) fn run(
             }
             pending_fix = Some((physical_epoch + 0.05, fix));
         }
-        let input = noisy_input(*ideal, dt, rng);
+        let input = noisy_input(*ideal, dt, imu_density, rng);
         let mut observer_error = None;
         let update = fusion.process_imu_with_observer(imu_sample(end, input), |fusion, report| {
             if observer_error.is_none() {
@@ -217,11 +218,12 @@ fn check_update(
     }
 }
 
-fn noisy_input(mut input: ImuInput, dt: f64, rng: &mut StdRng) -> ImuInput {
+fn noisy_input(mut input: ImuInput, dt: f64, imu_density: [f64; 6], rng: &mut StdRng) -> ImuInput {
     for axis in 0..3 {
-        input.specific_force[axis] += (ACCEL_BIAS[axis] + gaussian(rng) * 0.01 / dt.sqrt()) as f32;
+        input.specific_force[axis] +=
+            (ACCEL_BIAS[axis] + gaussian(rng) * imu_density[axis] / dt.sqrt()) as f32;
         input.angular_rate[axis] +=
-            (GYRO_BIAS[axis] + gaussian(rng) * 1e-7_f64.sqrt() / dt.sqrt()) as f32;
+            (GYRO_BIAS[axis] + gaussian(rng) * imu_density[axis + 3] / dt.sqrt()) as f32;
     }
     input
 }

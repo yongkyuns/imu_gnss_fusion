@@ -421,7 +421,7 @@ pub fn run_campaign(config: ConsistencyConfig) -> Result<CampaignReport> {
         truth_initial_accelerometer_bias_sensor: ACCEL_BIAS,
         truth_initial_gyro_bias_sensor: GYRO_BIAS,
         truth_clock_and_lengths: [DELAY_S, HEIGHT_M, REAR_M],
-        truth_nominal_imu_white_intensity: [1e-4, 1e-4, 1e-4, 1e-7, 1e-7, 1e-7],
+        truth_nominal_imu_white_intensity: nominal_imu_white_intensity(),
         gnss_hz: 2.0,
         conventions: "21 true-minus-estimate errors: ECEF position/velocity, Log(C_es,true C_es,est^T) in ECEF, negative physical accelerometer/gyro bias in sensor axes, Log(C_cs,true C_cs,est^T) in car axes, receiver timestamp offset, antenna height, rear distance. Covariance is after injection/reset at the same epoch.",
         statistical_scope: "Each checkpoint has at most one sample per independent seed. Intervals are pointwise, not suite-wide. Missing/failed runs are explicit; successful subsets cannot establish unconditional consistency. The 92–98% engineering coverage tolerance is a study criterion, not a universal filter guarantee.",
@@ -429,12 +429,21 @@ pub fn run_campaign(config: ConsistencyConfig) -> Result<CampaignReport> {
     })
 }
 
+fn nominal_imu_white_intensity() -> [f64; 6] {
+    let intensity = sensor_fusion::Config::default()
+        .filter
+        .noise
+        .imu
+        .intensity();
+    std::array::from_fn(|axis| f64::from(intensity[(axis, axis)]))
+}
+
 fn filter_config(scenario: Scenario, settings: &ConsistencyConfig) -> Result<FilterConfig> {
     let mut config = sensor_fusion::Config::default().filter;
     let scale = settings.assumed_imu_noise_scale;
     config.calibration.antenna_height = settings.estimate_antenna_height;
     config.noise.imu = SpectralDensity::diagonal(Vector::from_array(
-        [1e-4, 1e-4, 1e-4, 1e-7, 1e-7, 1e-7].map(|q| (q * scale * scale) as f32),
+        nominal_imu_white_intensity().map(|q| (q * scale * scale) as f32),
     ))
     .map_err(|e| anyhow!("IMU Q: {e:?}"))?;
     config.noise.bias_clock =
@@ -643,6 +652,7 @@ fn run_known_prior(
         &mut bias_rng,
     )
     .map_err(|e| (0.0, e.to_string()))?;
+    let imu_density = nominal_imu_white_intensity().map(f64::sqrt);
     let mut receiver_error = [0.0; 6];
     if matches!(scenario, Scenario::GnssColored) {
         for (value, sigma) in receiver_error
@@ -662,10 +672,11 @@ fn run_known_prior(
         };
         let mut input = *ideal;
         for axis in 0..3 {
-            input.specific_force[axis] +=
-                (accel_bias[i].mean[axis] + gaussian(rng) * 0.01 / dt.sqrt() * actual_scale) as f32;
+            input.specific_force[axis] += (accel_bias[i].mean[axis]
+                + gaussian(rng) * imu_density[axis] / dt.sqrt() * actual_scale)
+                as f32;
             input.angular_rate[axis] += (gyro_bias[i].mean[axis]
-                + gaussian(rng) * 1e-7_f64.sqrt() / dt.sqrt() * actual_scale)
+                + gaussian(rng) * imu_density[axis + 3] / dt.sqrt() * actual_scale)
                 as f32;
         }
         let physical_fix_time = (start + end) * 0.5;
@@ -1345,7 +1356,7 @@ mod tests {
             truth_initial_accelerometer_bias_sensor: ACCEL_BIAS,
             truth_initial_gyro_bias_sensor: GYRO_BIAS,
             truth_clock_and_lengths: [DELAY_S, HEIGHT_M, REAR_M],
-            truth_nominal_imu_white_intensity: [1e-4, 1e-4, 1e-4, 1e-7, 1e-7, 1e-7],
+            truth_nominal_imu_white_intensity: nominal_imu_white_intensity(),
             gnss_hz: 2.0,
             conventions: "Reporting fixture.",
             statistical_scope: "Reporting fixture.",
