@@ -150,6 +150,8 @@ pub struct FilterConfig {
     pub geometry: Geometry,
     pub gates: InnovationGates,
     pub calibration: CalibrationPolicy,
+    #[cfg(feature = "schmidt-turn")]
+    pub schmidt_turn: Option<super::SchmidtTurnModel>,
     /// Apply eligible pseudo constraints once every N consumed IMU intervals.
     /// Their independent covariance uses the represented eligible duration.
     pub pseudo_measurement_stride: core::num::NonZeroU16,
@@ -169,6 +171,10 @@ pub enum ConfigError {
 
 impl FilterConfig {
     pub fn validate(&self) -> Result<(), ConfigError> {
+        #[cfg(feature = "schmidt-turn")]
+        if self.schmidt_turn.is_some_and(|model| !model.is_valid()) {
+            return Err(ConfigError::InvalidGeometry);
+        }
         if !self.gates.gnss_horizontal_velocity.is_finite()
             || self.gates.gnss_horizontal_velocity <= 0.
         {

@@ -14,6 +14,20 @@ use sensor_fusion::navigation::{
 use sensor_fusion::{Config, GnssSample, ImuSample, RuntimeError, SensorFusion, VelocityMode};
 use stack_algebra::{Factor, Matrix, Vector};
 
+#[cfg(feature = "schmidt-turn")]
+#[test]
+fn qualified_rank_two_profile_constructs_a_streaming_filter() {
+    let config = Config::rank_two_turn_baseline();
+    let model = config.filter.schmidt_turn.expect("rank-two turn model");
+    assert!(model.direct_aperture);
+    assert_eq!(model.axis_std_rad, [0.04911165, 0.043211564]);
+    assert_eq!(model.axis_correlation_s, [0.4227031, 1.0290558]);
+    let white = config.filter.noise.gyro_turn.intensity();
+    assert!((white[(0, 0)] - 1.19604365e-5).abs() < 1e-11);
+    assert!((white[(1, 1)] - 9.090426e-6).abs() < 1e-11);
+    assert!(SensorFusion::with_config(config).is_ok());
+}
+
 fn fixture(
     epoch_s: f64,
     latency_s: f64,

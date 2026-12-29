@@ -16,6 +16,8 @@ std = ["stack-algebra/std"]
 portable-math = ["stack-algebra/portable-math"]
 # Host consistency reports; absent from default embedded report layouts/work.
 diagnostic-innovations = ["std"]
+# Optional allocation-free OU turn likelihood at the existing scheduled aperture.
+schmidt-turn = []
 
 [[example]]
 name = "navigation_wasm_profile"

@@ -40,6 +40,14 @@ pub struct ConstraintProfile {
     pub turn_confidence_sigma: f32,
 }
 
+/// Compact direct-aperture Schmidt gyro-turn observation.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SchmidtTurnProfile {
+    pub axis_std_rad: [f32; 2],
+    pub axis_correlation_s: [f32; 2],
+}
+
 /// Editable replay profile. Unshown initialization/health checks retain the
 /// common runtime profile; no caller-side IMU filtering or decimation is added.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
@@ -48,6 +56,8 @@ pub struct FusionTuningConfig {
     pub noise: NoiseProfile,
     pub initialization: InitializationProfile,
     pub constraints: ConstraintProfile,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schmidt_turn: Option<SchmidtTurnProfile>,
     pub buffer_latency_s: f64,
     pub max_interval_s: f32,
     #[serde(default = "default_pseudo_measurement_stride")]
@@ -90,6 +100,7 @@ impl Default for FusionTuningConfig {
                 turn_qualification_s: config.constraints.turn_qualification_s,
                 turn_confidence_sigma: config.constraints.turn_confidence_sigma,
             },
+            schmidt_turn: None,
             buffer_latency_s: config.timing.buffer_latency_s,
             max_interval_s: config.filter.max_interval_s,
             pseudo_measurement_stride: config.filter.pseudo_measurement_stride.get(),
@@ -116,6 +127,17 @@ impl FusionTuningConfig {
         config.filter.noise.gyro_turn =
             SpectralDensity::correlated(Matrix::from_rows(self.noise.gyro_turn))
                 .map_err(failure)?;
+        if let Some(profile) = self.schmidt_turn {
+            let model = sensor_fusion::navigation::SchmidtTurnModel {
+                direct_aperture: true,
+                axis_std_rad: profile.axis_std_rad,
+                axis_correlation_s: profile.axis_correlation_s,
+            };
+            if !model.is_valid() {
+                return Err(anyhow!("invalid compact Schmidt turn profile"));
+            }
+            config.filter.schmidt_turn = Some(model);
+        }
         config.filter.max_interval_s = self.max_interval_s;
         config.filter.pseudo_measurement_stride =
             core::num::NonZeroU16::new(self.pseudo_measurement_stride)
@@ -184,6 +206,36 @@ mod tests {
         assert_eq!(config.initialization.antenna_height_m, 1.2);
         assert_eq!(config.initialization.delay_s, 0.025);
         assert_eq!(config.initialization.min_start_speed_mps, 2.2);
+    }
+
+    #[test]
+    fn serialized_profile_enables_compact_schmidt_turn() {
+        let mut profile = FusionTuningConfig {
+            schmidt_turn: Some(SchmidtTurnProfile {
+                axis_std_rad: [0.04911165, 0.043211564],
+                axis_correlation_s: [0.4227031, 1.0290558],
+            }),
+            ..Default::default()
+        };
+        profile.noise.gyro_turn[1][1] = 9.090426e-6;
+        let restored: FusionTuningConfig =
+            serde_json::from_str(&serde_json::to_string(&profile).unwrap()).unwrap();
+        let fusion = restored.create_filter(None).unwrap();
+        let config = fusion.config();
+        let model = config.filter.schmidt_turn.unwrap();
+        assert!(model.direct_aperture);
+        assert_eq!(
+            model.axis_std_rad,
+            profile.schmidt_turn.unwrap().axis_std_rad
+        );
+        assert_eq!(
+            model.axis_correlation_s,
+            profile.schmidt_turn.unwrap().axis_correlation_s
+        );
+        assert_eq!(
+            config.filter.noise.gyro_turn.intensity()[(1, 1)],
+            profile.noise.gyro_turn[1][1]
+        );
     }
 
     #[test]

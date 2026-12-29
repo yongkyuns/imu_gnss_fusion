@@ -147,6 +147,8 @@ impl Default for Config {
                 geometry: Geometry::default(),
                 gates: InnovationGates::probability_999(),
                 calibration: CalibrationPolicy::estimate_all(),
+                #[cfg(feature = "schmidt-turn")]
+                schmidt_turn: None,
                 pseudo_measurement_stride: core::num::NonZeroU16::new(10).unwrap(),
                 covariance_stride: core::num::NonZeroU16::new(5).unwrap(),
                 max_interval_s: 0.1,
@@ -185,6 +187,26 @@ impl Default for Config {
                 attitude_sigma_rad: 0.2,
             },
         }
+    }
+}
+
+#[cfg(feature = "schmidt-turn")]
+impl Config {
+    /// Compact rank-two gyro-turn profile with recorded-data Y weighting.
+    ///
+    /// Uses the scheduled aperture and the ordinary embedded turn admission.
+    /// Select this configuration explicitly at the deployment entry point.
+    pub fn rank_two_turn_baseline() -> Self {
+        let mut config = Self::default();
+        config.filter.noise.gyro_turn =
+            SpectralDensity::diagonal(vector![1.19604365e-5; 9.090426e-6])
+                .expect("positive fitted turn white intensity");
+        config.filter.schmidt_turn = Some(navigation::SchmidtTurnModel {
+            direct_aperture: true,
+            axis_std_rad: [0.04911165, 0.043211564],
+            axis_correlation_s: [0.4227031, 1.0290558],
+        });
+        config
     }
 }
 

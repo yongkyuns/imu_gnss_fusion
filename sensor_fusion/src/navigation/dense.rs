@@ -89,11 +89,74 @@ pub(crate) struct DenseEstimate {
 pub(crate) struct DenseCorrection {
     pub estimate: DenseEstimate,
     pub diagnostics: UpdateDiagnostics,
+    #[cfg(feature = "schmidt-turn")]
+    pub turn_axis_cross: Option<Matrix<N, 2>>,
+}
+
+/// Two independent considered OU axis errors. The ordinary navigation
+/// and observation factors are unchanged. These fields supply the low-rank
+/// contribution of the axis integral at a scheduled raw aperture.
+#[cfg(feature = "schmidt-turn")]
+#[derive(Clone, Copy)]
+pub(crate) struct TurnAxisMoments {
+    pub prior_cross: Matrix<N, 2>,
+    pub forecast_cross: Matrix<N, 2>,
+    pub decay: [f32; 2],
+    pub coefficient: [f32; 2],
+    pub measurement_variance: [f32; 2],
+    pub measurement_end_cross: [f32; 2],
+}
+
+#[cfg(feature = "schmidt-turn")]
+impl TurnAxisMoments {
+    fn observation_cross(&self, row: &[f32]) -> [f32; 2] {
+        let mut result = [0.; 2];
+        for (i, &h) in row[..N].iter().enumerate() {
+            if h != 0. {
+                result[0] += h * self.prior_cross[(i, 0)];
+                result[1] += h * self.prior_cross[(i, 1)];
+            }
+        }
+        result
+    }
+
+    fn observation_covariance(&self, a: [f32; 2], b: [f32; 2], ai: usize, bi: usize) -> f32 {
+        let mut value = 0.;
+        if ai < 2 {
+            value += self.coefficient[ai] * b[ai];
+        }
+        if bi < 2 {
+            value += self.coefficient[bi] * a[bi];
+        }
+        if ai == bi && ai < 2 {
+            value += self.measurement_variance[ai];
+        }
+        value
+    }
+
+    fn end_cross(&self) -> Matrix<N, 2> {
+        Matrix::from_fn(|i, j| self.forecast_cross[(i, j)] * self.decay[j])
+    }
+
+    fn innovation_cross(&self, prior: [f32; 2], tag: usize) -> [f32; 2] {
+        core::array::from_fn(|i| {
+            self.decay[i] * prior[i]
+                + if tag == i {
+                    self.measurement_end_cross[i]
+                } else {
+                    0.
+                }
+        })
+    }
 }
 
 pub(crate) struct DenseConditioner<'a, const C: usize> {
     pub error: Factor<N, C>,
     pub columns: usize,
+    #[cfg(feature = "schmidt-turn")]
+    pub turn_axis: Option<&'a TurnAxisMoments>,
+    #[cfg(feature = "schmidt-turn")]
+    turn_axis_tags: [usize; OBS],
     prior: &'a DenseCovariance,
     considered: [bool; N],
     diagnostics: UpdateDiagnostics,
@@ -108,6 +171,10 @@ impl<'a, const C: usize> DenseConditioner<'a, C> {
         Self {
             error: Factor::zero(),
             columns: 0,
+            #[cfg(feature = "schmidt-turn")]
+            turn_axis: None,
+            #[cfg(feature = "schmidt-turn")]
+            turn_axis_tags: [2; OBS],
             prior,
             considered,
             diagnostics: UpdateDiagnostics::default(),
@@ -139,6 +206,19 @@ impl<'a, const C: usize> DenseConditioner<'a, C> {
             weighted[i] = self.weight(row);
             for j in 0..=i {
                 let mut value = cross(&weighted[i], row, &block.factor[j][..self.columns]);
+                #[cfg(feature = "schmidt-turn")]
+                if let Some(axis) = self
+                    .turn_axis
+                    .as_ref()
+                    .filter(|_| kind == MeasurementKind::GyroTurn)
+                {
+                    value += axis.observation_covariance(
+                        axis.observation_cross(row),
+                        axis.observation_cross(&block.factor[j][..self.columns]),
+                        i,
+                        j,
+                    );
+                }
                 for k in 0..j {
                     value -= lower[i][k] * lower[j][k];
                 }
@@ -196,6 +276,14 @@ impl<'a, const C: usize> DenseConditioner<'a, C> {
                 self.factors[self.rows] = block.factor[i];
                 self.weighted[self.rows] = weighted[i];
                 self.residual[self.rows] = block.residual[i];
+                #[cfg(feature = "schmidt-turn")]
+                {
+                    self.turn_axis_tags[self.rows] = if kind == MeasurementKind::GyroTurn {
+                        i
+                    } else {
+                        2
+                    };
+                }
                 self.rows += 1;
             }
         }
@@ -222,6 +310,10 @@ impl<'a, const C: usize> DenseConditioner<'a, C> {
             error: FactorRows::from_factor(&self.error),
             factors: FactorRows::from_factor(&self.factors),
             columns: self.columns,
+            #[cfg(feature = "schmidt-turn")]
+            turn_axis: self.turn_axis,
+            #[cfg(feature = "schmidt-turn")]
+            turn_axis_tags: &self.turn_axis_tags,
             prior: self.prior,
             considered: &self.considered,
             diagnostics: &self.diagnostics,
@@ -261,6 +353,10 @@ struct Conditioning<'a> {
     error: FactorRows<'a>,
     factors: FactorRows<'a>,
     columns: usize,
+    #[cfg(feature = "schmidt-turn")]
+    turn_axis: Option<&'a TurnAxisMoments>,
+    #[cfg(feature = "schmidt-turn")]
+    turn_axis_tags: &'a [usize; OBS],
     prior: &'a DenseCovariance,
     considered: &'a [bool; N],
     diagnostics: &'a UpdateDiagnostics,
@@ -275,6 +371,27 @@ impl Conditioning<'_> {
     #[inline(never)]
     fn finish(&self, state_columns: usize) -> Result<DenseCorrection, NumericalError> {
         debug_assert!(state_columns <= self.columns);
+        #[cfg(feature = "schmidt-turn")]
+        let mut turn_axis_cross = self.turn_axis.map(TurnAxisMoments::end_cross);
+        #[cfg(feature = "schmidt-turn")]
+        let turn_axis_prior = self.turn_axis.map(|axis| {
+            core::array::from_fn::<_, OBS, _>(|i| {
+                if i < self.rows {
+                    axis.observation_cross(self.factors.row(i, self.columns))
+                } else {
+                    [0.; 2]
+                }
+            })
+        });
+        #[cfg(feature = "schmidt-turn")]
+        let mut turn_axis_innovation =
+            self.turn_axis
+                .zip(turn_axis_prior.as_ref())
+                .map(|(axis, prior)| {
+                    core::array::from_fn::<_, OBS, _>(|i| {
+                        axis.innovation_cross(prior[i], self.turn_axis_tags[i])
+                    })
+                });
         // Prediction-only epochs have no joint observation covariance to build.
         if self.rows == 0 {
             let mut covariance = Matrix::zeros();
@@ -282,7 +399,12 @@ impl Conditioning<'_> {
                 covariance[(i, j)] = value;
                 covariance[(j, i)] = value;
             });
-            return self.corrected(covariance, ErrorState::zeros());
+            return self.corrected(
+                covariance,
+                ErrorState::zeros(),
+                #[cfg(feature = "schmidt-turn")]
+                turn_axis_cross,
+            );
         }
         // Lower triangle contains both state covariance and the joint likelihood.
         let mut joint = [[0.0; JOINT]; JOINT];
@@ -299,9 +421,23 @@ impl Conditioning<'_> {
                 let error = self.error.row(j, state_columns);
                 *value = state_prior_cross(j, weighted, error)
                     + dot_noise(&row[start..state_columns], &error[start..state_columns]);
+                #[cfg(feature = "schmidt-turn")]
+                if let Some(axis) = self.turn_axis.filter(|_| self.turn_axis_tags[i] < 2) {
+                    let tag = self.turn_axis_tags[i];
+                    *value += axis.forecast_cross[(j, tag)] * axis.coefficient[tag];
+                }
             }
             for (j, value) in joint[N + i][N..=N + i].iter_mut().enumerate() {
                 *value = cross(weighted, row, self.factors.row(j, self.columns));
+                #[cfg(feature = "schmidt-turn")]
+                if let Some((axis, prior)) = self.turn_axis.zip(turn_axis_prior.as_ref()) {
+                    *value += axis.observation_covariance(
+                        prior[i],
+                        prior[j],
+                        self.turn_axis_tags[i],
+                        self.turn_axis_tags[j],
+                    );
+                }
             }
         }
 
@@ -327,6 +463,14 @@ impl Conditioning<'_> {
                 let gain = innovation[j] * inverse;
                 if !self.considered[j] {
                     delta[j] += gain * residual[i];
+                    #[cfg(feature = "schmidt-turn")]
+                    if let Some((cross, innovations)) =
+                        turn_axis_cross.as_mut().zip(turn_axis_innovation.as_ref())
+                    {
+                        for k in 0..2 {
+                            cross[(j, k)] -= gain * innovations[i][k];
+                        }
+                    }
                 }
                 // Joseph form with a zero gain on considered coordinates.
                 // It simplifies to the same rank-one term whenever either
@@ -340,6 +484,12 @@ impl Conditioning<'_> {
             for j in i + 1..self.rows {
                 let axis_j = N + j;
                 let gain = joint[axis_j][axis] * inverse;
+                #[cfg(feature = "schmidt-turn")]
+                if let Some(innovations) = &mut turn_axis_innovation {
+                    for k in 0..2 {
+                        innovations[j][k] -= gain * innovations[i][k];
+                    }
+                }
                 residual[j] -= gain * residual[i];
                 for (value, weight) in joint[axis_j][..N].iter_mut().zip(&innovation) {
                     *value -= gain * weight;
@@ -355,15 +505,46 @@ impl Conditioning<'_> {
 
         let mut covariance = Matrix::<N, N>::from_fn(|i, j| joint[i.max(j)][i.min(j)]);
         reset_covariance(&mut covariance, &delta);
-        self.corrected(covariance, delta)
+        #[cfg(feature = "schmidt-turn")]
+        if let Some(cross) = &mut turn_axis_cross {
+            for base in [6, 15] {
+                let angle = Vector::from_array([delta[base], delta[base + 1], delta[base + 2]]);
+                let reset = left_jacobian(&angle);
+                for column in 0..2 {
+                    let transformed = reset
+                        * Vector::from_array([
+                            cross[(base, column)],
+                            cross[(base + 1, column)],
+                            cross[(base + 2, column)],
+                        ]);
+                    for row in 0..3 {
+                        cross[(base + row, column)] = transformed[row];
+                    }
+                }
+            }
+        }
+        self.corrected(
+            covariance,
+            delta,
+            #[cfg(feature = "schmidt-turn")]
+            turn_axis_cross,
+        )
     }
 
     fn corrected(
         &self,
         covariance: Matrix<N, N>,
         delta: ErrorState,
+        #[cfg(feature = "schmidt-turn")] turn_axis_cross: Option<Matrix<N, 2>>,
     ) -> Result<DenseCorrection, NumericalError> {
         validate_covariance(&covariance)?;
+        #[cfg(feature = "schmidt-turn")]
+        if turn_axis_cross
+            .as_ref()
+            .is_some_and(|cross| !cross.iter().all(|v| v.is_finite()))
+        {
+            return Err(NumericalError::NonFinite);
+        }
         if !delta.iter().all(|v| v.is_finite()) {
             return Err(NumericalError::NonFinite);
         }
@@ -373,6 +554,8 @@ impl Conditioning<'_> {
                 covariance: DenseCovariance(covariance),
             },
             diagnostics: *self.diagnostics,
+            #[cfg(feature = "schmidt-turn")]
+            turn_axis_cross,
         })
     }
 }
@@ -546,6 +729,119 @@ fn reset_covariance(covariance: &mut Matrix<N, N>, delta: &ErrorState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "schmidt-turn")]
+    #[test]
+    fn compact_turn_matches_explicit_considered_joint_covariance() {
+        // Two navigation positions and two considered stationary OU axes.
+        // Construct the explicit joint covariance of endpoint and observations
+        // independently, with a correlated rear observation and two turn rows.
+        let prior = DenseCovariance(Matrix::from_diagonal([1.; N]));
+        let start_cross = Matrix::<N, 2>::from_fn(|i, j| match (i, j) {
+            (0, 0) => 0.10,
+            (1, 0) => 0.05,
+            (0, 1) => -0.08,
+            (1, 1) => 0.10,
+            _ => 0.,
+        });
+        let axis = TurnAxisMoments {
+            prior_cross: start_cross,
+            forecast_cross: start_cross,
+            decay: [0.8, 0.9],
+            coefficient: [-0.2, 0.3],
+            measurement_variance: [0.04, 0.05],
+            measurement_end_cross: [-0.06, 0.07],
+        };
+        let mut update = DenseConditioner::<24>::new([false; N], &prior);
+        update.turn_axis = Some(&axis);
+        update.columns = 24;
+        for i in 0..N {
+            update.error[(i, i)] = 1.;
+        }
+        let mut rear = ObservationBlock::<24, 1>::zero(1);
+        rear.factor[(0, 0)] = 1.;
+        rear.factor[(0, 1)] = 0.4;
+        rear.factor[(0, 21)] = 0.5;
+        rear.residual[0] = 0.12;
+        update
+            .update(&rear, MeasurementKind::RearAxleVelocity, 100.)
+            .unwrap();
+        let mut turn = ObservationBlock::<24, 2>::zero(2);
+        turn.factor[(0, 0)] = 0.6;
+        turn.factor[(0, 22)] = 0.4;
+        turn.factor[(1, 1)] = 0.7;
+        turn.factor[(1, 23)] = 0.5;
+        turn.residual = Vector::from_array([-0.18, 0.23]);
+        update
+            .update(&turn, MeasurementKind::GyroTurn, 100.)
+            .unwrap();
+        let estimate = update.finish(N).unwrap();
+
+        // Explicit state and observation covariance, in order x0, x1,
+        // b0_end, b1_end, rear, turn X, turn Y. Sequential conditioning
+        // estimates only x0/x1; b remains considered with unchanged variance.
+        let mut joint = [[0.0_f64; 7]; 7];
+        let mut set = |i: usize, j: usize, value: f64| {
+            joint[i][j] = value;
+            joint[j][i] = value;
+        };
+        set(0, 0, 1.);
+        set(1, 1, 1.);
+        set(2, 2, 0.25);
+        set(3, 3, 0.16);
+        set(0, 2, 0.08);
+        set(1, 2, 0.04);
+        set(0, 3, -0.072);
+        set(1, 3, 0.09);
+        set(0, 4, 1.);
+        set(1, 4, 0.4);
+        set(2, 4, 0.096);
+        set(3, 4, -0.036);
+        set(0, 5, 0.58);
+        set(1, 5, -0.01);
+        set(2, 5, -0.012);
+        set(3, 5, -0.0432);
+        set(0, 6, -0.024);
+        set(1, 6, 0.73);
+        set(2, 6, 0.028);
+        set(3, 6, 0.133);
+        set(4, 4, 1.41);
+        set(4, 5, 0.576);
+        set(4, 6, 0.268);
+        set(5, 5, 0.536);
+        set(5, 6, -0.0214);
+        set(6, 6, 0.832);
+        let mut residual = [0.12_f64, -0.18, 0.23];
+        let mut delta = [0.0_f64; 2];
+        for i in 4..7 {
+            let column = core::array::from_fn::<_, 7, _>(|j| joint[j][i]);
+            for j in 0..2 {
+                delta[j] += column[j] / column[i] * residual[i - 4];
+            }
+            for j in i + 1..7 {
+                residual[j - 4] -= column[j] / column[i] * residual[i - 4];
+            }
+            for j in 0..7 {
+                for k in 0..7 {
+                    if (j < 2 || k < 2) || j > i || k > i {
+                        joint[j][k] -= column[j] * column[k] / column[i];
+                    }
+                }
+            }
+        }
+        for i in 0..2 {
+            assert!((f64::from(estimate.estimate.delta[i]) - delta[i]).abs() < 1e-6);
+            for j in 0..2 {
+                assert!(
+                    (f64::from(estimate.estimate.covariance.0[(i, j)]) - joint[i][j]).abs() < 1e-6
+                );
+                assert!(
+                    (f64::from(estimate.turn_axis_cross.unwrap()[(i, j)]) - joint[i][j + 2]).abs()
+                        < 1e-6
+                );
+            }
+        }
+    }
 
     #[cfg(feature = "diagnostic-innovations")]
     #[test]
