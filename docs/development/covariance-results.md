@@ -299,9 +299,9 @@ a persistent one-degree bank. The stronger considered-axis cross covariance
 can cause the weaker independent observation to yield a smaller final
 mounting covariance over many observations. The scalar control demonstrates
 the mechanism with every observation accepted. A persistent axis ambiguity
-therefore requires additional model fidelity or observability. New Y
-weighting has yet to be qualified on physical NXRS hardware; explicit
-selection allows that qualification before a firmware default changes.
+therefore requires additional model fidelity or observability. The
+physical CoreS3 runtime comparison below qualifies the reduced Y profile
+for the measured playback workload with a stack-headroom warning.
 
 ![Short-outage marginal coverage of 21 states](../_static/validation/rank-two-turn/all-state-short-coverage.png)
 
@@ -336,3 +336,61 @@ Evidence and replay inputs:
   [reproduction steps](../_static/validation/rank-two-turn/reproduction.txt).
 - [Original Y replay profile](../_static/validation/rank-two-turn/rank-two-original-y.json),
   [reduced Y replay profile](../_static/validation/rank-two-turn/rank-two-reduced-y.json).
+
+### Physical CoreS3 runtime comparison (2026-12-29)
+
+The physical 240 MHz dual-core CoreS3 ran the normal NXRS Motion Tracker
+app with both 100 Hz IMU lanes, native 10 Hz NHC and covariance stride 5.
+Both images were built from NXRS `34f86ad9`, with identical resolved
+NuttX configurations and passing ABI checks. The control uses fusion main
+`872cf7a6`; the candidate uses PR #35 `62b3bc7` with the `schmidt-turn`
+feature and `Config::rank_two_turn_baseline()` for both lanes. The same
+recorded parking-garage input starts at source time 1330 s and includes
+the 59 s GNSS outage (1447–1506 s) and the subsequent GNSS return. Both
+runs used 1050 application frames at 200 ms intervals, with native CPU
+counters, stack high-water reads and the navigation timing probe.
+Continuous USB sensor export was disabled.
+
+| Measurement | Main | Reduced-Y rank two |
+| --- | ---: | ---: |
+| Fusion worker CPU duty (one core) | 46.59% | 56.57% |
+| Total busy CPU (two-core capacity) | 38.99% | 46.43% |
+| Motion Tracker task CPU duty (one core) | 15.90% | 18.84% |
+| Fusion worker peak stack used / 61,216 B | 42,128 B | 50,992 B |
+| Fusion worker stack headroom | 31.18% | 16.70% |
+| IMU lane operations processed | 42,188 | 42,368 |
+| Mean / maximum IMU processing time | 1.117 / 40.632 ms | 1.398 / 60.198 ms |
+| IMU operations ≥15 ms | 263 (0.62%) | 805 (1.90%) |
+| Mean / maximum IMU capture age | 4.360 / 88.336 ms | 6.103 / 116.562 ms |
+| GNSS lane operations processed | 614 | 618 |
+| Late GNSS rejection / continuity reset | 0 / 0 | 0 / 0 |
+| Reported IMU sequence gaps and rejected lane measurements | 0 | 0 |
+| Final active health, both lanes | Running | Running |
+
+CPU duty uses cumulative native task execution counters over the common
+105–200 s app-relative window after initialization. Total utilization
+uses the two idle-task counters. Timing counts cover the full run,
+including initialization and joined shutdown. The minor count difference
+comes from the frame-limited application stopping at slightly different
+wall-clock times. The candidate consumes 9.98 percentage points more of
+one core (21.4% relative), leaving 53.6% of total dual-core capacity idle.
+Capture and processing latency peaks increase, but both lanes maintain
+real-time continuity through the tested outage and GNSS return.
+
+The measured runtime passes the NXRS minimum 15% stack-headroom requirement,
+with a 16.70% observed headroom (10,224 B) against the 20% warning threshold.
+The result supports the candidate's CPU cost for this workload with a stack
+warning, and covers only one bounded recorded playback pair with the native
+diagnostic probe. Live sensor transport, concurrent export and other
+service workloads require their own resource measurements. Original firmware
+and product defaults were preserved.
+
+Evidence: [summary](../_static/validation/rank-two-turn/physical-cores3/physical-summary.csv),
+[CPU interval](../_static/validation/rank-two-turn/physical-cores3/worker-cpu-interval.csv),
+[raw CPU counters](../_static/validation/rank-two-turn/physical-cores3/worker-cpu-samples.csv),
+[operation timing](../_static/validation/rank-two-turn/physical-cores3/physical-timing.csv),
+[GNSS delivery](../_static/validation/rank-two-turn/physical-cores3/physical-gnss-delivery.csv),
+[build provenance](../_static/validation/rank-two-turn/physical-cores3/build-provenance.json),
+[fixture identity](../_static/validation/rank-two-turn/physical-cores3/fixture.json),
+[reproduction steps](../_static/validation/rank-two-turn/physical-cores3/reproduction.txt),
+[full-flash restoration receipt](../_static/validation/rank-two-turn/physical-cores3/restore.json).

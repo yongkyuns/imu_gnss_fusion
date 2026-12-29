@@ -1,0 +1,54 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 5d420d4a..b228e3d3 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -3972,7 +3972,7 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
+ [[package]]
+ name = "sensor_fusion"
+ version = "0.1.0"
+-source = "git+https://github.com/yongkyuns/imu_gnss_fusion?rev=7364032eed356d4c6953dcae43f2687229f41feb#7364032eed356d4c6953dcae43f2687229f41feb"
++source = "git+https://github.com/yongkyuns/imu_gnss_fusion?rev=62b3bc76b9cb06a6c082456abef21c372d2239e9#62b3bc76b9cb06a6c082456abef21c372d2239e9"
+ dependencies = [
+  "stack-algebra",
+ ]
+diff --git a/app/motion-tracker/src/fusion.rs b/app/motion-tracker/src/fusion.rs
+index 481fc34c..9c06e9a5 100644
+--- a/app/motion-tracker/src/fusion.rs
++++ b/app/motion-tracker/src/fusion.rs
+@@ -23,7 +23,8 @@ impl Fusion {
+     ) -> io::Result<(Self, FusionInputs, Option<PositionReader>)> {
+         let defaults = FusionConfig::default();
+         let config = FusionConfig {
+-            secondary: secondary_present.then(EstimatorConfig::default),
++            primary: EstimatorConfig::rank_two_turn_baseline(),
++            secondary: secondary_present.then(EstimatorConfig::rank_two_turn_baseline),
+             // Two 100 Hz lanes can produce coincident covariance and GNSS
+             // updates. Reserve roughly 630 ms of input at setup; freshness
+             // still invalidates estimates that lag the application's deadline.
+diff --git a/platform/nuttx/esp32s3/cores3/profiles/m5stack-cores3-dual-imu.toml b/platform/nuttx/esp32s3/cores3/profiles/m5stack-cores3-dual-imu.toml
+index 36188a9f..1c5fb698 100644
+--- a/platform/nuttx/esp32s3/cores3/profiles/m5stack-cores3-dual-imu.toml
++++ b/platform/nuttx/esp32s3/cores3/profiles/m5stack-cores3-dual-imu.toml
+@@ -9,6 +9,9 @@ device = "/dev/console"
+
+ [build]
+ size-optimized = true
++diagnostics = true
++diagnostics-trace-bytes = 4096
++diagnostics-heap-backtrace-depth = 0
+
+ [scheduling]
+ # Display updates run below BLE. Acquisition uses the default priority of 100.
+diff --git a/service/navigation/Cargo.toml b/service/navigation/Cargo.toml
+index 46ece250..8ce6b6a9 100644
+--- a/service/navigation/Cargo.toml
++++ b/service/navigation/Cargo.toml
+@@ -21,7 +21,7 @@ log = { version = "0.4", optional = true }
+ nxrs-messaging = { path = "../../shared/messaging", features = ["latest"] }
+ nxrs-imu = { path = "../../hal/imu" }
+ nxrs-gnss = { path = "../../hal/gnss" }
+-sensor_fusion = { git = "https://github.com/yongkyuns/imu_gnss_fusion", rev = "7364032eed356d4c6953dcae43f2687229f41feb", default-features = false, features = ["std"], optional = true }
++sensor_fusion = { git = "https://github.com/yongkyuns/imu_gnss_fusion", rev = "62b3bc76b9cb06a6c082456abef21c372d2239e9", default-features = false, features = ["std", "schmidt-turn"], optional = true }
+ stack-algebra = { git = "https://github.com/yongkyuns/stack-algebra", rev = "1b56af6c405ebca63554683be78f2456662e61bf", default-features = false, features = ["robotics"], optional = true }
+
+ nxrs-telemetry-service = { path = "../telemetry", optional = true }

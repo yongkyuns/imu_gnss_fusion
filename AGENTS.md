@@ -33,9 +33,13 @@ fixed-mount check. Road-transient undercoverage and persistent-axis
 ambiguity remain open; weaker independent Y weighting can still
 decrease long-duration Schmidt mounting covariance. The 1468–1471 s
 garage jaggedness is primarily discrete lateral NHC position correction
-and occurs on both main and rank two. The original-rank-two physical
-target qualification does not constitute qualification of the new Y
-setting. See [measured findings and evidence](docs/development/covariance-results.md#compact-rank-two-gyro-turn-observation-2026-12-29).
+and occurs on both main and rank two. The matched physical CoreS3 Motion
+Tracker comparison of PR #35 against fusion main `872cf7a6` measured
+46.59→56.57% one-core fusion duty and 31.18→16.70% stack headroom,
+with zero late GNSS rejections, continuity resets or lane gaps. This
+passes the measured playback minimum stack requirement with a warning
+below 20%. See [physical results](docs/development/covariance-results.md#physical-cores3-runtime-comparison-2026-12-29)
+and [synthetic/recorded findings](docs/development/covariance-results.md#compact-rank-two-gyro-turn-observation-2026-12-29).
 
 ## Documentation Tone
 
