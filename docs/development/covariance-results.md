@@ -234,3 +234,105 @@ The next useful qualification work follows the failures above:
 The CI campaign is deliberately smaller: fixed seeds, broad numerical bounds,
 and positive controls detect regressions without pretending that a short smoke
 test statistically qualifies every state.
+
+## Compact rank-two gyro-turn observation (2026-12-29)
+
+A conventional gyro-turn observation assumes that the transverse body
+angular rates are zero during an admitted turn. The compact Schmidt model
+represents transverse-axis error using two stationary Gauss–Markov angle
+disturbances, independent between axes. Their standard deviations are
+0.04911165 and 0.04321156 rad, with correlation times 0.422703 and 1.029056 s.
+Each scheduled raw gyro aperture integrates the associated angular-rate
+disturbance using its signed axial rate and the exact OU aperture moments.
+
+The filter retains the original 21 navigation error coordinates and the
+21-by-2 cross covariance with the two considered disturbances. Their means
+stay zero and their stationary variances remain fixed. The joint observation
+covariance includes the correlated axis contribution and the original shared
+IMU noise. The cross covariance is propagated through prediction, corrected
+using the same gain as the navigation covariance, and reset in the same
+attitude/mounting error coordinates. The existing constraint gate, raw IMU
+epoch and covariance batching are preserved.
+
+Build with the optional `schmidt-turn` feature and explicitly select
+`Config::rank_two_turn_baseline()` at the caller. The Y independent gyro-turn
+intensity is 1.6878051e-5 rad²/s, compared with the original rank-two
+9.090426e-6. X is 1.19604365e-5 rad²/s. The OU parameters and sensor/rear NHC
+intensities are unchanged. At native 10 Hz the Y intensity increases by
+1.857 times, so its independent standard deviation increases by 1.362 times
+at equal support.
+
+### Recorded fit and known-truth checks
+
+The intensity was obtained from accepted raw gyro apertures from the rigid
+IMU pair on Drives 3–5, conditioning on the fixed X and Y OU model. The
+accepted-only fit is selection-conditioned. Drive 6 and the parking garage
+were held out. Fitting the entire presented population yields strongly
+rate-dependent intensities (5.396e-5, 2.298e-5 and 6.639e-6 at 10, 20 and 50 Hz).
+Direction-qualified 10 Hz data support the original intensity. The reduced
+Y profile is consequently an experimental baseline for the native 10 Hz
+observation policy.
+
+The study evaluated 12,336 matched known-truth trials and 161 recorded
+replays. The 150 s 21-state results across nine short-outage motions are
+summarized below (189 marginal state/motion pairs per rate).
+
+| NHC rate | Joint NEES/21, original → reduced Y | Coverages below 92%, original → reduced Y | Horizontal/down RMSE, reduced Y (m) |
+| ---: | ---: | ---: | ---: |
+| 10 Hz | 0.522 → 0.517 | 0 → 0 | 1.004 / 0.813 |
+| 20 Hz | 0.530 → 0.523 | 0 → 0 | 1.004 / 0.776 |
+| 50 Hz | 0.545 → 0.545 | 0 → 0 | 1.008 / 0.766 |
+
+The 10 Hz garage fixed-mount conservative bound exceedance drops from 7.87%
+to zero, with identical GNSS acceptance and Running health.
+Inter-IMU mounting-roll disagreement improves on three of four native 10 Hz
+paired drives and has mixed results over all tested rates. There is no
+trusted garage position reference, so these comparisons measure relative
+agreement and fixed-mount change. At 1469.388 s both configurations exhibit
+a roughly 31 cm lateral-NHC-driven position correction. At 50 Hz the largest
+corrections are approximately 6 cm in that turn.
+
+The joint short-outage NEES remains conservative. The road-transient
+mounting-pitch and other low coverages at 70 s persist. Independent per-turn
+bank roll coverage at 900 s remains about 83–84%, with zero coverage under
+a persistent one-degree bank. The stronger considered-axis cross covariance
+can cause the weaker independent observation to yield a smaller final
+mounting covariance over many observations. The scalar control demonstrates
+the mechanism with every observation accepted. A persistent axis ambiguity
+therefore requires additional model fidelity or observability. New Y
+weighting has yet to be qualified on physical NXRS hardware; explicit
+selection allows that qualification before a firmware default changes.
+
+![Short-outage marginal coverage of 21 states](../_static/validation/rank-two-turn/all-state-short-coverage.png)
+
+### Main-based implementation comparison
+
+The focused compact implementation was replayed against the research
+implementation using the reduced Y profile at native 10/20/50 Hz on the
+parking garage and both IMUs from Drives 1–6. All 39 comparisons have
+identical acceptance counts, health, timing rejections, sampled nominal
+states and marginal variances, and terminal full covariance. Twelve
+comparisons (both sensors from Drives 1 and 2 at the three rates) have
+identical uninitialized outcomes. The other 27 have byte-identical sampled
+navigation traces and terminal covariance.
+
+The test suite includes a direct comparison with an explicit augmented
+considered-state joint covariance, an exact OU moment comparison, and a
+zero-disturbance ordinary-navigation equivalence test.
+
+Evidence and replay inputs:
+
+- [Recorded fit](../_static/validation/rank-two-turn/native-y-fit.csv),
+  [held-out likelihood](../_static/validation/rank-two-turn/raw-axis-likelihood.csv),
+  [selected intensity](../_static/validation/rank-two-turn/fit-selection.json).
+- [Synthetic summary](../_static/validation/rank-two-turn/all-state-summary-by-rate.csv),
+  [all 21 marginal checkpoint results](../_static/validation/rank-two-turn/all-state-decision-checkpoints.csv.gz),
+  [scalar covariance control](../_static/validation/rank-two-turn/scalar-consider-control.csv).
+- [Garage mount check](../_static/validation/rank-two-turn/garage-mount-summary.csv),
+  [recorded dual-IMU agreement](../_static/validation/rank-two-turn/dual-agreement.csv),
+  [left-turn position corrections](../_static/validation/rank-two-turn/turn-1468-summary.csv).
+- [Replay implementation equivalence](../_static/validation/rank-two-turn/replay-equivalence.csv),
+  [reproduction harness](../_static/validation/rank-two-turn/replay-equivalence.rs),
+  [reproduction steps](../_static/validation/rank-two-turn/reproduction.txt).
+- [Original Y replay profile](../_static/validation/rank-two-turn/rank-two-original-y.json),
+  [reduced Y replay profile](../_static/validation/rank-two-turn/rank-two-reduced-y.json).

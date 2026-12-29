@@ -23,6 +23,20 @@ An archived raw note remains available:
 Prefer promoting durable synthesis into the wiki instead of continuing to append
 large unstructured sections to the archived note.
 
+## Rank-two turn covariance research
+
+The compact Schmidt gyro-turn profile is explicitly selectable through
+`Config::rank_two_turn_baseline()` with the `schmidt-turn` feature.
+The recorded-data reduced Y setting is 1.6878051e-5 rad²/s. It preserves
+short-outage DR and covariance coverage while improving the garage
+fixed-mount check. Road-transient undercoverage and persistent-axis
+ambiguity remain open; weaker independent Y weighting can still
+decrease long-duration Schmidt mounting covariance. The 1468–1471 s
+garage jaggedness is primarily discrete lateral NHC position correction
+and occurs on both main and rank two. The original-rank-two physical
+target qualification does not constitute qualification of the new Y
+setting. See [measured findings and evidence](docs/development/covariance-results.md#compact-rank-two-gyro-turn-observation-2026-12-29).
+
 ## Documentation Tone
 
 The public Sphinx documentation should read like technical reference material,

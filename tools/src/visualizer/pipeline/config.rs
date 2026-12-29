@@ -217,7 +217,7 @@ mod tests {
             }),
             ..Default::default()
         };
-        profile.noise.gyro_turn[1][1] = 9.090426e-6;
+        profile.noise.gyro_turn[1][1] = 1.6878051e-5;
         let restored: FusionTuningConfig =
             serde_json::from_str(&serde_json::to_string(&profile).unwrap()).unwrap();
         let fusion = restored.create_filter(None).unwrap();

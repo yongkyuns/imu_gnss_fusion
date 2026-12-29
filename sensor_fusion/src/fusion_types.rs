@@ -199,7 +199,7 @@ impl Config {
     pub fn rank_two_turn_baseline() -> Self {
         let mut config = Self::default();
         config.filter.noise.gyro_turn =
-            SpectralDensity::diagonal(vector![1.19604365e-5; 9.090426e-6])
+            SpectralDensity::diagonal(vector![1.19604365e-5; 1.6878051e-5])
                 .expect("positive fitted turn white intensity");
         config.filter.schmidt_turn = Some(navigation::SchmidtTurnModel {
             direct_aperture: true,
