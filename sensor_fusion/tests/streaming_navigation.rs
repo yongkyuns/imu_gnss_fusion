@@ -18,6 +18,7 @@ use stack_algebra::{Factor, Matrix, Vector};
 #[test]
 fn qualified_rank_two_profile_constructs_a_streaming_filter() {
     let config = Config::rank_two_turn_baseline();
+    assert_eq!(config.filter.covariance_stride.get(), 9);
     let model = config.filter.schmidt_turn.expect("rank-two turn model");
     assert!(model.direct_aperture);
     assert_eq!(model.axis_std_rad, [0.04911165, 0.043211564]);
