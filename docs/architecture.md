@@ -191,11 +191,15 @@ stream; see [timing and lifecycle](runtime-state-and-persistence.md).
 | `navigation/geodetic.rs` | Application frame names, WGS84 conversions and re-exported algebra types. |
 | `stack-algebra` | Fixed matrices and vectors, frame-aware rotations, numerical factorization and scalar covariance operations. |
 
-Position and absolute epochs use `f64`. Local errors, velocity, rotations,
-Jacobians and covariance factors use `f32`. WGS84 coordinate conversion retains
-double precision. Compact prediction stores the structurally nonzero blocks of
-the integration derivative while retaining every prior correlation. Full
-transition and input matrices can still be materialized for inspection.
+Position, absolute epochs and WGS84 coordinate conversion use `f64` to resolve
+small increments at large absolute scales. Local errors, velocity, rotations,
+Jacobians and covariance arithmetic use `f32` to reduce numerical kernel cost
+on embedded targets with native single-precision arithmetic. Precision choices
+require numerical accuracy and covariance validity across the supported state
+and noise range, as well as target latency measurements. Compact prediction
+stores the structurally nonzero blocks of the integration derivative while
+retaining every prior correlation. Full transition and input matrices can
+still be materialized for inspection.
 
 Navigation calls primitive floating-point methods directly. Standard builds use
 the target math path; builds without `std` import the shared `stack_algebra::Float`

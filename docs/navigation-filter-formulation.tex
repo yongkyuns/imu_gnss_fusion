@@ -105,19 +105,17 @@ augmentation, antenna and rear-axle geometry, gyro-turn constraint, shared
 finite-aperture noise and time-offset derivatives explicitly. These extensions
 are defined by the equations below.
 
-NASA's \emph{Navigation Filter Best Practices} informs the treatment of
-covariance, acquisition epochs, measurement correlation, statistical editing
-and factorized arithmetic \cite{nasa2025}. INSLIB supplies an independent
-embedded navigation and UDU implementation reference \cite{inslib}; its
-nominal-minus-true error convention and local-NED mechanization are distinct
-from the OAN convention retained here. Its Jacobian signs and calibration
-policies are not imported.
+The treatment of covariance, acquisition epochs, measurement correlation,
+statistical editing and factorized arithmetic draws on general navigation
+filter methods \cite{nasa2025}. INSLIB provides an embedded navigation and
+UDU implementation reference \cite{inslib}. Its nominal-minus-true error
+convention and local-NED mechanization differ from the OAN convention used
+throughout this formulation.
 
-These sources have different scopes. NASA's recommendations address onboard
-space navigation; the vehicle constraints, sensor statistics, sampling limits
-and precision choice here require their own qualification. The cited practices
-do not establish global convergence or endorse this particular automotive
-model. All equations needed to implement the selected model are stated here.
+The vehicle constraints, sensor statistics, sampling limits and numerical
+precision require qualification for the intended motion envelope and target
+platform. All equations needed to implement the selected model are stated
+here.
 
 \subsection{Symbols and coordinate frames}
 
@@ -295,11 +293,12 @@ One correction state represents both its uncertain initial value and later drift
 The conditional Gauss--Markov alternative in Section~\ref{sec:gmoption}
 requires the connected changes stated there; the selected baseline remains
 Eq.~\eqref{eq:baselinebias}.
-NASA recommends first-order Gauss--Markov models for suitable bias processes
-and also discusses the undesirable decay of an unknown bias estimate toward
-zero \cite[Secs.~6.2.4 and~6.2.7]{nasa2025}. The random-walk baseline is an
-explicit model selection here; a finite correlation time and attracting mean
-are introduced only when independently characterized.
+First-order Gauss--Markov dynamics describe a residual bias with a finite
+correlation time and an attracting mean. A physically unjustified attracting
+mean can cause systematic estimation error in an unknown persistent bias
+\cite[Secs.~6.2.4 and~6.2.7]{nasa2025}. The random-walk model represents drift
+without mean reversion. A finite correlation time and attracting mean require
+independent characterization.
 
 Use one effective gravity model for both propagation and linearization.
 For $r=\|\m x^e\|$, $x_3=(\m x^e)_3$ and fixed Earth constants
@@ -626,8 +625,6 @@ $\E[n(t)n(t')]=q\delta(t-t')$, the two covariances are
  q\begin{bmatrix}h^3/3&h^2/2\\h^2/2&h\end{bmatrix}.
  \label{eq:apertureaccuracy}
 \end{equation}
-The distinction between continuous noise intensity and a sampled-noise
-covariance is also emphasized in \cite[Sec.~3.2.3]{nasa2025}.
 The position-variance remainder $qh^3/12$ is due to within-aperture noise
 not recoverable from its average. The supported aperture must make this
 approximation adequate. If a continuous-time remainder is required, its
@@ -1328,11 +1325,10 @@ All accepted rows use one fixed nominal trajectory and one joint factor;
 inject once. Consistent residual/factor row permutations give the same result.
 Physical block labels determine applicability and statistical editing, not
 which state means may receive the accepted information.
-Keeping one nominal trajectory until all accepted corrections are accumulated
-follows the common-linearization principle in \cite[Sec.~4.2]{nasa2025}.
-The full joint factor retains the vector-measurement correlations discussed
-in \cite[Sec.~4.3]{nasa2025}, as well as the shared prediction noise specified
-in this model.
+Accumulating accepted corrections at one nominal trajectory keeps their
+linearization consistent \cite[Sec.~4.2]{nasa2025}. The full joint factor
+retains both correlations between measurement components
+\cite[Sec.~4.3]{nasa2025} and shared prediction noise.
 
 \subsection{Correction covariance and rotation reset}
 
@@ -1392,19 +1388,26 @@ representation. The dense form retains the correlated measurement moments
 and uses the actual applied gain in the covariance update.
 
 The mathematical factor identity supports positive semidefiniteness in exact
-arithmetic. In finite precision, numerical conditioning and validation remain
-necessary. Clipping eigenvalues or adding arbitrary diagonal noise would
-change the stated model. Factorized covariance is supported by NASA's UDU
-treatment \cite[Chap.~8]{nasa2025} and INSLIB's Bierman--Thornton implementation
-\cite[Estimation backend]{inslib}; the present dense numerical realization
-instead retains symmetric covariance and common physical noise products.
+arithmetic. In finite precision, the conditioning of the joint covariance and
+the accumulation of roundoff affect numerical accuracy. Clipping eigenvalues
+or adding arbitrary diagonal noise would change the stated model. Factorized
+representations such as UDU can improve numerical robustness
+\cite[Chap.~8]{nasa2025}\cite[Estimation backend]{inslib}. The dense numerical
+realization retains symmetric covariance and common physical noise products.
 
-Global ECEF position and absolute epochs retain double precision; local state,
-Jacobian and covariance arithmetic use single precision. NASA recommends
-double precision wherever possible, including factored covariance
-\cite[Sec.~7.2]{nasa2025}. The mixed-precision choice here requires bounded
-roundoff and conditioning error over the supported state/noise range.
-Factorization alone does not establish that bound.
+\paragraph{Numerical precision.}
+Double precision reduces roundoff and represents a wider range of scales.
+Its cost depends on the target hardware: on processors with native
+single-precision arithmetic and software-emulated double precision, using
+double precision in the numerical kernels can substantially increase runtime.
+Global ECEF position and absolute epochs use double precision to resolve small
+increments relative to large absolute values. Local state, Jacobian and
+covariance arithmetic use single precision to reduce runtime and storage cost
+on embedded processors. This mixed-precision realization requires verification
+of covariance accuracy, symmetry and positive semidefiniteness over the
+supported state and noise range, together with prediction and correction
+latency on the target. The precision and covariance representation should be
+selected jointly to meet the numerical and real-time requirements.
 
 \section{Initialization and measurement timing}
 \label{sec:initial}

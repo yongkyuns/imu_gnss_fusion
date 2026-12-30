@@ -21,9 +21,8 @@ notation, assumptions, or tuning choices are not substitutes for this runtime's
 | Jay A. Farrell and colleagues, *Inertial Measurement Unit Error Modeling Tutorial: Inertial Navigation System State Estimation with Real-Time Sensor Calibration*, 2022. [Article](https://doi.org/10.1109/MCS.2022.3209059) | IMU stochastic error models, their parameters, and their relationship to navigation estimation. | [Noise and rate semantics](../algorithms/navigation-filter.md#noise-and-rate-semantics); [recorded noise profile](../development/recorded-noise-profile.md). |
 | NIST, *Handbook of Frequency Stability Analysis*, Special Publication 1065, 2008. [Handbook](https://www.nist.gov/publications/handbook-frequency-stability-analysis) | Allan statistics and the distinction between white noise, bias instability, and random walk. | [Noise characterization](../development/recorded-noise-profile.md). |
 
-The mathematical reference also credits the numerical implementation sources
-consulted during development. Those references provide background; this site
-explains the actual state layout, noise factors, and update sequence directly.
+The mathematical reference also cites numerical implementations. The equations
+and runtime guides specify the state layout, noise factors and update sequence.
 
 ## Model choices and qualification limits
 
@@ -40,8 +39,10 @@ clock stability, or the excitation needed for calibration. See
 [observability and motion assumptions](../algorithms/observability.md) before
 interpreting a reduced covariance as evidence of accuracy.
 
-The implementation uses double precision for global position and absolute
-epochs, and single precision for local state errors and covariance arithmetic.
+The [mixed-precision implementation](../architecture.md#numerical-and-model-responsibilities)
+uses double precision for global position and absolute epochs, and single
+precision for local state errors and covariance arithmetic. This balances
+numerical accuracy and embedded computation cost.
 [Mathematical checks](../development/symbolic-validation.md),
 [recorded comparisons](../testing.md), and
 [embedded qualification guide](../development/embedded-performance.md) describe what
