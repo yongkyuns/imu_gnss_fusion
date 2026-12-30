@@ -351,6 +351,13 @@ to evaluate another configuration on recorded input. Add
 navigation profile. `--profile-only` runs the native evaluation and prints
 summaries without opening a window.
 
+The compact rank-two gyro-turn observation is selectable through the
+optional `schmidtTurn` profile object containing `axisStdRad` and
+`axisCorrelationS` pairs. Independent transverse rate intensity remains
+in `noise.gyroTurn`. The [reduced Y rank-two profile](../_static/validation/rank-two-turn/rank-two-reduced-y.json)
+selects the experimental 10 Hz replay configuration described in the
+[covariance results](../development/covariance-results.md#compact-rank-two-gyro-turn-observation-2026-12-29).
+
 ## Troubleshooting
 
 | What you see | What to check |

@@ -1,0 +1,10 @@
+Study checkpoint 5d9e6e5 and Y strength commit d7b65ce. Fit and synthetic study artifacts
+were generated in the local study workspace with its existing known-truth suite.
+The equivalent PR runtime was validated with replay-equivalence.rs copied into
+tools/examples/rank2_pr_equivalence.rs in each checkout, then built with
+cargo build --release -p fusion_tools --example rank2_pr_equivalence.
+Invoke the binary with DATASET_DIR OUTPUT_CSV RATE_HZ. Run 10, 20 and 50 Hz
+for covered-parking-urban-drive-gnss-outage-001 and both IMU lanes in drives 1–6.
+Compare traces and terminal files byte-for-byte and the stdout completion line.
+No external truth reference is used. The harness is a diagnostic artifact;
+it is not part of the product library.

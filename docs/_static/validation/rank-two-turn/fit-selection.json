@@ -1,0 +1,28 @@
+{
+  "primary": "native10-fit",
+  "candidates": {
+    "rank2": 9.090425822266627e-06,
+    "native10-fit": 5.396473253807676e-05,
+    "native10-upper": 5.636330877748655e-05,
+    "native50-fit": 6.639342327994767e-06,
+    "native20-fit": 2.2979407740391904e-05,
+    "accepted10-fit": 1.6878051192596088e-05
+  },
+  "training": [
+    "drive-3",
+    "drive-4",
+    "drive-5"
+  ],
+  "heldout": [
+    "drive-6",
+    "garage"
+  ],
+  "fixed_y_ou_std_rad": 0.04321156375956053,
+  "fixed_y_ou_tau_s": 1.0290558526571127,
+  "navigation_arms": [
+    "rank2",
+    "native10-fit",
+    "native20-fit",
+    "accepted10-fit"
+  ]
+}

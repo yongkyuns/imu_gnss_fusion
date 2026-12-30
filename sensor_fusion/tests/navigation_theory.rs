@@ -437,6 +437,8 @@ mod scenarios {
             geometry: Geometry::default(),
             gates: InnovationGates::probability_999(),
             calibration: CalibrationPolicy::estimate_all(),
+            #[cfg(feature = "schmidt-turn")]
+            schmidt_turn: None,
             pseudo_measurement_stride: core::num::NonZeroU16::new(1).unwrap(),
             covariance_stride: core::num::NonZeroU16::MIN,
             max_interval_s: 0.2,
@@ -883,6 +885,8 @@ mod scenarios {
                 gyro_turn: 1e6,
             },
             calibration,
+            #[cfg(feature = "schmidt-turn")]
+            schmidt_turn: None,
             pseudo_measurement_stride: core::num::NonZeroU16::new(1).unwrap(),
             covariance_stride: core::num::NonZeroU16::MIN,
             max_interval_s: 0.2,

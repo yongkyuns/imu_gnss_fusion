@@ -234,3 +234,213 @@ The next useful qualification work follows the failures above:
 The CI campaign is deliberately smaller: fixed seeds, broad numerical bounds,
 and positive controls detect regressions without pretending that a short smoke
 test statistically qualifies every state.
+
+## Compact rank-two gyro-turn observation (2026-12-29)
+
+A conventional gyro-turn observation assumes that the transverse body
+angular rates are zero during an admitted turn. The compact Schmidt model
+represents transverse-axis error using two stationary Gauss–Markov angle
+disturbances, independent between axes. Their standard deviations are
+0.04911165 and 0.04321156 rad, with correlation times 0.422703 and 1.029056 s.
+Each scheduled raw gyro aperture integrates the associated angular-rate
+disturbance using its signed axial rate and the exact OU aperture moments.
+
+The filter retains the original 21 navigation error coordinates and the
+21-by-2 cross covariance with the two considered disturbances. Their means
+stay zero and their stationary variances remain fixed. The joint observation
+covariance includes the correlated axis contribution and the original shared
+IMU noise. The cross covariance is propagated through prediction, corrected
+using the same gain as the navigation covariance, and reset in the same
+attitude/mounting error coordinates. The existing constraint gate, raw IMU
+epoch and covariance batching are preserved.
+
+Build with the optional `schmidt-turn` feature and explicitly select
+`Config::rank_two_turn_baseline()` at the caller. The Y independent gyro-turn
+intensity is 1.6878051e-5 rad²/s, compared with the original rank-two
+9.090426e-6. X is 1.19604365e-5 rad²/s. The OU parameters and sensor/rear NHC
+intensities are unchanged. At native 10 Hz the Y intensity increases by
+1.857 times, so its independent standard deviation increases by 1.362 times
+at equal support.
+
+### Recorded fit and known-truth checks
+
+The intensity was obtained from accepted raw gyro apertures from the rigid
+IMU pair on Drives 3–5, conditioning on the fixed X and Y OU model. The
+accepted-only fit is selection-conditioned. Drive 6 and the parking garage
+were held out. Fitting the entire presented population yields strongly
+rate-dependent intensities (5.396e-5, 2.298e-5 and 6.639e-6 at 10, 20 and 50 Hz).
+Direction-qualified 10 Hz data support the original intensity. The reduced
+Y profile is consequently an experimental baseline for the native 10 Hz
+observation policy.
+
+The study evaluated 12,336 matched known-truth trials and 161 recorded
+replays. The 150 s 21-state results across nine short-outage motions are
+summarized below (189 marginal state/motion pairs per rate).
+
+| NHC rate | Joint NEES/21, original → reduced Y | Coverages below 92%, original → reduced Y | Horizontal/down RMSE, reduced Y (m) |
+| ---: | ---: | ---: | ---: |
+| 10 Hz | 0.522 → 0.517 | 0 → 0 | 1.004 / 0.813 |
+| 20 Hz | 0.530 → 0.523 | 0 → 0 | 1.004 / 0.776 |
+| 50 Hz | 0.545 → 0.545 | 0 → 0 | 1.008 / 0.766 |
+
+The 10 Hz garage fixed-mount conservative bound exceedance drops from 7.87%
+to zero, with identical GNSS acceptance and Running health.
+Inter-IMU mounting-roll disagreement improves on three of four native 10 Hz
+paired drives and has mixed results over all tested rates. There is no
+trusted garage position reference, so these comparisons measure relative
+agreement and fixed-mount change. At 1469.388 s both configurations exhibit
+a roughly 31 cm lateral-NHC-driven position correction. At 50 Hz the largest
+corrections are approximately 6 cm in that turn.
+
+The joint short-outage NEES remains conservative. The road-transient
+mounting-pitch and other low coverages at 70 s persist. Independent per-turn
+bank roll coverage at 900 s remains about 83–84%, with zero coverage under
+a persistent one-degree bank. The stronger considered-axis cross covariance
+can cause the weaker independent observation to yield a smaller final
+mounting covariance over many observations. The scalar control demonstrates
+the mechanism with every observation accepted. A persistent axis ambiguity
+therefore requires additional model fidelity or observability. The
+physical CoreS3 runtime comparison below qualifies the reduced Y profile
+for the measured playback workload with a stack-headroom warning.
+
+![Short-outage marginal coverage of 21 states](../_static/validation/rank-two-turn/all-state-short-coverage.png)
+
+### Main-based implementation comparison
+
+The focused compact implementation was replayed against the research
+implementation using the reduced Y profile at native 10/20/50 Hz on the
+parking garage and both IMUs from Drives 1–6. All 39 comparisons have
+identical acceptance counts, health, timing rejections, sampled nominal
+states and marginal variances, and terminal full covariance. Twelve
+comparisons (both sensors from Drives 1 and 2 at the three rates) have
+identical uninitialized outcomes. The other 27 have byte-identical sampled
+navigation traces and terminal covariance.
+
+The test suite includes a direct comparison with an explicit augmented
+considered-state joint covariance, an exact OU moment comparison, and a
+zero-disturbance ordinary-navigation equivalence test.
+
+Evidence and replay inputs:
+
+- [Recorded fit](../_static/validation/rank-two-turn/native-y-fit.csv),
+  [held-out likelihood](../_static/validation/rank-two-turn/raw-axis-likelihood.csv),
+  [selected intensity](../_static/validation/rank-two-turn/fit-selection.json).
+- [Synthetic summary](../_static/validation/rank-two-turn/all-state-summary-by-rate.csv),
+  [all 21 marginal checkpoint results](../_static/validation/rank-two-turn/all-state-decision-checkpoints.csv.gz),
+  [scalar covariance control](../_static/validation/rank-two-turn/scalar-consider-control.csv).
+- [Garage mount check](../_static/validation/rank-two-turn/garage-mount-summary.csv),
+  [recorded dual-IMU agreement](../_static/validation/rank-two-turn/dual-agreement.csv),
+  [left-turn position corrections](../_static/validation/rank-two-turn/turn-1468-summary.csv).
+- [Replay implementation equivalence](../_static/validation/rank-two-turn/replay-equivalence.csv),
+  [reproduction harness](../_static/validation/rank-two-turn/replay-equivalence.rs),
+  [reproduction steps](../_static/validation/rank-two-turn/reproduction.txt).
+- [Original Y replay profile](../_static/validation/rank-two-turn/rank-two-original-y.json),
+  [reduced Y replay profile](../_static/validation/rank-two-turn/rank-two-reduced-y.json).
+
+### Physical CoreS3 runtime comparison (2026-12-29)
+
+The physical 240 MHz dual-core CoreS3 ran the normal NXRS Motion Tracker
+app with both 100 Hz IMU lanes, native 10 Hz NHC and covariance stride 5.
+Both images were built from NXRS `34f86ad9`, with identical resolved
+NuttX configurations and passing ABI checks. The control uses fusion main
+`872cf7a6`; the candidate uses PR #35 `62b3bc7` with the `schmidt-turn`
+feature and `Config::rank_two_turn_baseline()` for both lanes. The same
+recorded parking-garage input starts at source time 1330 s and includes
+the 59 s GNSS outage (1447–1506 s) and the subsequent GNSS return. Both
+runs used 1050 application frames at 200 ms intervals, with native CPU
+counters, stack high-water reads and the navigation timing probe.
+Continuous USB sensor export was disabled.
+
+| Measurement | Main | Reduced-Y rank two |
+| --- | ---: | ---: |
+| Fusion worker CPU duty (one core) | 46.59% | 56.57% |
+| Total busy CPU (two-core capacity) | 38.99% | 46.43% |
+| Motion Tracker task CPU duty (one core) | 15.90% | 18.84% |
+| Fusion worker peak stack used / 61,216 B | 42,128 B | 50,992 B |
+| Fusion worker stack headroom | 31.18% | 16.70% |
+| IMU lane operations processed | 42,188 | 42,368 |
+| Mean / maximum IMU processing time | 1.117 / 40.632 ms | 1.398 / 60.198 ms |
+| IMU operations ≥15 ms | 263 (0.62%) | 805 (1.90%) |
+| Mean / maximum IMU capture age | 4.360 / 88.336 ms | 6.103 / 116.562 ms |
+| GNSS lane operations processed | 614 | 618 |
+| Late GNSS rejection / continuity reset | 0 / 0 | 0 / 0 |
+| Reported IMU sequence gaps and rejected lane measurements | 0 | 0 |
+| Final active health, both lanes | Running | Running |
+
+CPU duty uses cumulative native task execution counters over the common
+105–200 s app-relative window after initialization. Total utilization
+uses the two idle-task counters. Timing counts cover the full run,
+including initialization and joined shutdown. The minor count difference
+comes from the frame-limited application stopping at slightly different
+wall-clock times. The candidate consumes 9.98 percentage points more of
+one core (21.4% relative), leaving 53.6% of total dual-core capacity idle.
+Capture and processing latency peaks increase, but both lanes maintain
+real-time continuity through the tested outage and GNSS return.
+
+The measured runtime passes the NXRS minimum 15% stack-headroom requirement,
+with a 16.70% observed headroom (10,224 B) against the 20% warning threshold.
+The result supports the candidate's CPU cost for this workload with a stack
+warning, and covers only one bounded recorded playback pair with the native
+diagnostic probe. Live sensor transport, concurrent export and other
+service workloads require their own resource measurements. Original firmware
+and product defaults were preserved.
+
+Evidence: [summary](../_static/validation/rank-two-turn/physical-cores3/physical-summary.csv),
+[CPU interval](../_static/validation/rank-two-turn/physical-cores3/worker-cpu-interval.csv),
+[raw CPU counters](../_static/validation/rank-two-turn/physical-cores3/worker-cpu-samples.csv),
+[operation timing](../_static/validation/rank-two-turn/physical-cores3/physical-timing.csv),
+[GNSS delivery](../_static/validation/rank-two-turn/physical-cores3/physical-gnss-delivery.csv),
+[build provenance](../_static/validation/rank-two-turn/physical-cores3/build-provenance.json),
+[fixture identity](../_static/validation/rank-two-turn/physical-cores3/fixture.json),
+[reproduction steps](../_static/validation/rank-two-turn/physical-cores3/reproduction.txt),
+[full-flash restoration receipt](../_static/validation/rank-two-turn/physical-cores3/restore.json).
+
+### CoreS3 20 Hz NHC rate comparison (2026-12-29)
+
+The same physical CoreS3, NXRS revision, fixture, compiler, resolved
+NuttX configuration, probe, and explicit reduced-Y rank-two profile
+were used with `pseudo_measurement_stride=5` on both estimators, compared
+with the earlier stride-10 rank-two measurement. Covariance stride stays
+five. The shared pseudo scheduler increases the rear-axle NHC and
+eligible gyro-turn cadence together. CPU counters use the same 105–200 s
+interval after initialization; timing includes the entire frame-limited
+run and shutdown. The 10 Hz result is the preceding independent run
+above on the same device.
+
+| Measurement | 10 Hz | 20 Hz |
+| --- | ---: | ---: |
+| Fusion worker CPU duty (one core) | 56.57% | 67.94% |
+| Total busy CPU (two-core capacity) | 46.43% | 53.75% |
+| Motion Tracker task CPU duty (one core) | 18.84% | 20.57% |
+| Fusion peak stack used / 61,216 B | 50,992 B | 50,992 B |
+| Fusion stack headroom | 16.70% | 16.70% |
+| IMU lane operations processed | 42,368 | 42,370 |
+| Mean / maximum IMU processing time | 1.398 / 60.198 ms | 1.755 / 78.966 ms |
+| IMU operations ≥15 ms | 805 (1.90%) | 954 (2.25%) |
+| Mean / maximum IMU capture age | 6.103 / 116.562 ms | 8.155 / 126.044 ms |
+| GNSS lane operations processed | 618 | 618 |
+| Late GNSS rejection / continuity reset | 0 / 0 | 0 / 0 |
+| IMU sequence gaps and rejected lane measurements | 0 | 0 |
+| Final active health, both lanes | Running | Running |
+
+Doubling the pseudo rate costs an additional 11.36 percentage points of
+one core (20.1% relative), leaving 32.1% of one core available relative to
+fusion duty and 46.3% of aggregate CPU capacity idle. The prior recorded
+left-turn analysis shows the maximum position correction falling from
+31.3 to 15.3 cm at 20 Hz. The existing known-truth results retain zero
+low endpoint marginal coverages across the 189 state/motion pairs at both
+rates, with joint NEES/21 of 0.517 and 0.523. The physical playback meets
+the CPU capacity and minimum stack criteria with the existing warning
+below 20% stack headroom. Peak latency increases. The two bounded runs
+support 20 Hz for the tested workload; the production pseudo rate remains
+10 Hz pending any decision to adopt the new setting.
+
+Evidence: [20 Hz summary](../_static/validation/rank-two-turn/physical-cores3/rate-20hz/physical-summary.csv),
+[CPU interval](../_static/validation/rank-two-turn/physical-cores3/rate-20hz/worker-cpu-interval.csv),
+[CPU counters](../_static/validation/rank-two-turn/physical-cores3/rate-20hz/worker-cpu-samples.csv),
+[stack samples](../_static/validation/rank-two-turn/physical-cores3/rate-20hz/stack-samples.csv),
+[operation timing](../_static/validation/rank-two-turn/physical-cores3/rate-20hz/physical-timing.csv),
+[GNSS delivery](../_static/validation/rank-two-turn/physical-cores3/rate-20hz/physical-gnss-delivery.csv),
+[build provenance](../_static/validation/rank-two-turn/physical-cores3/rate-20hz/build-provenance.json),
+[10 Hz baseline](../_static/validation/rank-two-turn/physical-cores3/physical-summary.csv),
+[full-flash restoration receipt](../_static/validation/rank-two-turn/physical-cores3/rate-20hz/restore.json).

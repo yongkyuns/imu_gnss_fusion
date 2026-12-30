@@ -14,6 +14,17 @@ use stack_algebra::Float as _;
 use stack_algebra::robotics::{Rotation, Vector3};
 use stack_algebra::{Factor, MapMut, Matrix, MatrixWrite, Vector, eye};
 
+#[cfg(feature = "schmidt-turn")]
+#[path = "schmidt_turn.rs"]
+mod schmidt_turn;
+#[cfg(feature = "schmidt-turn")]
+#[path = "turn_axis_aperture.rs"]
+mod turn_axis_aperture;
+#[cfg(feature = "schmidt-turn")]
+pub use schmidt_turn::SchmidtTurnModel;
+#[cfg(feature = "schmidt-turn")]
+use schmidt_turn::SchmidtTurnState;
+
 /// Maximum common factor: prior21 + IMU6 + four Gauss nodes*latent7 + receiver6
 /// + constraint4. None of these temporary noise coordinates are filter states.
 pub const FACTOR_COLUMNS: usize = 65;
@@ -229,6 +240,8 @@ pub struct NavigationFilter {
     state: NominalState,
     covariance: DenseCovariance,
     pending_covariance: Option<PendingCovariance>,
+    #[cfg(feature = "schmidt-turn")]
+    schmidt_turn: Option<SchmidtTurnState>,
     epoch_s: f64,
     phase: Phase,
     last_gnss_stamp_s: Option<f64>,
@@ -285,6 +298,8 @@ impl NavigationFilter {
             state,
             covariance,
             pending_covariance: None,
+            #[cfg(feature = "schmidt-turn")]
+            schmidt_turn: config.schmidt_turn.map(SchmidtTurnState::new),
             epoch_s,
             phase: Phase::CoarseAlignment,
             last_gnss_stamp_s: None,
@@ -444,8 +459,22 @@ impl NavigationFilter {
             }
             if batch.apertures == stride {
                 let mut candidate_covariance = DenseCovariance(Matrix::zeros());
+                #[cfg(feature = "schmidt-turn")]
+                let prediction = batch.prediction()?;
+                #[cfg(feature = "schmidt-turn")]
+                self.flush_covariance_prediction(&prediction, &mut candidate_covariance)?;
+                #[cfg(not(feature = "schmidt-turn"))]
                 self.flush_covariance(&batch, &mut candidate_covariance)?;
+                #[cfg(feature = "schmidt-turn")]
+                let schmidt_candidate = self
+                    .schmidt_turn
+                    .map(|state| state.forecast(&prediction))
+                    .transpose()?;
                 self.covariance = candidate_covariance;
+                #[cfg(feature = "schmidt-turn")]
+                {
+                    self.schmidt_turn = schmidt_candidate;
+                }
                 self.pending_covariance = None;
             } else {
                 self.pending_covariance = Some(batch);
@@ -465,9 +494,22 @@ impl NavigationFilter {
         // Materialize any preceding unobserved batch before conditioning the
         // current physical aperture. Hold both as local candidates until commit.
         let mut forecast;
+        #[cfg(feature = "schmidt-turn")]
+        let mut schmidt_candidate = self.schmidt_turn;
         let prior = if let Some(batch) = &self.pending_covariance {
             forecast = DenseCovariance(Matrix::zeros());
+            #[cfg(feature = "schmidt-turn")]
+            let prediction = batch.prediction()?;
+            #[cfg(feature = "schmidt-turn")]
+            self.flush_covariance_prediction(&prediction, &mut forecast)?;
+            #[cfg(not(feature = "schmidt-turn"))]
             self.flush_covariance(batch, &mut forecast)?;
+            #[cfg(feature = "schmidt-turn")]
+            {
+                schmidt_candidate = schmidt_candidate
+                    .map(|state| state.forecast(&prediction))
+                    .transpose()?;
+            }
             &forecast
         } else {
             &self.covariance
@@ -476,6 +518,34 @@ impl NavigationFilter {
         // introducing additional matrix-sized locals on the embedded stack.
         let prediction_storage = Prediction::new(&self.state, interval.input, dt);
         let prediction = prediction_storage.as_ref().map_err(|error| *error)?;
+        #[cfg(feature = "schmidt-turn")]
+        let correction_storage = {
+            let direct_axis = schmidt_candidate
+                .as_ref()
+                .filter(|state| state.needs_direct_moments(observations));
+            if observations.gnss.is_some() {
+                self.condition_with_capacity::<FACTOR_COLUMNS>(
+                    prior,
+                    prediction,
+                    observations,
+                    gnss_epoch_offset,
+                    measured_aperture_s,
+                    valid_duration,
+                    direct_axis,
+                )
+            } else {
+                self.condition_with_capacity::<IMU_FACTOR_COLUMNS>(
+                    prior,
+                    prediction,
+                    observations,
+                    None,
+                    measured_aperture_s,
+                    valid_duration,
+                    direct_axis,
+                )
+            }
+        };
+        #[cfg(not(feature = "schmidt-turn"))]
         let correction_storage = self.condition(
             prior,
             prediction,
@@ -485,10 +555,22 @@ impl NavigationFilter {
             valid_duration,
         );
         let correction = correction_storage.as_ref().map_err(|error| *error)?;
+        #[cfg(feature = "schmidt-turn")]
+        if let Some(state) = &mut schmidt_candidate {
+            if let Some(cross) = &correction.turn_axis_cross {
+                state.update_axis_cross(cross);
+            } else {
+                *state = state.forecast(prediction)?;
+            }
+        }
         let candidate = prediction.end.inject(&correction.estimate.delta)?;
         // Commit only after all state and factor calculations succeed.
         self.state = candidate;
         self.covariance = correction.estimate.covariance;
+        #[cfg(feature = "schmidt-turn")]
+        {
+            self.schmidt_turn = schmidt_candidate;
+        }
         self.pending_covariance = None;
         self.epoch_s = interval.end_s;
         self.intervals_since_pseudo = if pseudo_due { 0 } else { intervals };
@@ -511,17 +593,28 @@ impl NavigationFilter {
         candidate: &mut DenseCovariance,
     ) -> Result<(), FilterError> {
         let prediction = batch.prediction()?;
+        self.flush_covariance_prediction(&prediction, candidate)
+    }
+
+    #[cfg_attr(feature = "diagnostic-innovations", inline(never))]
+    #[cfg_attr(not(feature = "diagnostic-innovations"), inline(always))]
+    fn flush_covariance_prediction(
+        &self,
+        prediction: &Prediction,
+        candidate: &mut DenseCovariance,
+    ) -> Result<(), FilterError> {
         let white = self.config.noise.imu.factor();
         let mut factor = Factor::<21, FORECAST_FACTOR_COLUMNS>::zero();
         prediction.forecast_factors(&white, &mut factor);
-        scale_sample_noise(&mut factor, 1.0 / batch.duration.sqrt());
+        scale_sample_noise(&mut factor, 1.0 / prediction.dt.sqrt());
         let midpoint = prediction.state_at(prediction.dt * 0.5)?;
-        let latent = LatentQuadrature::new(&prediction, &midpoint, &self.config, None);
+        let latent = LatentQuadrature::new(prediction, &midpoint, &self.config, None);
         latent.fill_error(prediction.dt, &mut factor);
         write_forecast(&self.covariance, &factor, 27 + latent.columns(), candidate)?;
         Ok(())
     }
 
+    #[cfg(any(test, not(feature = "schmidt-turn")))]
     fn condition(
         &self,
         covariance: &DenseCovariance,
@@ -539,6 +632,8 @@ impl NavigationFilter {
                 gnss_epoch_offset,
                 measured_aperture_s,
                 pseudo_valid_duration_s,
+                #[cfg(feature = "schmidt-turn")]
+                None,
             )
         } else {
             self.condition_with_capacity::<IMU_FACTOR_COLUMNS>(
@@ -548,12 +643,15 @@ impl NavigationFilter {
                 None,
                 measured_aperture_s,
                 pseudo_valid_duration_s,
+                #[cfg(feature = "schmidt-turn")]
+                None,
             )
         }
     }
 
     // Keep the larger receiver source factor out of the common IMU stack.
     #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
     fn condition_with_capacity<const C: usize>(
         &self,
         covariance: &DenseCovariance,
@@ -562,7 +660,10 @@ impl NavigationFilter {
         gnss_epoch_offset: Option<f32>,
         measured_aperture_s: f32,
         pseudo_valid_duration_s: [f32; 2],
+        #[cfg(feature = "schmidt-turn")] direct_axis: Option<&SchmidtTurnState>,
     ) -> Result<DenseCorrection, FilterError> {
+        #[cfg(feature = "schmidt-turn")]
+        let axis_moments;
         let mut update =
             DenseConditioner::<C>::new(self.config.calibration.considered(), covariance);
         let white = self.config.noise.imu.factor();
@@ -570,6 +671,13 @@ impl NavigationFilter {
         prediction.forecast_factors(&white, &mut update.error);
         scale_sample_noise(&mut update.error, mean_scale);
         let midpoint = prediction.state_at(prediction.dt * 0.5)?;
+        #[cfg(feature = "schmidt-turn")]
+        {
+            axis_moments = direct_axis.map(|state| {
+                state.direct_moments(prediction, &midpoint, observations.constraints.gyro_turn)
+            });
+            update.turn_axis = axis_moments.as_ref();
+        }
         let latent = LatentQuadrature::new(prediction, &midpoint, &self.config, gnss_epoch_offset);
         latent.fill_error(prediction.dt, &mut update.error);
         let rear_column = 27 + latent.columns();
@@ -1373,6 +1481,8 @@ mod tests {
                     None,
                     0.01,
                     [0.01; 2],
+                    #[cfg(feature = "schmidt-turn")]
+                    None,
                 )
                 .unwrap();
             assert_eq!(small.estimate.delta, full.estimate.delta);

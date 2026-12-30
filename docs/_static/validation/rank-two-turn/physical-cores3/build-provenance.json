@@ -1,0 +1,29 @@
+{
+  "nxrs_commit": "34f86ad9b841a770ff0ea64637d1c7b7245fe0aa",
+  "nuttx_commit": "4268617f28ad0ed7e900a081ea1b33c9347458b3",
+  "nuttx_apps_commit": "3c772ea35b9245972e18999828f7b533e6fc57cc",
+  "rustc_commit": "860c29730837cf4d09ed05567438603730388d2a",
+  "xtensa_gcc": "16.2.0",
+  "clock_mhz": 240,
+  "cores": 2,
+  "firmware": {
+    "main": {
+      "fusion_commit": "872cf7a6c621ad7a426fcd449601a65c196cf994",
+      "image_bytes": 2198984,
+      "image_sha256": "dcb7150ef3081a3e090f900aa1c750b525c6868f86f38cc81b099dfde441c826",
+      "resolved_config_sha256": "555cf6533c97c79bbf86ead30bbe80d0052bc3ef6c8d27a82497462af34e8d47",
+      "elf_text_bytes": 1326081,
+      "elf_data_bytes": 845396,
+      "feature_schmidt_turn": false
+    },
+    "rank2": {
+      "fusion_commit": "62b3bc76b9cb06a6c082456abef21c372d2239e9",
+      "image_bytes": 2199008,
+      "image_sha256": "b60087cb14ef64cdc0649f3a720e034e7f898beca384155185853ddcf81d77c6",
+      "resolved_config_sha256": "555cf6533c97c79bbf86ead30bbe80d0052bc3ef6c8d27a82497462af34e8d47",
+      "elf_text_bytes": 1341253,
+      "elf_data_bytes": 845420,
+      "feature_schmidt_turn": true
+    }
+  }
+}

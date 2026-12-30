@@ -1,0 +1,17 @@
+CoreS3 Motion Tracker matched runtime comparison (2026-12-29)
+
+Check out the NXRS, NuttX, apps and toolchain revisions in build-provenance.json. The device uses the 240 MHz dual-core ESP32-S3 Motion Tracker dual-IMU deployment. Apply candidate-nxrs.patch for the rank-two build. For the main build use the same diagnostics profile, pin sensor_fusion and its Cargo.lock entry to the main fusion revision in build-provenance.json, keep features = ["std"], and leave both estimator configurations at the NXRS defaults.
+
+Generate the fixture from the recorded fusion repository:
+  python3 tools/prepare-sensor-playback.py --source /path/to/imu_gnss_fusion --output /path/to/lab/outage.bin --window 1330 1570
+Confirm the fixture digest in fixture.json. Make an overlay next to the fixture:
+  [playback]
+  dataset = "outage.bin"
+
+Build both images with the same NXRS toolchain and command:
+  cargo +1.100.0 nxrs build motion_tracker-m5stack_cores3_dual_imu --out /path/to/lab/firmware --overlay /path/to/lab/outage.toml --features probe --kconfig-enable SCHED_CRITMONITOR --kconfig-set SCHED_CRITMONITOR_MAXTIME_THREAD=0 --kconfig-enable SYSTEM_STACKMONITOR --kconfig-disable NSH_DISABLEBG --kconfig-set LINE_MAX=256 --kconfig-set NSH_MAXARGUMENTS=14
+Verify ABI and compare resolved.config and image digests against build-provenance.json.
+
+Measure on the same physical device. Back up and verify the original entire flash, verify each test image after writing, and restore/verify the original complete flash after the comparison. At the native NSH prompt:
+  motion_tracker --frames 1050 --interval-ms 200 &
+Find the fusion-service, motion_tracker and two Idle_Task PIDs using ps. Sample cumulative CPU seconds from the last comma-separated counter in /proc/<pid>/critmon about every 9 seconds, recording the host-monotonic time at the middle of the command, and the fusion worker's StackSize/StackUsed from /proc/<pid>/stack. Interpolate each CPU counter to the same 105–200 s app-relative measurement interval. One-core duty is 100 times delta CPU seconds divided by delta elapsed seconds; total target utilization is 100 minus the mean of the two idle duties. Drain the RAM log with cat /dev/kmsg during measurement and through joined shutdown to collect lane health and the probe timing/late-delivery summary. Do not enable continuous USB sensor export or the stack monitor daemon for this comparison. Stop the app via its frame limit, which covers the 59-second source outage and GNSS return. Use the largest observed stack high-water mark across the run.

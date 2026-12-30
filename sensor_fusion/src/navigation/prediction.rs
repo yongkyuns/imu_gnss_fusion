@@ -231,6 +231,22 @@ impl Prediction {
         self.dynamic.transition()
     }
 
+    /// Propagate a rectangular covariance through the stored sparse transition
+    /// without materializing a second 21-by-21 matrix.
+    #[cfg(feature = "schmidt-turn")]
+    pub(crate) fn propagate_cross<const C: usize>(
+        &self,
+        cross: &impl stack_algebra::MatrixRead<21, C, f32>,
+    ) -> Matrix<21, C> {
+        let mut propagated = Matrix::<21, C>::zeros();
+        self.dynamic.write_transition(|row, column, value| {
+            for axis in 0..C {
+                propagated[(row, axis)] += value * cross.get(column, axis).unwrap();
+            }
+        });
+        propagated
+    }
+
     /// Full sampled-input Jacobian, materialized for inspection.
     pub fn input_jacobian(&self) -> InputJacobian {
         self.dynamic.input_jacobian()

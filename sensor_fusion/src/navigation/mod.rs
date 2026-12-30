@@ -9,6 +9,8 @@ pub mod covariance;
 mod dense;
 pub mod estimation;
 mod filter;
+#[cfg(feature = "schmidt-turn")]
+pub use filter::SchmidtTurnModel;
 pub mod geodetic;
 pub mod initialization;
 pub mod measurement;
