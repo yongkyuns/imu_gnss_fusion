@@ -369,8 +369,8 @@ motion can create temporally correlated transverse angular rates. The optional
 `schmidt-turn` feature models two considered, zero-mean turn-axis errors while
 retaining the 21 navigation coordinates. Select `Config::rank_two_turn_baseline()`
 explicitly. `Config::default()` retains the independent white gyro-turn model.
-The [qualification results](../development/covariance-results.md#compact-rank-two-gyro-turn-observation-2026-12-29)
-describe the fitted profile and remaining limitations.
+See the [qualification report](../development/covariance-results.md#compact-rank-two-gyro-turn-observation-2026-12-29)
+for supporting evidence.
 
 Let $a_i$, $i\in\{1,2\}$, be the small transverse-to-axial angular-rate
 disturbances in the car-forward and car-right gyro-turn rows. The considered
@@ -451,7 +451,7 @@ total duration. The implementation evaluates the aperture moments and the two
 cross-covariance columns without expanding the main covariance to a dense
 23-coordinate filter.
 
-The explicit reduced-Y profile uses the following independent gyro-turn
+The explicit rank-two profile uses the following independent gyro-turn
 white intensities and OU parameters:
 
 | Car axis | White intensity (rad²/s) | $\sigma_{a,i}$ (rad) | $T_{a,i}$ (s) |
@@ -459,10 +459,12 @@ white intensities and OU parameters:
 | Forward (X) | $1.19604365\times10^{-5}$ | 0.04911165 | 0.4227031 |
 | Right (Y) | $1.6878051\times10^{-5}$ | 0.043211564 | 1.0290558 |
 
-The fit is selection-conditioned at native 10 Hz constraint cadence. A fixed
-bank can produce a persistent axis ambiguity outside the stationary,
-finite-correlation model. Qualification does not demonstrate correct covariance
-under all road motions or at every constraint rate.
+The profile retains one constraint opportunity per ten consumed IMU intervals
+(10 Hz at 100 Hz IMU input). Its disturbance likelihood assumes stationary,
+finite temporal correlation of the transverse-to-axial rate ratio. A persistent
+bank is confounded with mounting tilt and remains unobservable from gyro-turn
+observations alone. Transient pitch motion may violate the stationary likelihood.
+Covariance consistency depends on the motion envelope and constraint cadence.
 
 ## Joint correction
 

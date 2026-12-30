@@ -859,7 +859,7 @@ $\delta\m h_N=\m E_N(\delta\hat{\m v}_I^c-
  &\m D_{N,\nu_\omega}&=-\m E_N\sk{\m r_R^c}\Cms .
  \label{eq:rearNHCH}
 \end{align}
-Thus the rear-axle constraint now uses the current gyro directly. Its gyro
+The rear-axle constraint uses the current gyro directly. Its gyro
 noise is shared with antenna velocity, turn observations and prediction.
 
 \subsection{Gyro-turn constraint for mounting tilt}
@@ -1255,7 +1255,7 @@ the rank-two contributions to its dense conditioner. It updates the two
 cross-covariance columns using the same scalar gains and rotation-coordinate
 reset as the 21-state correction.
 
-\paragraph{Explicit reduced-Y profile.}
+\paragraph{Explicit rank-two profile.}
 The library's default configuration uses the independent white gyro-turn
 likelihood. With the optional feature enabled, explicitly select the compact
 model using the following configuration and parameters:
@@ -1270,13 +1270,13 @@ Right (Y) & $1.6878051\times10^{-5}$ & 0.043211564 & 1.0290558\\
 \bottomrule
 \end{tabular}
 \end{center}
-This profile was fitted to admitted raw apertures at native 10 Hz constraints
-and evaluated on synthetic and recorded motion. The finite stationary
-correlation model addresses temporal correlation within the assumed motion
-population. A persistent bank is confounded with mounting tilt and remains
-outside the identifiable model under gyro-turn observations alone. Qualification
-found remaining transient pitch and fixed-bank covariance errors; the considered
-axis model does not guarantee calibrated covariance for every driving condition.
+The profile retains one constraint opportunity per ten consumed IMU
+intervals (10 Hz at 100 Hz IMU input). Its disturbance likelihood assumes
+stationary, finite temporal correlation of the transverse-to-axial rate
+ratio. A persistent bank is confounded with mounting tilt and remains
+unobservable from gyro-turn observations alone. Transient pitch motion may
+violate the stationary likelihood. Covariance consistency depends on the
+motion envelope and constraint cadence.
 
 \subsection{Accepted joint update}
 \label{sec:jointupdate}
@@ -1985,7 +1985,7 @@ navigation--bias and observation cross-covariances.
 The instantaneous observation Jacobians retain their structure and are
 evaluated at the changed nominal trajectory. The joint gain retains all
 accepted observation information and state cross-covariances.
-For a held raw gyro input the compensated rate now satisfies
+For a held raw gyro input the compensated rate in this model satisfies
 \begin{equation}
  \dot{\hat{\bw}}_{is}=\dot{\hat{\m b}}_\omega ,
  \label{eq:gmratederivative}

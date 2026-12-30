@@ -48,7 +48,7 @@ deployment. The [noise-profile report](development/recorded-noise-profile.md)
 records the baseline measurements and their limits.
 
 The optional `schmidt-turn` feature exposes `Config::rank_two_turn_baseline()`
-as an explicit reduced-Y replay/deployment profile. `Config::default()` leaves
+as an explicit rank-two replay/deployment profile. `Config::default()` leaves
 this model inactive. See the [formulation](algorithms/navigation-filter.md#considered-turn-axis-correlation)
 and [qualification results](development/covariance-results.md#compact-rank-two-gyro-turn-observation-2026-12-29)
 for the likelihood parameters, supported cadence and limitations.
