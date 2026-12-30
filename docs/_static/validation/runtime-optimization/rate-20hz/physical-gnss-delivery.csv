@@ -1,0 +1,7 @@
+mode,lane,measurement,count,min_us,mean_us,max_us,buckets
+optimized-rank2-20,1,capture_age_at_submit,309,1369,1942,5087,"309, 0, 0, 0, 0, 0, 0"
+optimized-rank2-20,1,inbox_age,309,222,4340,84872,"301, 6, 2, 0, 0, 0, 0"
+optimized-rank2-20,1,latest_imu_lag,5,39,405,996,"5, 0, 0, 0, 0, 0, 0"
+optimized-rank2-20,2,capture_age_at_submit,309,1369,1942,5087,"309, 0, 0, 0, 0, 0, 0"
+optimized-rank2-20,2,inbox_age,309,471,4626,85079,"301, 6, 2, 0, 0, 0, 0"
+optimized-rank2-20,2,latest_imu_lag,5,160,788,2249,"5, 0, 0, 0, 0, 0, 0"

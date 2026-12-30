@@ -198,6 +198,10 @@ impl Config {
     /// Select this configuration explicitly at the deployment entry point.
     pub fn rank_two_turn_baseline() -> Self {
         let mut config = Self::default();
+        // At the native 10 Hz pseudo cadence, accumulate the nine preceding
+        // prediction-only apertures before the current aided aperture.
+        // The physical batch-duration cap and early receiver flush still apply.
+        config.filter.covariance_stride = core::num::NonZeroU16::new(9).unwrap();
         config.filter.noise.gyro_turn =
             SpectralDensity::diagonal(vector![1.19604365e-5; 1.6878051e-5])
                 .expect("positive fitted turn white intensity");

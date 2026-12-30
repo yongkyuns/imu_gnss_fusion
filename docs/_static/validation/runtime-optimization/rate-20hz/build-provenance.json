@@ -1,0 +1,20 @@
+{
+  "candidate_commit": "da14f6526681be2cf78c960fbdaf603b9cec6250",
+  "baseline_fusion_commit": "62b3bc76b9cb06a6c082456abef21c372d2239e9",
+  "nxrs_commit": "34f86ad9b841a770ff0ea64637d1c7b7245fe0aa",
+  "nuttx_commit": "4268617f28ad0ed7e900a081ea1b33c9347458b3",
+  "nuttx_apps_commit": "3c772ea35b9245972e18999828f7b533e6fc57cc",
+  "baseline_image_sha256": "bfbe447976d05f0cd481fdfb0433b539c1436ad55e99f5bb269beb9bae9a4b5f",
+  "candidate_image_sha256": "28f1b7093bcb596b1a322f58c4b09d7e307b9a885745cc1539d069e358d87302",
+  "candidate_image_bytes": 2199024,
+  "resolved_config_sha256": "555cf6533c97c79bbf86ead30bbe80d0052bc3ef6c8d27a82497462af34e8d47",
+  "fixture_sha256": "4bface2f2f7fccfe741bfc0a2c025f1c25324ef1f5bd066c4a1f0c30c7dd818c",
+  "nominal_imu_rate_hz": 100,
+  "nominal_nhc_rate_hz": 20,
+  "nominal_gyro_turn_rate_hz": 20,
+  "baseline_covariance_stride": 5,
+  "candidate_covariance_stride": 9,
+  "pseudo_measurement_stride": 5,
+  "probe_abi_compatible": true,
+  "reference_report_commit": "5774a6694bb940caa9b9e4285ae2476b9f147802"
+}

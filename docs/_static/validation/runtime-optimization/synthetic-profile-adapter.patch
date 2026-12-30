@@ -1,0 +1,17 @@
+diff --git a/tools/src/eval/consistency.rs b/tools/src/eval/consistency.rs
+index 43e1bdb..0c38761 100644
+--- a/tools/src/eval/consistency.rs
++++ b/tools/src/eval/consistency.rs
+@@ -439,7 +439,11 @@ fn nominal_imu_white_intensity() -> [f64; 6] {
+ }
+
+ fn filter_config(scenario: Scenario, settings: &ConsistencyConfig) -> Result<FilterConfig> {
+-    let mut config = sensor_fusion::Config::default().filter;
++    let mut config = if std::env::var_os("RUNTIME_OPT_RANK2").is_some() {
++        sensor_fusion::Config::rank_two_turn_baseline().filter
++    } else {
++        sensor_fusion::Config::default().filter
++    };
+     let scale = settings.assumed_imu_noise_scale;
+     config.calibration.antenna_height = settings.estimate_antenna_height;
+     config.noise.imu = SpectralDensity::diagonal(Vector::from_array(

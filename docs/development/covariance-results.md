@@ -444,3 +444,156 @@ Evidence: [20 Hz summary](../_static/validation/rank-two-turn/physical-cores3/ra
 [build provenance](../_static/validation/rank-two-turn/physical-cores3/rate-20hz/build-provenance.json),
 [10 Hz baseline](../_static/validation/rank-two-turn/physical-cores3/physical-summary.csv),
 [full-flash restoration receipt](../_static/validation/rank-two-turn/physical-cores3/rate-20hz/restore.json).
+
+### Runtime fast path and covariance batching (2026-12-29)
+
+The physical attribution of the 21-state filter shows repeated covariance
+materialization at the 10 Hz pseudo cadence. The optimized implementation
+specializes prediction-only mechanization to skip the gravity gradient and
+rotation derivative, omits the zero state correction after validated nominal
+propagation, and evaluates the instantaneous turn rate only when the
+previous completed turn window qualifies. These changes preserve the
+existing nominal dynamics, error model, measurement ordering, gating and
+noise. The rank-two profile sets the covariance stride to nine so that the
+prediction-only apertures before the tenth, aided aperture form a single
+batch when GNSS admission and the existing physical interval limit permit.
+Ordinary `Config::default()` retains stride five. The larger rank-two batch
+uses the existing averaged-aperture approximation and does change the
+approximation interval. At 20 or 50 Hz scheduled pseudo observations already
+limit the eligible support, so the longer stride rarely changes the work.
+
+#### Recorded and synthetic validation
+
+Eight matched garage-segment comparisons across white/rank-two profiles,
+10/20 Hz and strides five/nine reproduce the earlier sampled states,
+terminal covariance, and accepted measurement counts byte-for-byte under
+the exact-path changes at equal strides. In 36 full recorded lane/rate
+comparisons (both IMUs in six drives at 10/20/50 Hz), all exact-path traces,
+terminal covariance, terminal health and accepted/present block counts are
+identical. At stride nine, all 36 health and acceptance outcomes still match.
+The largest position separation at 10 Hz is 0.40 m on the already degraded
+Drive 6 primary lane (42.6 m combined predicted position sigma at that
+point). All other recorded lanes separate by at most 1.81 cm. The matched
+garage outage segment separates by at most 2 mm for the rank-two profile.
+These are relative separations from the earlier implementation. The raw
+recordings have no independently trusted absolute position reference.
+
+An alternating host benchmark of the garage fixture over the common
+105–200 s source interval gives these median elapsed times for a single
+rank-two estimator (28 measured repetitions per setting).
+
+| Nominal pseudo rate | Original stride 5 | Exact-path stride 5 | Optimized stride 9 |
+| ---: | ---: | ---: | ---: |
+| 10 Hz | 6.784 ms | 6.476 ms | 5.124 ms |
+| 20 Hz | 9.309 ms | 9.006 ms | 9.021 ms |
+
+The host 10 Hz reduction is 24.5% overall. At 20 Hz the longer stride
+brings essentially no extra gain because observations already flush the
+short batch. Host timing measures estimator computation and does not
+establish native target CPU cost.
+
+On the merged implementation's known-prior suite, 4,800 complete paired
+simulations at 10/20/50 Hz retain zero failures and timing rejections. The
+largest pointwise marginal coverage difference over all 21 states is one
+percentage point, and the largest normalized joint NEES difference is
+0.0081. An additional 5,400 runs using the established reduced-Y rank-two
+road-study implementation isolate the batching approximation alone on nine
+road/outage motions, including pitch, roll, heave, bumps and reverse parking.
+At 150 s the nine-motion pooled results are as follows. Existing transient
+undercoverage remains a separate model-fidelity issue.
+
+| NHC rate | Mean NEES/21, stride 5 → 9 | Mean horizontal/down RMSE, stride 5 → 9 (m) | Marginals below 92% at 150 s |
+| ---: | ---: | ---: | ---: |
+| 10 Hz | 0.51657 → 0.51681 | 1.00391/0.81273 → 1.00378/0.81264 | 0 → 0 |
+| 20 Hz | 0.52344 → 0.52344 | 1.00382/0.77641 → 1.00382/0.77641 | 0 → 0 |
+| 50 Hz | 0.54508 → 0.54508 | 1.00770/0.76639 → 1.00770/0.76639 | 0 → 0 |
+
+Both ordinary and rank-two library test suites, focused Clippy with
+warnings denied, and Cortex-M4F no-std/portable-math checking passed.
+
+#### Physical CoreS3 qualification
+
+The optimized rank-two image was measured on the same physical dual-core
+CoreS3 as the previous 10 Hz rank-two comparison. NXRS `34f86ad9`, target
+profile, resolved NuttX configuration, toolchain, 240-second raw parking-garage
+fixture, and native timing probe were matched. Both runs used 1050 Motion
+Tracker frames at 200 ms, with CPU duty from native execution counters over
+the common 105–200 s post-initialization window. Both lanes execute the
+optimized explicit rank-two profile with covariance stride nine. The earlier
+10 Hz control uses stride five. Continuous USB sensor export was disabled.
+
+| Measurement | Merged rank two | Optimized rank two |
+| --- | ---: | ---: |
+| Fusion worker CPU duty (one core) | 56.57% | 51.65% |
+| Total busy CPU (two-core capacity) | 46.43% | 42.84% |
+| Peak fusion stack used / 61,216 B | 50,992 B | 50,784 B |
+| Fusion stack headroom | 16.70% | 17.04% |
+| Mean / maximum IMU processing time | 1.398 / 60.198 ms | 1.251 / 49.899 ms |
+| IMU operations ≥15 ms | 805 / 42,368 | 376 / 42,268 |
+| Mean / maximum capture age | 6.103 / 116.562 ms | 5.424 / 111.130 ms |
+| GNSS lane operations | 618 | 616 |
+| Late GNSS rejections / continuity resets | 0 / 0 | 0 / 0 |
+| Lane gaps and rejected observations | 0 | 0 |
+| Final active health, both lanes | Running | Running |
+
+The optimized profile saves 4.92 percentage points of one core (8.7%
+relative) and 3.59 percentage points of total CPU capacity. The rate of
+IMU operations at least 15 ms falls from 1.90% to 0.89%. The small count
+difference reflects the frame-limited application's slightly different
+stop time. Both runs traverse the same complete outage and GNSS return.
+The stack reservation is unchanged, and the measured headroom still falls
+below the NXRS 20% warning threshold while exceeding its 15% minimum.
+The entire original flash image was restored and verified. The candidate
+has measured benefits at the native 10 Hz rate. Physical 20/50 Hz and
+concurrent live/export workloads remain unqualified.
+
+Evidence: [paired physical summary](../_static/validation/runtime-optimization/physical-paired-summary.csv),
+[CPU samples](../_static/validation/runtime-optimization/worker-cpu-samples.csv),
+[operation timing](../_static/validation/runtime-optimization/physical-timing.csv),
+[host timings](../_static/validation/runtime-optimization/host-benchmark.csv),
+[recorded comparisons](../_static/validation/runtime-optimization/recorded-comparison.csv),
+[garage comparison](../_static/validation/runtime-optimization/garage-comparison.csv),
+[merged synthetic summary](../_static/validation/runtime-optimization/merged-synthetic-summary.csv),
+[all 21 merged-state results](../_static/validation/runtime-optimization/merged-all-state-comparison.csv.gz),
+[road-study summary](../_static/validation/runtime-optimization/road-study-summary.csv),
+[all 21 road-state results](../_static/validation/runtime-optimization/road-study-all-state-comparison.csv.gz),
+[build provenance](../_static/validation/runtime-optimization/build-provenance.json),
+[reproduction steps](../_static/validation/runtime-optimization/reproduction.txt),
+[full-flash restoration receipt](../_static/validation/runtime-optimization/restore.json).
+
+#### Optimized 20 Hz CoreS3 follow-up
+
+The same physical device, NXRS build, recorded fixture, native probe and
+105–200 s post-initialization CPU window were reused with both estimators'
+`pseudo_measurement_stride=5`. This changes the nominal rear NHC and
+eligible gyro-turn rates together to 20 Hz. The candidate retains stride
+nine; the earlier 20 Hz control uses stride five. Both run the same
+frame-limited Motion Tracker workload through the GNSS outage and return.
+
+| Measurement | Original 20 Hz | Optimized 20 Hz |
+| --- | ---: | ---: |
+| Fusion worker CPU duty (one core) | 67.94% | 64.94% |
+| Total busy CPU (two-core capacity) | 53.75% | 51.53% |
+| Fusion stack headroom | 16.70% | 17.04% |
+| Mean / maximum IMU processing time | 1.755 / 78.966 ms | 1.677 / 54.867 ms |
+| IMU operations ≥15 ms | 954 / 42,370 | 936 / 42,320 |
+| Mean / maximum capture age | 8.155 / 126.044 ms | 7.411 / 104.832 ms |
+| GNSS lane operations | 618 | 618 |
+| Late GNSS rejections / continuity resets | 0 / 0 | 0 / 0 |
+| Lane gaps and rejected observations | 0 | 0 |
+| Final active health, both lanes | Running | Running |
+
+The worker saves 3.00 percentage points (4.41% relative). The smaller gain
+at 20 Hz agrees with the host comparison because the longer covariance
+batch has little opportunity to accumulate past each fifth-sample aided
+epoch. The optimized dual-lane worker consumes 32.47% of total device CPU
+capacity, or approximately 32.47% of one core per lane on average. The
+standalone single-lane worker was not independently measured. Both runs
+pass the minimum stack headroom and continuity checks with the existing
+stack warning below 20%. Original full flash restoration was verified.
+
+Evidence: [physical comparison](../_static/validation/runtime-optimization/rate-20hz/physical-paired-summary.csv),
+[operation timing](../_static/validation/runtime-optimization/rate-20hz/physical-timing.csv),
+[CPU samples](../_static/validation/runtime-optimization/rate-20hz/worker-cpu-samples.csv),
+[build provenance](../_static/validation/runtime-optimization/rate-20hz/build-provenance.json),
+[full-flash restoration receipt](../_static/validation/runtime-optimization/rate-20hz/restore.json).

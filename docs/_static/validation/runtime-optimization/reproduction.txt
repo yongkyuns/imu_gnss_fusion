@@ -1,0 +1,61 @@
+Runtime optimization reproduction
+
+Base: merged rank-two PR #35 commit 14fe8bc3e4c9a15185df90026b6a2e3dc8259cb7.
+Exact-path candidate: 69a6262. Nine-sample default rank-two batch: 579432e.
+
+Use the identical CoreS3 fixture and matched build command in
+../rank-two-turn/physical-cores3/reproduction.txt. The physical candidate
+uses the same candidate NXRS patch, toolchain and config, with sensor_fusion
+pointing at the optimized checkout as a local path and the prior git source
+line removed from its Cargo.lock entry. No explicit pseudo-rate or
+covariance-stride override is required in NXRS. The rank-two profile itself
+selects stride nine. Run Motion Tracker for 1050 200 ms frames and collect
+the same native CPU and stack counters with the complete backup/restore
+procedure. The resolved configuration and fixture digest must match the
+prior 10 Hz run.
+
+Host benchmark: build recorded-benchmark.rs as an independent release
+binary against each source checkout with schmidt-turn enabled, opt-level 3,
+fat LTO, panic abort, codegen-units 1. Run
+  runtime-study outage.bin rank2 COVARIANCE_STRIDE PSEUDO_STRIDE [TRACE_FILE]
+with stride 5/9, pseudo stride 10/5. Alternate the two builds in both orders,
+collect seven elapsed samples per invocation and four repetitions. This
+harness reports timing over source seconds 105–200 and uses the firmware's
+scalar receiver accuracy mapping and strict timestamp admission.
+
+For all recorded lanes, copy recorded-replay.rs into tools/examples/ as
+runtime_opt_recorded.rs in both checkouts, then build with
+  cargo build --release -p fusion_tools --example runtime_opt_recorded
+Run with DATASET_DIRECTORY OUTPUT_CSV RATE_HZ COVARIANCE_STRIDE for every
+primary and secondary lane of drives 1–6 at 10, 20 and 50 Hz; baseline stride
+5, candidate strides 5 and 9. Compare sample files, terminal covariance,
+health and accepted/present counts. Raw recorded position files are private;
+this report preserves the relative comparisons only.
+
+For the merged known-prior synthetic suite, temporarily apply
+synthetic-profile-adapter.patch in the candidate checkout and copy
+consistency-harness.rs to tools/examples/runtime_opt_consistency.rs. Build
+with cargo build --release -p fusion_tools --example runtime_opt_consistency.
+Run with OUTPUT_DIRECTORY COVARIANCE_STRIDE PSEUDO_STRIDE RUNS. Use
+RUNTIME_OPT_RANK2=1 for rank two, omitted for ordinary filter. Use 100 runs,
+seed 32001, stride 5/9, pseudo stride 10/5/2 for rank two and 10 for ordinary.
+Revert the diagnostic adapter and remove the temporary example afterwards.
+
+The independent road-study check uses the existing study visualizer and
+accepted10-fit model from the rank2-weaker-y study, as identified by hashes
+in build-provenance.json. Refer to that study's documented synthetic command:
+choose short and road groups, 100 seeds, 96201 start, pseudo stride 10/5/2,
+replace covariance stride 5 with 9 for the candidate, keep every other
+parameter unchanged. This experiment isolates the batching approximation
+in the richer study implementation.
+
+20 Hz follow-up: use the same optimized source and build, but set
+estimator.filter.pseudo_measurement_stride = NonZeroU16::new(5).unwrap()
+for both Motion Tracker estimator configs. Retain the profile's covariance
+stride nine. The reusable measure-cores3.py accepts --root (a directory
+containing image/nuttx.bin, resolved.config and abi-report.json), --identity
+(the prior identified CoreS3 flash_id receipt), --config-sha256 and --port.
+It collects native CPU, stack and RAM-log probes and restores the original
+full flash. Run summarize-cores3.py --root DIRECTORY --mode LABEL to
+produce the timing and CPU CSVs after shutdown. Raw flash and serial logs
+remain private. Compare with the preceding 20 Hz physical summary.

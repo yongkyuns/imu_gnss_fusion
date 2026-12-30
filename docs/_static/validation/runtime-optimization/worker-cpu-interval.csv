@@ -1,0 +1,5 @@
+mode,pid,task,window_start_s,window_end_s,cpu_s,one_core_duty_pct
+optimized-rank2,0,Idle_Task,105,200,52.73773610089327,55.51340642199292
+optimized-rank2,1,Idle_Task,105,200,55.85967489174551,58.799657780784756
+optimized-rank2,14,motion_tracker,105,200,16.837326976034028,17.723502080035818
+optimized-rank2,15,fusion-service,105,200,49.06573452548946,51.64814160577838
