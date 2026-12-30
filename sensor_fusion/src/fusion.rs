@@ -479,12 +479,13 @@ impl SensorFusion {
         // noisy instantaneous gyro value is not evidence of mounting-tilt
         // observability. This changes applicability only, never the raw inputs.
         let turn_qualified = self.turn_qualification.qualified;
-        let rate = self.estimator.as_ref().map_or(0., |f| {
-            let state = f.state();
-            let corrected = sample.gyro_radps + state.b_omega;
-            let earth_s = state.q_es.inverse() * geodetic::EARTH_RATE;
-            (state.q_cs * (corrected - earth_s)).z.abs()
-        });
+        let turn_active = turn_qualified
+            && self.estimator.as_ref().map_or(0., |f| {
+                let state = f.state();
+                let corrected = sample.gyro_radps + state.b_omega;
+                let earth_s = state.q_es.inverse() * geodetic::EARTH_RATE;
+                (state.q_cs * (corrected - earth_s)).z.abs()
+            }) >= policy.min_turn_rate_radps;
         if let (Some(filter), Some(previous)) = (self.estimator.as_ref(), self.latest_imu) {
             let duration = (sample.t_s - previous.t_s) as f32;
             if self.fault.is_none()
@@ -524,7 +525,7 @@ impl SensorFusion {
         }
         ConstraintValidity {
             rear_axle: policy.rear_axle,
-            gyro_turn: policy.gyro_turn && turn_qualified && rate >= policy.min_turn_rate_radps,
+            gyro_turn: turn_active,
         }
     }
 

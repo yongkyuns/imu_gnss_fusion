@@ -448,8 +448,7 @@ impl NavigationFilter {
                 .pending_covariance
                 .is_none_or(|batch| batch.duration + dt <= self.config.max_interval_s)
         {
-            let candidate =
-                nominal_end(&self.state, interval.input, dt)?.inject(&ErrorState::zeros())?;
+            let candidate = nominal_end(&self.state, interval.input, dt)?;
             let mut batch = self
                 .pending_covariance
                 .unwrap_or_else(|| PendingCovariance::new(self.state));

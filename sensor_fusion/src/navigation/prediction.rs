@@ -205,7 +205,7 @@ impl Prediction {
             raw_euler,
             end,
             raw_end,
-        } = mechanize(state, input, dt)?;
+        } = mechanize::<true>(state, input, dt)?;
         let mut p = Self {
             start: *state,
             euler,
@@ -502,6 +502,11 @@ impl Prediction {
 /// Effective J2 gravity (including centrifugal acceleration once) and its
 /// symmetric derivative with respect to global ECEF position.
 pub fn gravity(position: Position<Ecef>) -> (Vector3<Ecef>, Mat3) {
+    gravity_field::<true>(position)
+}
+
+#[inline]
+fn gravity_field<const LINEARIZE: bool>(position: Position<Ecef>) -> (Vector3<Ecef>, Mat3) {
     const MU: f32 = 3.986_004_4e14;
     const A: f32 = 6_378_137.;
     const J2: f32 = 1.082_629_8e-3;
@@ -520,13 +525,17 @@ pub fn gravity(position: Position<Ecef>) -> (Vector3<Ecef>, Mat3) {
         -radial_gravity * u[i] * (1. + beta * (d[i] - 5. * z * z))
             + if i < 2 { omega_squared * x[i] } else { 0. }
     });
-    let gradient = Matrix::from_fn(|i, j| {
-        let delta = if i == j { 1. } else { 0. };
-        let j2 = (d[i] - 5. * z * z) * delta + (-5. + 35. * z * z) * u[i] * u[j]
-            - 10. * z * ((if i == 2 { u[j] } else { 0. }) + (if j == 2 { u[i] } else { 0. }));
-        -gradient_scale * (delta - 3. * u[i] * u[j] + beta * j2)
-            + if i == j && i < 2 { omega_squared } else { 0. }
-    });
+    let gradient = if LINEARIZE {
+        Matrix::from_fn(|i, j| {
+            let delta = if i == j { 1. } else { 0. };
+            let j2 = (d[i] - 5. * z * z) * delta + (-5. + 35. * z * z) * u[i] * u[j]
+                - 10. * z * ((if i == 2 { u[j] } else { 0. }) + (if j == 2 { u[i] } else { 0. }));
+            -gradient_scale * (delta - 3. * u[i] * u[j] + beta * j2)
+                + if i == j && i < 2 { omega_squared } else { 0. }
+        })
+    } else {
+        Mat3::zeros()
+    };
     (Vector3::from_vector(g), gradient)
 }
 
@@ -568,8 +577,12 @@ struct DynamicsDerivative {
     w: Vector3<Sensor>,
 }
 impl DynamicsDerivative {
-    fn new(state: &NominalState, input: ImuInput) -> (Self, StoredDerivative) {
-        let (g, gamma) = gravity(state.x_e);
+    #[inline]
+    fn new<const LINEARIZE: bool>(
+        state: &NominalState,
+        input: ImuInput,
+    ) -> (Self, StoredDerivative) {
+        let (g, gamma) = gravity_field::<LINEARIZE>(state.x_e);
         let f = input.specific_force + state.b_f;
         let q = state.q_es.quaternion();
         let c = state.q_es.matrix();
@@ -577,7 +590,11 @@ impl DynamicsDerivative {
         let derivative = Self {
             gamma,
             c,
-            jc: rotation_derivative(q, f.as_vector()),
+            jc: if LINEARIZE {
+                rotation_derivative(q, f.as_vector())
+            } else {
+                Matrix::zeros()
+            },
             q,
             w,
         };
@@ -654,7 +671,11 @@ struct Mechanized {
 }
 
 #[inline]
-fn mechanize(state: &NominalState, input: ImuInput, dt: f32) -> Result<Mechanized, ModelError> {
+fn mechanize<const LINEARIZE: bool>(
+    state: &NominalState,
+    input: ImuInput,
+    dt: f32,
+) -> Result<Mechanized, ModelError> {
     state.validate()?;
     if !dt.is_finite() || dt <= 0. {
         return Err(ModelError::InvalidDuration);
@@ -662,9 +683,9 @@ fn mechanize(state: &NominalState, input: ImuInput, dt: f32) -> Result<Mechanize
     if !input.is_finite() {
         return Err(ModelError::InvalidInput);
     }
-    let (derivative_start, k0) = DynamicsDerivative::new(state, input);
+    let (derivative_start, k0) = DynamicsDerivative::new::<LINEARIZE>(state, input);
     let (euler, raw_euler) = advance(state, k0.map(|x| dt * x))?;
-    let (derivative_euler, k1) = DynamicsDerivative::new(&euler, input);
+    let (derivative_euler, k1) = DynamicsDerivative::new::<LINEARIZE>(&euler, input);
     let delta = Vector::from_fn(|i, _| 0.5 * dt * (k0[i] + k1[i]));
     let (end, raw_end) = advance(state, delta)?;
     Ok(Mechanized {
@@ -684,7 +705,7 @@ pub(crate) fn nominal_end(
     input: ImuInput,
     dt: f32,
 ) -> Result<NominalState, ModelError> {
-    Ok(mechanize(state, input, dt)?.end)
+    Ok(mechanize::<false>(state, input, dt)?.end)
 }
 
 fn advance(
@@ -716,6 +737,25 @@ fn project_dynamics(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn prediction_only_mechanization_matches_linearized_prediction() {
+        let mut values = [0.; 23];
+        values[..6].copy_from_slice(&[4_500_000., 1_000_000., 4_300_000., 10., 3., -1.]);
+        values[6..10].copy_from_slice(&[0.8, 0.2, -0.3, 0.4]);
+        values[16] = 1.;
+        let mut state = NominalState::from_array(values).unwrap();
+        for dt in [0.005, 0.01, 0.09] {
+            let input = ImuInput {
+                specific_force: Vector3::new(0.2, -0.7, -9.8),
+                angular_rate: Vector3::new(0.01, -0.03, 0.2),
+            };
+            let prediction = Prediction::new(&state, input, dt).unwrap();
+            let nominal = nominal_end(&state, input, dt).unwrap();
+            assert_eq!(nominal, prediction.end);
+            state = nominal;
+        }
+    }
+
     #[test]
     fn finite_extreme_gyro_does_not_collapse_equivariant_attitude_derivative() {
         let mut stored = [0.0; 23];
