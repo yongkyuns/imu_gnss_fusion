@@ -48,3 +48,14 @@ choose short and road groups, 100 seeds, 96201 start, pseudo stride 10/5/2,
 replace covariance stride 5 with 9 for the candidate, keep every other
 parameter unchanged. This experiment isolates the batching approximation
 in the richer study implementation.
+
+20 Hz follow-up: use the same optimized source and build, but set
+estimator.filter.pseudo_measurement_stride = NonZeroU16::new(5).unwrap()
+for both Motion Tracker estimator configs. Retain the profile's covariance
+stride nine. The reusable measure-cores3.py accepts --root (a directory
+containing image/nuttx.bin, resolved.config and abi-report.json), --identity
+(the prior identified CoreS3 flash_id receipt), --config-sha256 and --port.
+It collects native CPU, stack and RAM-log probes and restores the original
+full flash. Run summarize-cores3.py --root DIRECTORY --mode LABEL to
+produce the timing and CPU CSVs after shutdown. Raw flash and serial logs
+remain private. Compare with the preceding 20 Hz physical summary.

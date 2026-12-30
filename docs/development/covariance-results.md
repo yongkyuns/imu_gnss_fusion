@@ -560,3 +560,40 @@ Evidence: [paired physical summary](../_static/validation/runtime-optimization/p
 [build provenance](../_static/validation/runtime-optimization/build-provenance.json),
 [reproduction steps](../_static/validation/runtime-optimization/reproduction.txt),
 [full-flash restoration receipt](../_static/validation/runtime-optimization/restore.json).
+
+#### Optimized 20 Hz CoreS3 follow-up
+
+The same physical device, NXRS build, recorded fixture, native probe and
+105–200 s post-initialization CPU window were reused with both estimators'
+`pseudo_measurement_stride=5`. This changes the nominal rear NHC and
+eligible gyro-turn rates together to 20 Hz. The candidate retains stride
+nine; the earlier 20 Hz control uses stride five. Both run the same
+frame-limited Motion Tracker workload through the GNSS outage and return.
+
+| Measurement | Original 20 Hz | Optimized 20 Hz |
+| --- | ---: | ---: |
+| Fusion worker CPU duty (one core) | 67.94% | 64.94% |
+| Total busy CPU (two-core capacity) | 53.75% | 51.53% |
+| Fusion stack headroom | 16.70% | 17.04% |
+| Mean / maximum IMU processing time | 1.755 / 78.966 ms | 1.677 / 54.867 ms |
+| IMU operations ≥15 ms | 954 / 42,370 | 936 / 42,320 |
+| Mean / maximum capture age | 8.155 / 126.044 ms | 7.411 / 104.832 ms |
+| GNSS lane operations | 618 | 618 |
+| Late GNSS rejections / continuity resets | 0 / 0 | 0 / 0 |
+| Lane gaps and rejected observations | 0 | 0 |
+| Final active health, both lanes | Running | Running |
+
+The worker saves 3.00 percentage points (4.41% relative). The smaller gain
+at 20 Hz agrees with the host comparison because the longer covariance
+batch has little opportunity to accumulate past each fifth-sample aided
+epoch. The optimized dual-lane worker consumes 32.47% of total device CPU
+capacity, or approximately 32.47% of one core per lane on average. The
+standalone single-lane worker was not independently measured. Both runs
+pass the minimum stack headroom and continuity checks with the existing
+stack warning below 20%. Original full flash restoration was verified.
+
+Evidence: [physical comparison](../_static/validation/runtime-optimization/rate-20hz/physical-paired-summary.csv),
+[operation timing](../_static/validation/runtime-optimization/rate-20hz/physical-timing.csv),
+[CPU samples](../_static/validation/runtime-optimization/rate-20hz/worker-cpu-samples.csv),
+[build provenance](../_static/validation/runtime-optimization/rate-20hz/build-provenance.json),
+[full-flash restoration receipt](../_static/validation/runtime-optimization/rate-20hz/restore.json).
