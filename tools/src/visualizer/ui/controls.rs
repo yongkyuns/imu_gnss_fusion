@@ -74,6 +74,7 @@ impl App {
                     self.draw_plot_picker(ui);
                     self.draw_layout_picker(ui);
                     ui.checkbox(&mut self.show_uncertainty, "±3σ").on_hover_text("Show modeled marginal ±3σ uncertainty around compatible estimated states. These bands describe the filter covariance, not guaranteed accuracy. States without a valid propagated covariance have no band.");
+                    ui.checkbox(&mut self.show_events, "Road events").on_hover_text("Show road-event markers on maps and plots");
                     self.draw_layer_picker(ui);
                     self.draw_comparison_menu(ui);
                     ui.toggle_value(&mut self.show_update_inspector, "Inspect update");

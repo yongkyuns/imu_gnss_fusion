@@ -133,6 +133,14 @@ impl App {
         self.workspace.pinned_t_s.or(self.shared_cursor_t_s)
     }
 
+    fn set_inspection_time(&mut self, time: f64) {
+        if self.workspace.pinned_t_s.is_some() {
+            self.workspace.pinned_t_s = Some(time);
+        }
+        self.shared_cursor_t_s = Some(time);
+        self.update_inspector_cursor_t_s = Some(time);
+    }
+
     pub(super) fn remember_plot_response(&mut self, ctx: &egui::Context, response: PlotResponse) {
         let previous = self.active_cursor();
         let previous_pin = self.workspace.pinned_t_s;
@@ -141,18 +149,7 @@ impl App {
             self.workspace.select_range(Some(range));
         }
         if let Some(time) = response.hovered_t_s.filter(|time| time.is_finite()) {
-            if ctx.input(|input| {
-                !input.modifiers.shift
-                    && input.pointer.primary_clicked()
-                    && !input
-                        .pointer
-                        .button_double_clicked(egui::PointerButton::Primary)
-            }) {
-                self.workspace.pinned_t_s = Some(time);
-            }
-            let selected = self.workspace.pinned_t_s.unwrap_or(time);
-            self.shared_cursor_t_s = Some(selected);
-            self.update_inspector_cursor_t_s = Some(selected);
+            self.set_inspection_time(self.workspace.pinned_t_s.unwrap_or(time));
         }
         if previous != self.active_cursor()
             || previous_pin != self.workspace.pinned_t_s
@@ -271,7 +268,6 @@ impl App {
             ui.strong("Map overlays");
             ui.checkbox(&mut self.show_gnss_map, "Input GNSS");
             ui.checkbox(&mut self.show_heading, "Heading arrows");
-            ui.checkbox(&mut self.show_events, "Road events");
             ui.collapsing("Road event types", |ui| {
                 for (visible, label) in [
                     (&mut self.event_visibility.show_speed_bump, "Speed bumps"),
@@ -541,8 +537,8 @@ impl App {
                     } else {
                         1.0
                     };
-                self.workspace.pinned_t_s =
-                    Some((self.active_cursor().unwrap_or(start) + delta * step).clamp(start, end));
+                let time = (self.active_cursor().unwrap_or(start) + delta * step).clamp(start, end);
+                self.set_inspection_time(time);
             }
             if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
                 self.workspace.pinned_t_s = None;
@@ -559,9 +555,9 @@ impl App {
                 });
                 let mut time = self.active_cursor().unwrap_or(start).clamp(start,end);
                 ui.spacing_mut().slider_width = (ui.available_width()-330.0).max(100.0);
-                if ui.add(egui::Slider::new(&mut time, start..=end).show_value(false).text("")).changed() { self.workspace.pinned_t_s=Some(time); }
-                if ui.add(egui::DragValue::new(&mut time).range(start..=end).speed(0.1).fixed_decimals(2).suffix(" s")).changed() { self.workspace.pinned_t_s=Some(time); }
-                if ui.selectable_label(self.workspace.pinned_t_s.is_some(), if self.workspace.pinned_t_s.is_some() { "Pinned" } else { "Follow pointer" }).on_hover_text("Hover a plot to inspect its time. Click a plot or use the timeline to pin it. Esc follows the pointer again.").clicked() {
+                if ui.add(egui::Slider::new(&mut time, start..=end).show_value(false).text("")).changed() { self.set_inspection_time(time); }
+                if ui.add(egui::DragValue::new(&mut time).range(start..=end).speed(0.1).fixed_decimals(2).suffix(" s")).changed() { self.set_inspection_time(time); }
+                if ui.selectable_label(self.workspace.pinned_t_s.is_some(), if self.workspace.pinned_t_s.is_some() { "Pinned" } else { "Pin time" }).on_hover_text("Hover a plot or route to inspect its time. Pin to hold the inspected time. Esc follows the pointer again.").clicked() {
                     self.workspace.pinned_t_s = if self.workspace.pinned_t_s.is_some() { None } else { Some(time) };
                     if self.workspace.pinned_t_s.is_none() { self.shared_cursor_t_s = None; }
                 }
@@ -587,7 +583,7 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 if let Some([a,b]) = self.workspace.time_range { ui.weak(format!("Plot interval {a:.1}–{b:.1} s · {:.1} s",b-a)); }
                 else { ui.weak(format!("Whole recording {start:.1}–{end:.1} s")); }
-                ui.separator(); ui.weak("Hover to inspect · Click to pin · Shift-drag for interval · Esc follows pointer");
+                ui.separator(); ui.weak("Hover plot or route to inspect · Shift-drag for interval · Esc follows pointer");
                 if self.workspace.focused_plot.is_some() && ui.small_button("Show all plots").clicked() { self.workspace.focused_plot=None; }
             });
         });

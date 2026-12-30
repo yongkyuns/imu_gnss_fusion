@@ -150,7 +150,7 @@ pub(super) fn create_app(
         show_heading: false,
         show_gnss_map: true,
         show_navigation: true,
-        show_events: true,
+        show_events: false,
         map_color_source: super::maps::MapColorSource::None,
         event_visibility: super::state::EventVisibility::default(),
         shared_cursor_t_s: None,

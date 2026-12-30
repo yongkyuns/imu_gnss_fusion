@@ -27,7 +27,7 @@ result stays visible until the next evaluation succeeds.
    If the app restores a different layout, select **Layout → Reset layout**
    and **Plots → Default plots**, then close **Recording** before continuing.
 3. Move across either plot to inspect the same time on the map and other plots.
-   Click to pin that time, move the pointer away, then press **Esc** to follow it
+   Select **Pin time** to hold that time, move the pointer away, then press **Esc** to follow it
    again.
 4. **Shift-drag** across a turn to select an interval. The plot time axes and
    highlighted route segment now show that part of the trip. **Whole recording**
@@ -98,16 +98,15 @@ and the historical mounting-reference format are described in
 ## Timeline and inspection
 
 The timeline is shared by the workspace and detailed analysis views. Hovering
-anywhere inside a time-series plot updates the inspected time, even when the
-pointer is between traces. The last inspected time remains visible when the
-pointer leaves the plot.
+anywhere inside a time-series plot or near a visible route updates the inspected time. The last inspected time remains visible when the pointer leaves the plot or route.
 
 | Action | Result |
 | --- | --- |
-| Hover a plot | Move the timeline, visible cursors, route markers, and update-inspector time together. |
-| Click a plot, drag the timeline, or edit its time field | Pin the inspected time. Trace tooltips can still follow the pointer. |
-| Press **Esc** or select **Pinned** | Release the pin and resume **Follow pointer**. |
-| Press **Left / Right** | Step through time and pin the new position. Hold **Shift** for a larger step. |
+| Hover a plot or route | Move the timeline, visible cursors, route markers, and update-inspector time together. |
+| Drag the timeline or edit its time field | Scrub to a time, then continue following the pointer. |
+| Select **Pin time** | Hold the inspected time until released. Trace tooltips can still follow the pointer. |
+| Press **Esc** or select **Pinned** | Release the pin and resume following the pointer. |
+| Press **Left / Right** | Step through time. Hold **Shift** for a larger step. |
 | Scroll normally | Scroll the plot area without changing the plot bounds. |
 | **Ctrl/Cmd-scroll** or pinch | Zoom a plot. |
 | Drag a plot | Pan its view. |
@@ -149,7 +148,8 @@ of all selected plots; **Layout** also provides exact size controls.
 | **Layout** | Choose **Plots beside map**, **Map above plots**, or **Map focus**; set plot columns, plot height, and map share. |
 | **Arrange** on a panel | Move it earlier or later, expand it, or hide it. Dragging its title also changes its order. |
 | **±3σ** | Show or hide modeled uncertainty bands. |
-| **Layers** | Select navigation, reference/truth, input GNSS, heading arrows, and road-event overlays. |
+| **Layers** | Select navigation, reference/truth, input GNSS, heading arrows, and road-event types. |
+| **Road events** | Toggle road-event overlays on the map and time-series plots. Hidden by default. |
 | **Compare** | Keep a baseline, compare the applied settings, and export selected plots. |
 | **Inspect update** | Open the measurement inspector at the shared inspection time. |
 | **Dark / Light** | Choose the theme; the menu also contains **Map provider…** in the browser. |
