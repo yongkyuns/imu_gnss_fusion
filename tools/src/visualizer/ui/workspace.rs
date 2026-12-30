@@ -178,18 +178,36 @@ impl App {
                 );
                 let search = self.workspace.plot_search.to_lowercase();
                 egui::ScrollArea::vertical().max_height(390.0).show(ui, |ui| {
-                for plot in AnalysisPlot::ALL {
-                    if !plot.title().to_lowercase().contains(&search) { continue; }
-                    let mut selected = self.workspace.plots.contains(&plot);
-                    let available = !plot.traces(&self.data).is_empty();
-                    let response = ui.checkbox(&mut selected, plot.title());
-                    if !available { response.clone().on_hover_text("This recording has no samples for this plot. It can still be added and will explain the missing data."); }
-                    if response.changed() {
-                        self.workspace.set_plot_visible(plot, selected);
-                        self.page = Page::Overview;
+                    let mut found = false;
+                    for plot in AnalysisPlot::ALL {
+                        if !plot.title().to_lowercase().contains(&search) {
+                            continue;
+                        }
+                        let mut selected = self.workspace.plots.contains(&plot);
+                        let available = !plot.traces(&self.data).is_empty()
+                            || (self.workspace.show_baseline
+                                && self.ghost_data.as_ref().is_some_and(|baseline| {
+                                    !plot.traces(baseline).is_empty()
+                                }));
+                        if !available && !selected {
+                            continue;
+                        }
+                        found = true;
+                        let response = ui.checkbox(&mut selected, plot.title());
+                        if !available {
+                            response.clone().on_hover_text(
+                                "No samples for this selected plot. Uncheck to remove it.",
+                            );
+                        }
+                        if response.changed() {
+                            self.workspace.set_plot_visible(plot, selected);
+                            self.page = Page::Overview;
+                        }
                     }
-                }
-            });
+                    if !found {
+                        ui.weak("No matching plots with samples");
+                    }
+                });
                 ui.separator();
                 ui.horizontal(|ui| {
                     if ui.button("Default plots").clicked() {

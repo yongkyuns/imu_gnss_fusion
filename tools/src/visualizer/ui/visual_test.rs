@@ -1030,6 +1030,35 @@ fn pinned_cursor_stays_fixed_while_hover_tooltip_inspects_another_time() -> Resu
 }
 
 #[test]
+fn plot_picker_search_uses_available_current_and_baseline_traces() -> Result<()> {
+    let (mut data, replay) = synthetic_result()?;
+    data.sat_cn0.clear();
+    let mut baseline = PlotData::default();
+    baseline.sat_cn0.push(data.imu_raw_gyro[0].clone());
+    let (mut app, context) = workspace(data, replay, UiTheme::Dark, WorkspaceLayout::MapAndPlots);
+    app.workspace.plot_search = "carrier-to-noise".into();
+    app.ghost_data = Some(baseline);
+    let output = settled_frame(&mut app, &context, VIEWPORT);
+    let mut tick = 0;
+    let position = painted_label_center(&output, "Plots · 2");
+    let output = click_at(&mut app, &context, &mut tick, position);
+    let title = AnalysisPlot::GnssQuality.title();
+    assert!(painted_label_position(&output, title).is_none());
+    assert!(painted_label_position(&output, "No matching plots with samples").is_some());
+
+    app.workspace.show_baseline = true;
+    let output = input_frame(&mut app, &context, &mut tick, Vec::new());
+    assert!(painted_label_position(&output, title).is_some());
+    assert!(painted_label_position(&output, "No matching plots with samples").is_none());
+
+    app.workspace.set_plot_visible(AnalysisPlot::GnssQuality, true);
+    app.workspace.show_baseline = false;
+    let output = input_frame(&mut app, &context, &mut tick, Vec::new());
+    assert!(painted_label_position(&output, title).is_some());
+    Ok(())
+}
+
+#[test]
 fn workspace_editors_keep_popups_open_while_searching_and_adjusting() -> Result<()> {
     let (data, replay) = synthetic_result()?;
     let (mut app, context) = workspace(data, replay, UiTheme::Dark, WorkspaceLayout::MapAndPlots);
