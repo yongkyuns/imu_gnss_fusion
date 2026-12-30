@@ -177,7 +177,12 @@ impl AnalysisPlot {
             Self::NhcNis => trace_refs(&data.navigation_nhc_nis),
             Self::RoadRoughness => trace_refs(&data.navigation_road_roughness),
         };
-        traces.retain(|trace| !trace.points.is_empty());
+        traces.retain(|trace| {
+            trace
+                .points
+                .iter()
+                .any(|point| point.iter().all(|value| value.is_finite()))
+        });
         without_synthetic_reference_aliases(&traces)
     }
 }
@@ -552,7 +557,7 @@ mod tests {
         };
         let data = PlotData {
             navigation_cmp_att: vec![
-                trace("Navigation yaw [deg]", &[]),
+                trace("Navigation yaw [deg]", &[[0.0, f64::NAN]]),
                 trace("Reference yaw [deg]", &[[0.0, 1.0], [1.0, 2.0]]),
                 trace("Reference pitch [deg]", &[[0.0, 5.0]]),
             ],

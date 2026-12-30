@@ -2217,11 +2217,11 @@ fn append_navigation_sample(
     accel_bias_x.push([t_s, f64::from(navigation.accelerometer_correction[0])]);
     accel_bias_y.push([t_s, f64::from(navigation.accelerometer_correction[1])]);
     accel_bias_z.push([t_s, f64::from(navigation.accelerometer_correction[2])]);
-    for (trace, value) in calibration.iter_mut().zip([
-        state.delay_s,
-        state.height_m,
-        state.rear_distance_m,
-    ]) {
+    for (trace, value) in
+        calibration
+            .iter_mut()
+            .zip([state.delay_s, state.height_m, state.rear_distance_m])
+    {
         trace.push([t_s, f64::from(value)]);
     }
     // Position and velocity means are displayed in the first-GNSS NED frame.

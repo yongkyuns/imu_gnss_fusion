@@ -1192,7 +1192,11 @@ fn workspace_exposes_all_navigation_state_estimates_and_uncertainty() -> Result<
     for plot in plots {
         let traces = plot.traces(&data);
         assert!(AnalysisPlot::ALL.contains(&plot));
-        assert!(traces.iter().any(|trace| trace.name.starts_with("Navigation ")));
+        assert!(
+            traces
+                .iter()
+                .any(|trace| trace.name.starts_with("Navigation "))
+        );
         for trace in traces
             .into_iter()
             .filter(|trace| trace.name.starts_with("Navigation "))
@@ -1202,11 +1206,18 @@ fn workspace_exposes_all_navigation_state_estimates_and_uncertainty() -> Result<
             let sigma = data.trace_by_name(sigma_name).unwrap();
             assert_eq!(trace.points.len(), sigma.points.len());
             assert!(
-                trace.points.iter().zip(&sigma.points).all(|(mean, sigma)| mean[0] == sigma[0])
+                trace
+                    .points
+                    .iter()
+                    .zip(&sigma.points)
+                    .all(|(mean, sigma)| mean[0] == sigma[0])
             );
             assert!(trace.points.iter().all(|point| point[1].is_finite()));
             assert!(
-                sigma.points.iter().any(|point| point[1].is_finite() && point[1] > 0.0)
+                sigma
+                    .points
+                    .iter()
+                    .any(|point| point[1].is_finite() && point[1] > 0.0)
             );
         }
     }
@@ -1244,7 +1255,8 @@ fn plot_picker_search_uses_available_current_and_baseline_traces() -> Result<()>
     assert!(painted_label_position(&output, title).is_some());
     assert!(painted_label_position(&output, "No matching plots with samples").is_none());
 
-    app.workspace.set_plot_visible(AnalysisPlot::GnssQuality, true);
+    app.workspace
+        .set_plot_visible(AnalysisPlot::GnssQuality, true);
     app.workspace.show_baseline = false;
     let output = input_frame(&mut app, &context, &mut tick, Vec::new());
     assert!(painted_label_position(&output, title).is_some());

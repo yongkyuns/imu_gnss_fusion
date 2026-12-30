@@ -433,7 +433,7 @@ pub(super) struct TrackOverlay<'a> {
     pub(super) headings: Vec<&'a HeadingSample>,
     pub(super) cursor_samples: Vec<&'a MapCursorSample>,
     pub(super) baseline_cursor_samples: Option<&'a [MapCursorSample]>,
-    pub(super) hovered_time: &'a std::cell::Cell<Option<f64>>,
+    pub(super) hovered_time: Option<&'a std::cell::Cell<Option<f64>>>,
     pub(super) road_events: Vec<&'a RoadEventSample>,
     pub(super) road_segments: Vec<&'a RoadSegmentSample>,
     pub(super) map_color: Option<MapColorSeries>,
@@ -557,7 +557,8 @@ impl Plugin for TrackOverlay<'_> {
             draw_map_color_legend(&painter, map_rect, color_scale.scale, &visuals);
         }
         let hover_pos = ui.input(|input| input.pointer.hover_pos());
-        if response.hovered()
+        if let Some(hovered_time) = self.hovered_time
+            && response.hovered()
             && !response.dragged()
             && let Some(pointer) = hover_pos.filter(|point| map_rect.contains(*point))
         {
@@ -598,7 +599,7 @@ impl Plugin for TrackOverlay<'_> {
                         self.cursor_t_s,
                     )
                 });
-            self.hovered_time.set(
+            hovered_time.set(
                 closest_timed_candidate(current.chain(baseline), pointer, self.cursor_t_s)
                     .map(|(_, time)| time),
             );

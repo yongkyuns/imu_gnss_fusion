@@ -907,7 +907,7 @@ impl App {
             headings,
             cursor_samples,
             baseline_cursor_samples: baseline.map(|data| data.map_cursor.as_slice()),
-            hovered_time: &hovered_time,
+            hovered_time: self.workspace.pinned_t_s.is_none().then_some(&hovered_time),
             road_events,
             road_segments,
             map_color,
@@ -1029,7 +1029,7 @@ impl App {
             let pointer = plot_ui
                 .response()
                 .hover_pos()
-                .filter(|_| !plot_ui.response().dragged());
+                .filter(|_| self.workspace.pinned_t_s.is_none() && !plot_ui.response().dragged());
             let hover = pointer.and_then(|pointer| {
                 let candidates = traces.iter().chain(&baseline_traces).filter_map(|trace| {
                     nearest_timed_path_sample(
