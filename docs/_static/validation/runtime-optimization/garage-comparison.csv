@@ -1,0 +1,5 @@
+profile,nhc_rate_hz,exact_trace_equal,exact_terminal_equal,exact_health_acceptance_equal,batch_health_acceptance_equal,samples,max_position_separation_m,rms_position_separation_m,terminal_position_separation_m
+main,10,True,True,True,True,1533,0.003909052154734291,0.0008465416796793383,0.00018101442076243998
+main,20,True,True,True,True,1533,0.0,0.0,0.0
+rank2,10,True,True,True,True,1533,0.0022687022314478882,0.0005917594706092204,0.0004601175295385293
+rank2,20,True,True,True,True,1533,0.0,0.0,0.0

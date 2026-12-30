@@ -1,0 +1,6 @@
+mode,operation,count,total_us,mean_us,max_us,over_15ms,peak_lane,peak_sequence
+optimized-rank2,imu,42268,52891124,1251.3278130027445,49899,376,2,9807
+optimized-rank2,gnss,616,72566,117.80194805194805,811,0,1,0
+optimized-rank2,reset,0,0,0.0,0,0,0,0
+optimized-rank2,publish,4534,6455884,1423.8826643140715,14828,0,0,0
+optimized-rank2,capture_age,42268,229276131,5424.34302545661,111130,3555,2,11503

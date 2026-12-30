@@ -1,0 +1,105 @@
+{
+  "baseline_merged_commit": "14fe8bc3e4c9a15185df90026b6a2e3dc8259cb7",
+  "baseline_measured_fusion_commit": "62b3bc76b9cb06a6c082456abef21c372d2239e9",
+  "candidate_commit": "579432eeda086c697a21a0e37660c9b7fb138f96",
+  "nxrs_commit": "34f86ad9b841a770ff0ea64637d1c7b7245fe0aa",
+  "nuttx_commit": "4268617f28ad0ed7e900a081ea1b33c9347458b3",
+  "nuttx_apps_commit": "3c772ea35b9245972e18999828f7b533e6fc57cc",
+  "rustc_commit": "860c29730837cf4d09ed05567438603730388d2a",
+  "xtensa_gcc": "16.2.0",
+  "clock_mhz": 240,
+  "cores": 2,
+  "baseline_nhc_hz": 10,
+  "candidate_nhc_hz": 10,
+  "baseline_covariance_stride": 5,
+  "candidate_covariance_stride": 9,
+  "resolved_config_sha256": "555cf6533c97c79bbf86ead30bbe80d0052bc3ef6c8d27a82497462af34e8d47",
+  "candidate_image_sha256": "57756fdde1dcd91650b3f7986657709f5dad69e7b35873edd6705f525acc91ae",
+  "candidate_image_bytes": 2199016,
+  "candidate_elf_text_bytes": 1343085,
+  "candidate_elf_data_bytes": 845428,
+  "baseline_image_sha256": "b60087cb14ef64cdc0649f3a720e034e7f898beca384155185853ddcf81d77c6",
+  "fixture_sha256": "4bface2f2f7fccfe741bfc0a2c025f1c25324ef1f5bd066c4a1f0c30c7dd818c",
+  "fixture": {
+    "dataset_id": "covered-parking-urban-drive-gnss-outage-001",
+    "excluded": [
+      "reference_*",
+      "course_rad",
+      "heading_rad",
+      "UTC"
+    ],
+    "gnss_gaps": [
+      {
+        "gap_us": 59000000,
+        "next_relative_us": 176000000,
+        "next_source_s": 1506.0,
+        "previous_relative_us": 117000000,
+        "previous_source_s": 1447.0
+      }
+    ],
+    "output": {
+      "bytes": 692028,
+      "gnss_record_bytes": 64,
+      "header_bytes": 64,
+      "imu_record_bytes": 28,
+      "path": "outage.bin",
+      "sha256": "4bface2f2f7fccfe741bfc0a2c025f1c25324ef1f5bd066c4a1f0c30c7dd818c"
+    },
+    "scalar_accuracy_mapping": {
+      "hAcc": "max(pos_std_n_m, pos_std_e_m)",
+      "sAcc": "max(vel_std_n_mps, vel_std_e_mps, vel_std_d_mps)",
+      "vAcc": "pos_std_d_m"
+    },
+    "schema": "nxrs-sensor-playback-v1",
+    "source": {
+      "dataset_path": "web/datasets/covered-parking-urban-drive-gnss-outage-001",
+      "inputs": {
+        "gnss": {
+          "bytes": 212877,
+          "path": "gnss.csv.gz",
+          "sha256": "aac22e84e37e6b829d6aaa33cbb3d5c852732315a8e326012fec14d44bb96816"
+        },
+        "imu": {
+          "bytes": 6482336,
+          "path": "imu.csv.gz",
+          "sha256": "2c78534d6e163174090d40975d7d36b2911fee393b5eef278333e6783e11ddb4"
+        }
+      },
+      "manifest_sha256": "8c21098a86cf21a966cbd2173d4a8d232d7531fdb1a3c57ab2b6b92ae1f92d66",
+      "revision": "d7b65ce39c9a5dfe395c914b54cdaa823c70a2f8"
+    },
+    "source_window_us": [
+      1330000000,
+      1570000000
+    ],
+    "streams": {
+      "gnss": {
+        "first_relative_us": 0,
+        "first_source_s": 1330.0,
+        "last_relative_us": 240000000,
+        "last_source_s": 1570.0,
+        "max_interval_us": 59000000,
+        "min_interval_us": 500000,
+        "rows": 364
+      },
+      "imu": {
+        "first_relative_us": 9914,
+        "first_source_s": 1330.0099135972262,
+        "last_relative_us": 239995342,
+        "last_source_s": 1569.9953424630166,
+        "max_interval_us": 10050,
+        "min_interval_us": 10049,
+        "rows": 23881
+      }
+    },
+    "time": {
+      "capture_resolution_us": 1,
+      "duration_us": 240000000,
+      "imu_period_us": 10050,
+      "source_start_us": 1330000000
+    }
+  },
+  "reference_report_commit": "ea3d937a58883a81ac19c76d4d2e517f9c7b3123",
+  "study_binary_sha256": "bcf395cf6ebed02b9e2babc18e25697329d644bfc692b7a00bf290c75d9da0af",
+  "study_model_sha256": "fffe30de9f144bd5c31eb69223b026cc6ad240d3da67428d50e65b70e30b33bf"
+}

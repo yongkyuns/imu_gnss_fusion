@@ -45,6 +45,25 @@ both NHC and gyro-turn rate. See [physical results](docs/development/covariance-
 [20 Hz comparison](docs/development/covariance-results.md#cores3-20-hz-nhc-rate-comparison-2026-12-29)
 and [synthetic/recorded findings](docs/development/covariance-results.md#compact-rank-two-gyro-turn-observation-2026-12-29).
 
+## Runtime optimization
+
+The exact-path fast mechanization and turn qualification retain byte-identical
+recorded traces, terminal covariances and acceptance outcomes across 36
+matched lane/rate runs. Rank two uses covariance stride nine at its native
+10 Hz pseudo cadence, with the existing duration cap and aided update flushes.
+In 4,800 merged known-prior trials and 5,400 road-study trials, changing from
+stride five to nine changes pointwise marginal coverage by at most one
+percentage point and normalized joint NEES by at most 0.0081. All recorded
+health and acceptance outcomes are preserved. Peak relative path separation
+is 0.40 m on the already degraded Drive 6 primary lane (42.6 m predicted
+position sigma at that point); the garage segment differs by at most 2 mm.
+Physical CoreS3 10 Hz fusion duty is 56.57→51.65%, total CPU 46.43→42.84%,
+stack headroom 16.70→17.04%, and IMU operations at least 15 ms 805→376.
+Both lanes finish Running without gaps, late rejections or continuity resets.
+The original full flash was restored and verified. The prior stack warning
+and qualification of concurrent workloads and higher native rates remain
+open. See [runtime optimization results](docs/development/covariance-results.md#runtime-fast-path-and-covariance-batching-2026-12-29).
+
 ## Documentation Tone
 
 The public Sphinx documentation should read like technical reference material,
