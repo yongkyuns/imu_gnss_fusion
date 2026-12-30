@@ -416,6 +416,132 @@ fn map_cursor_points(output: &egui::FullOutput, plot_frames: &[egui::Rect]) -> V
 }
 
 #[test]
+fn geographic_route_hover_updates_timeline_after_scrubbing_and_events_toggle() -> Result<()> {
+    use super::state::DataOrigin;
+    use crate::visualizer::model::{MapCursorSample, RoadEventSample, Trace};
+
+    let (mut data, replay) = synthetic_result()?;
+    let name = "Navigation path (lon,lat)";
+    let coordinates = [[120.0, 32.0], [120.004, 32.0]];
+    data.navigation_map = vec![Trace {
+        name: name.into(),
+        points: coordinates.to_vec(),
+    }];
+    data.map_cursor = coordinates
+        .into_iter()
+        .zip([40.0, 120.0])
+        .map(|(point, t_s)| MapCursorSample {
+            trace_name: name.into(),
+            t_s,
+            lon_deg: point[0],
+            lat_deg: point[1],
+            yaw_deg: None,
+        })
+        .collect();
+    data.road_events.push(RoadEventSample {
+        kind: "speed bump".into(),
+        t_s: 80.0,
+        lon_deg: 120.002,
+        lat_deg: 32.0,
+        ..Default::default()
+    });
+    let (mut app, context) = workspace(data, replay, UiTheme::Dark, WorkspaceLayout::SideBySide);
+    app.data_origin = DataOrigin::Real;
+    app.workspace.recenter_requested = true;
+    app.show_reference = false;
+    app.show_gnss_map = false;
+    assert!(!app.show_events);
+    assert!(app.timeseries_event_markers().is_empty());
+    let mut output = settled_frame(&mut app, &context, VIEWPORT);
+    let mut tick = 0;
+    let toggle = painted_label_center(&output, "Road events");
+    output = click_at(&mut app, &context, &mut tick, toggle);
+    assert!(app.show_events);
+    assert!(!app.timeseries_event_markers().is_empty());
+    let toggle = painted_label_center(&output, "Road events");
+    click_at(&mut app, &context, &mut tick, toggle);
+    assert!(!app.show_events);
+    assert!(app.timeseries_event_markers().is_empty());
+
+    // Use the actual rendered endpoints to target the route's midpoint.
+    app.shared_cursor_t_s = Some(40.0);
+    output = input_frame(&mut app, &context, &mut tick, Vec::new());
+    let plot_frames: Vec<_> = app
+        .workspace
+        .plots
+        .iter()
+        .map(|&plot| *plot_memory(&context, plot).transform().frame())
+        .collect();
+    let start = map_cursor_points(&output, &plot_frames)[0];
+    app.shared_cursor_t_s = Some(120.0);
+    output = input_frame(&mut app, &context, &mut tick, Vec::new());
+    let end = map_cursor_points(&output, &plot_frames)[0];
+    assert!(start.distance(end) > 25.0);
+    let scrub = painted_label_center(&output, "Timeline") + egui::vec2(260.0, 0.0);
+    click_at(&mut app, &context, &mut tick, scrub);
+    assert_eq!(app.workspace.pinned_t_s, None);
+    output = input_frame(
+        &mut app,
+        &context,
+        &mut tick,
+        vec![egui::Event::PointerMoved(start.lerp(end, 0.5))],
+    );
+    assert!((app.active_cursor().unwrap() - 80.0).abs() < 0.1);
+    assert!((timeline_time(&output) - 80.0).abs() < 0.1);
+    assert_eq!(app.update_inspector_cursor_t_s, app.active_cursor());
+    assert!(
+        !cursor_columns(
+            &output,
+            super::colors::shared_cursor_color(&context.style().visuals)
+        )
+        .is_empty()
+    );
+    Ok(())
+}
+
+#[test]
+fn synthetic_route_hover_uses_trajectory_time() -> Result<()> {
+    use crate::visualizer::model::Trace;
+
+    let (mut data, replay) = synthetic_result()?;
+    data.navigation_cmp_pos = vec![
+        Trace {
+            name: "Navigation posN [m]".into(),
+            points: vec![[40.0, 0.0], [120.0, 0.0]],
+        },
+        Trace {
+            name: "Navigation posE [m]".into(),
+            points: vec![[40.0, 0.0], [120.0, 100.0]],
+        },
+    ];
+    let (mut app, context) = workspace(data, replay, UiTheme::Dark, WorkspaceLayout::SideBySide);
+    app.show_reference = false;
+    app.show_gnss_map = false;
+    app.shared_cursor_t_s = Some(40.0);
+    let output = settled_frame(&mut app, &context, VIEWPORT);
+    let plot_frames: Vec<_> = app
+        .workspace
+        .plots
+        .iter()
+        .map(|&plot| *plot_memory(&context, plot).transform().frame())
+        .collect();
+    let start = map_cursor_points(&output, &plot_frames)[0];
+    let mut tick = 0;
+    app.shared_cursor_t_s = Some(120.0);
+    let output = input_frame(&mut app, &context, &mut tick, Vec::new());
+    let end = map_cursor_points(&output, &plot_frames)[0];
+    let output = input_frame(
+        &mut app,
+        &context,
+        &mut tick,
+        vec![egui::Event::PointerMoved(start.lerp(end, 0.5))],
+    );
+    assert!((timeline_time(&output) - 80.0).abs() < 0.1);
+    assert_eq!(app.workspace.pinned_t_s, None);
+    Ok(())
+}
+
+#[test]
 fn hovering_either_plot_updates_timeline_other_plot_and_map_in_the_same_frame() -> Result<()> {
     let (data, replay) = synthetic_result()?;
     for layout in [WorkspaceLayout::MapAndPlots, WorkspaceLayout::SideBySide] {
@@ -589,8 +715,14 @@ fn plot_interval_selection_and_timeline_handles_stay_linked_without_moving_the_p
 
         // Establish an independent inspection pin through the visible timeline.
         let position = painted_label_center(&output, "Timeline") + egui::vec2(260.0, 0.0);
+        output = click_at(&mut app, &context, &mut tick, position);
+        assert_eq!(app.workspace.pinned_t_s, None);
+        let position = painted_label_center(&output, "Pin time");
         click_at(&mut app, &context, &mut tick, position);
-        let pin = app.workspace.pinned_t_s.expect("timeline pins inspection");
+        let pin = app
+            .workspace
+            .pinned_t_s
+            .expect("explicit pin holds inspection");
         for index in 0_usize..2 {
             let before = app.workspace.time_range.unwrap();
             let handle = context
@@ -932,11 +1064,16 @@ fn pinned_cursor_stays_fixed_while_hover_tooltip_inspects_another_time() -> Resu
         plot.frame().left() + plot.frame().width() * 0.25,
         plot.frame().center().y,
     );
-    let mut output = click_at(&mut app, &context, &mut tick, point);
+    let output = click_at(&mut app, &context, &mut tick, point);
+    assert_eq!(app.workspace.pinned_t_s, None);
+    let inspected = app.active_cursor().unwrap();
+    let position = painted_label_center(&output, "Pin time");
+    let mut output = click_at(&mut app, &context, &mut tick, position);
     let pinned = app
         .workspace
         .pinned_t_s
-        .expect("clicking a plot pins its time");
+        .expect("explicit pin holds its time");
+    assert_eq!(pinned, inspected);
     let color = super::colors::shared_cursor_color(&context.style().visuals);
     let before = cursor_columns(&output, color);
     assert_eq!(before.len(), 2, "both selected plots paint a shared cursor");
@@ -1026,6 +1163,103 @@ fn pinned_cursor_stays_fixed_while_hover_tooltip_inspects_another_time() -> Resu
         (timeline_time(&output) - expected).abs() <= 0.01,
         "Escape immediately resumes following the pointer over a plot"
     );
+    Ok(())
+}
+
+#[test]
+fn workspace_exposes_all_navigation_state_estimates_and_uncertainty() -> Result<()> {
+    let (data, replay) = synthetic_result()?;
+    let plots = [
+        AnalysisPlot::PositionNorth,
+        AnalysisPlot::PositionEast,
+        AnalysisPlot::PositionDown,
+        AnalysisPlot::VelocityNorth,
+        AnalysisPlot::VelocityEast,
+        AnalysisPlot::VelocityDown,
+        AnalysisPlot::Roll,
+        AnalysisPlot::Pitch,
+        AnalysisPlot::Heading,
+        AnalysisPlot::GyroCorrection,
+        AnalysisPlot::AccelCorrection,
+        AnalysisPlot::MountRoll,
+        AnalysisPlot::MountPitch,
+        AnalysisPlot::MountYaw,
+        AnalysisPlot::GnssImuDelay,
+        AnalysisPlot::AntennaHeight,
+        AnalysisPlot::RearAxleDistance,
+    ];
+    let mut states = std::collections::HashSet::new();
+    for plot in plots {
+        let traces = plot.traces(&data);
+        assert!(AnalysisPlot::ALL.contains(&plot));
+        assert!(
+            traces
+                .iter()
+                .any(|trace| trace.name.starts_with("Navigation "))
+        );
+        for trace in traces
+            .into_iter()
+            .filter(|trace| trace.name.starts_with("Navigation "))
+        {
+            states.insert(trace.name.as_str());
+            let (sigma_name, _) = super::uncertainty::sigma_channel(&trace.name).unwrap();
+            let sigma = data.trace_by_name(sigma_name).unwrap();
+            assert_eq!(trace.points.len(), sigma.points.len());
+            assert!(
+                trace
+                    .points
+                    .iter()
+                    .zip(&sigma.points)
+                    .all(|(mean, sigma)| mean[0] == sigma[0])
+            );
+            assert!(trace.points.iter().all(|point| point[1].is_finite()));
+            assert!(
+                sigma
+                    .points
+                    .iter()
+                    .any(|point| point[1].is_finite() && point[1] > 0.0)
+            );
+        }
+    }
+    assert_eq!(states.len(), 21);
+
+    let (mut app, context) = workspace(data, replay, UiTheme::Dark, WorkspaceLayout::MapAndPlots);
+    app.workspace.plot_search = "antenna offset".into();
+    let output = settled_frame(&mut app, &context, VIEWPORT);
+    let position = painted_label_center(&output, "Plots · 2");
+    let mut tick = 0;
+    let output = click_at(&mut app, &context, &mut tick, position);
+    assert!(painted_label_position(&output, AnalysisPlot::AntennaHeight.title()).is_some());
+    Ok(())
+}
+
+#[test]
+fn plot_picker_search_uses_available_current_and_baseline_traces() -> Result<()> {
+    let (mut data, replay) = synthetic_result()?;
+    data.sat_cn0.clear();
+    let mut baseline = PlotData::default();
+    baseline.sat_cn0.push(data.imu_raw_gyro[0].clone());
+    let (mut app, context) = workspace(data, replay, UiTheme::Dark, WorkspaceLayout::MapAndPlots);
+    app.workspace.plot_search = "carrier-to-noise".into();
+    app.ghost_data = Some(baseline);
+    let output = settled_frame(&mut app, &context, VIEWPORT);
+    let mut tick = 0;
+    let position = painted_label_center(&output, "Plots · 2");
+    let output = click_at(&mut app, &context, &mut tick, position);
+    let title = AnalysisPlot::GnssQuality.title();
+    assert!(painted_label_position(&output, title).is_none());
+    assert!(painted_label_position(&output, "No matching plots with samples").is_some());
+
+    app.workspace.show_baseline = true;
+    let output = input_frame(&mut app, &context, &mut tick, Vec::new());
+    assert!(painted_label_position(&output, title).is_some());
+    assert!(painted_label_position(&output, "No matching plots with samples").is_none());
+
+    app.workspace
+        .set_plot_visible(AnalysisPlot::GnssQuality, true);
+    app.workspace.show_baseline = false;
+    let output = input_frame(&mut app, &context, &mut tick, Vec::new());
+    assert!(painted_label_position(&output, title).is_some());
     Ok(())
 }
 
@@ -1190,11 +1424,11 @@ fn workspace_controls_respond_to_pointer_and_keyboard_input() -> Result<()> {
     assert_eq!(app.workspace.plots[1], AnalysisPlot::Heading);
 
     let position = painted_label_center(&output, "Timeline") + egui::vec2(260.0, 0.0);
+    output = click_at(&mut app, &context, &mut tick, position);
+    assert_eq!(app.workspace.pinned_t_s, None);
+    let position = painted_label_center(&output, "Pin time");
     click_at(&mut app, &context, &mut tick, position);
-    let pinned = app
-        .workspace
-        .pinned_t_s
-        .expect("Timeline click should pin a time");
+    let pinned = app.workspace.pinned_t_s.expect("explicit pin holds time");
     let [start, end] = app.workspace.recording_range.expect("recording range");
     assert!(pinned > start && pinned < end);
     input_frame(
@@ -1232,6 +1466,9 @@ fn workspace_controls_respond_to_pointer_and_keyboard_input() -> Result<()> {
     assert_eq!(app.workspace.layout, WorkspaceLayout::MapOnly);
     output = click_at(&mut app, &context, &mut tick, egui::pos2(400.0, 65.0));
     let position = painted_label_center(&output, "Timeline") + egui::vec2(260.0, 0.0);
+    output = click_at(&mut app, &context, &mut tick, position);
+    assert_eq!(app.workspace.pinned_t_s, None);
+    let position = painted_label_center(&output, "Pin time");
     click_at(&mut app, &context, &mut tick, position);
     assert!(app.workspace.pinned_t_s.is_some());
     output = input_frame(
@@ -1252,6 +1489,9 @@ fn workspace_controls_respond_to_pointer_and_keyboard_input() -> Result<()> {
         "Map focus must not retain a stale cursor after Escape"
     );
     let position = painted_label_center(&output, "Timeline") + egui::vec2(320.0, 0.0);
+    output = click_at(&mut app, &context, &mut tick, position);
+    assert_eq!(app.workspace.pinned_t_s, None);
+    let position = painted_label_center(&output, "Pin time");
     output = click_at(&mut app, &context, &mut tick, position);
     assert!(app.workspace.pinned_t_s.is_some());
     let position = painted_label_center(&output, "Pinned");
@@ -1381,7 +1621,7 @@ fn first_geographic_frame_uses_the_requested_scaled_viewport_for_route_fit() -> 
     assert!(
         painted_label_position(
             &output,
-            "Hover to inspect · Click to pin · Shift-drag for interval · Esc follows pointer"
+            "Hover plot or route to inspect · Shift-drag for interval · Esc follows pointer"
         )
         .is_some(),
         "the timeline's second row must be visible on the first frame"
@@ -1749,11 +1989,11 @@ fn render_documentation_walkthrough() -> Result<()> {
         capture.move_to_time(&mut app, AnalysisPlot::Heading, 40.0, 3)?;
         capture.poster("demo-playback-dark.png")?;
         capture.move_to_time(&mut app, AnalysisPlot::Heading, 92.0, 22)?;
-        capture.click_at_pointer(&mut app)?;
+        capture.click_label(&mut app, "Pin time", 0)?;
         let pinned = app
             .workspace
             .pinned_t_s
-            .context("recorded plot click must pin time")?;
+            .context("recorded explicit pin must hold time")?;
         capture.move_to(&mut app, egui::pos2(740.0, 70.0), 5)?;
         capture.hold(&mut app, 8)?;
         anyhow::ensure!(
@@ -1769,7 +2009,7 @@ fn render_documentation_walkthrough() -> Result<()> {
         capture.hold(&mut app, 10)?;
         capture.move_to_time(&mut app, AnalysisPlot::Heading, 61.0, 3)?;
         capture.move_to_time(&mut app, AnalysisPlot::Heading, 91.0, 18)?;
-        capture.click_at_pointer(&mut app)?;
+        capture.click_label(&mut app, "Pin time", 0)?;
         capture.move_to(&mut app, egui::pos2(740.0, 70.0), 4)?;
         capture.hold(&mut app, 10)?;
         println!(
@@ -1818,7 +2058,7 @@ fn render_documentation_walkthrough() -> Result<()> {
         capture.hold(&mut app, 8)?;
         capture.move_to_time(&mut app, AnalysisPlot::MountPitch, 23.0, 3)?;
         capture.move_to_time(&mut app, AnalysisPlot::MountPitch, 60.0, 22)?;
-        capture.click_at_pointer(&mut app)?;
+        capture.click_label(&mut app, "Pin time", 0)?;
         capture.move_to(&mut app, egui::pos2(740.0, 70.0), 4)?;
         capture.hold(&mut app, 10)?;
         capture.click_label(&mut app, "Show all plots", 0)?;

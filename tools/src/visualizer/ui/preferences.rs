@@ -9,7 +9,7 @@ use super::state::EventVisibility;
 use super::workspace_state::{AnalysisPlot, WorkspaceLayout, WorkspaceState};
 
 const STORAGE_KEY: &str = "imu_gnss_fusion.workspace";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 /// Keep this separate from App and WorkspaceState: recordings, run settings,
 /// tokens, inspection times, and temporary panel focus must never be serialized here.
@@ -35,8 +35,15 @@ impl WorkspacePreferences {
     fn load(storage: Option<&dyn Storage>) -> Option<Self> {
         let value = storage?.get_string(STORAGE_KEY)?;
         let mut preferences: Self = serde_json::from_str(&value).ok()?;
-        if preferences.version != VERSION {
-            return None;
+        // Version 1 showed events by default, so its saved true does not
+        // distinguish an explicit opt-in from the previous startup default.
+        match preferences.version {
+            1 => {
+                preferences.version = VERSION;
+                preferences.show_events = false;
+            }
+            VERSION => {}
+            _ => return None,
         }
         preferences.validate();
         Some(preferences)
@@ -230,6 +237,18 @@ mod tests {
             WorkspacePreferences::load(Some(&storage)),
             Some(hidden_plots)
         );
+    }
+
+    #[test]
+    fn version_one_preferences_migrate_to_hidden_events() {
+        let mut storage = MemoryStorage::default();
+        let mut previous = preferences();
+        previous.version = 1;
+        assert!(previous.show_events);
+        assert!(previous.write(&mut storage));
+        previous.version = VERSION;
+        previous.show_events = false;
+        assert_eq!(WorkspacePreferences::load(Some(&storage)), Some(previous));
     }
 
     #[test]

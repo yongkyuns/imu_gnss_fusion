@@ -305,6 +305,7 @@ impl ReplayOutputSampling {
             &mut data.navigation_cmp_att,
             &mut data.navigation_bias_gyro,
             &mut data.navigation_bias_accel,
+            &mut data.navigation_calibration,
             &mut data.navigation_cov_bias,
             &mut data.navigation_cov_nonbias,
             &mut data.navigation_mount_sigma,
@@ -611,6 +612,7 @@ fn build_generic_replay_plot_data_impl(
     let mut navigation_baz = Vec::new();
     let mut navigation_motion_gyro: [Vec<[f64; 2]>; 3] = std::array::from_fn(|_| Vec::new());
     let mut navigation_motion_accel: [Vec<[f64; 2]>; 3] = std::array::from_fn(|_| Vec::new());
+    let mut navigation_calibration: [Vec<[f64; 2]>; 3] = std::array::from_fn(|_| Vec::new());
     let mut navigation_cov = NavigationUncertaintyTraces::default();
     let mut navigation_mount_dx: [Vec<[f64; 2]>; 3] = std::array::from_fn(|_| Vec::new());
     let mut navigation_nhc_mount_dx: [Vec<[f64; 2]>; 6] = std::array::from_fn(|_| Vec::new());
@@ -836,6 +838,7 @@ fn build_generic_replay_plot_data_impl(
                         &mut navigation_bax,
                         &mut navigation_bay,
                         &mut navigation_baz,
+                        &mut navigation_calibration,
                         &mut navigation_cov,
                         &mut navigation_mount_dx,
                         &mut navigation_nhc_mount_dx,
@@ -922,6 +925,7 @@ fn build_generic_replay_plot_data_impl(
             &mut navigation_bax,
             &mut navigation_bay,
             &mut navigation_baz,
+            &mut navigation_calibration,
             &mut navigation_cov,
             &mut navigation_mount_dx,
             &mut navigation_nhc_mount_dx,
@@ -1185,6 +1189,18 @@ fn build_generic_replay_plot_data_impl(
                 points: sigma_rad_points_to_deg(&navigation_cov.state_sigma[14]),
             },
         ],
+        navigation_calibration: [
+            "Navigation GNSS/IMU delay [s]",
+            "Navigation antenna height [m]",
+            "Navigation rear-axle distance [m]",
+        ]
+        .into_iter()
+        .zip(navigation_calibration)
+        .map(|(name, points)| Trace {
+            name: name.to_string(),
+            points,
+        })
+        .collect(),
         navigation_cov_nonbias: navigation_nonbias_sigma_traces(&navigation_cov),
         navigation_mount_sigma: vec![
             Trace {
@@ -2139,6 +2155,7 @@ fn append_navigation_sample(
     accel_bias_x: &mut Vec<[f64; 2]>,
     accel_bias_y: &mut Vec<[f64; 2]>,
     accel_bias_z: &mut Vec<[f64; 2]>,
+    calibration: &mut [Vec<[f64; 2]>; 3],
     cov: &mut NavigationUncertaintyTraces,
     mount_dx: &mut [Vec<[f64; 2]>; 3],
     _nhc_mount_dx: &mut [Vec<[f64; 2]>; 6],
@@ -2157,14 +2174,16 @@ fn append_navigation_sample(
     if pos_n.last().is_some_and(|point| point[0] == t_s) {
         return;
     }
+    let Some(filter) = fusion.navigation() else {
+        return;
+    };
     let Some(solution) = fusion.solution() else {
         return;
     };
+    let state = filter.state();
     let position_lla = fusion.position_lla_f64();
     let display_pos = navigation_display_position_ned(
-        fusion
-            .navigation()
-            .map(|filter| filter.state().x_e.into_array()),
+        Some(state.x_e.into_array()),
         navigation,
         ref_gnss,
         ref_ecef,
@@ -2198,6 +2217,13 @@ fn append_navigation_sample(
     accel_bias_x.push([t_s, f64::from(navigation.accelerometer_correction[0])]);
     accel_bias_y.push([t_s, f64::from(navigation.accelerometer_correction[1])]);
     accel_bias_z.push([t_s, f64::from(navigation.accelerometer_correction[2])]);
+    for (trace, value) in
+        calibration
+            .iter_mut()
+            .zip([state.delay_s, state.height_m, state.rear_distance_m])
+    {
+        trace.push([t_s, f64::from(value)]);
+    }
     // Position and velocity means are displayed in the first-GNSS NED frame.
     // Their bands must use the same basis as those means, retaining off-diagonal
     // terms even if the initialization anchor differs from the display origin.

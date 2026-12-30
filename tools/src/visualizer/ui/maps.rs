@@ -432,6 +432,8 @@ pub(super) struct TrackOverlay<'a> {
     pub(super) baseline_traces: Vec<&'a Trace>,
     pub(super) headings: Vec<&'a HeadingSample>,
     pub(super) cursor_samples: Vec<&'a MapCursorSample>,
+    pub(super) baseline_cursor_samples: Option<&'a [MapCursorSample]>,
+    pub(super) hovered_time: Option<&'a std::cell::Cell<Option<f64>>>,
     pub(super) road_events: Vec<&'a RoadEventSample>,
     pub(super) road_segments: Vec<&'a RoadSegmentSample>,
     pub(super) map_color: Option<MapColorSeries>,
@@ -555,6 +557,53 @@ impl Plugin for TrackOverlay<'_> {
             draw_map_color_legend(&painter, map_rect, color_scale.scale, &visuals);
         }
         let hover_pos = ui.input(|input| input.pointer.hover_pos());
+        if let Some(hovered_time) = self.hovered_time
+            && response.hovered()
+            && !response.dragged()
+            && let Some(pointer) = hover_pos.filter(|point| map_rect.contains(*point))
+        {
+            // The outage-colored trace is a subset of the ordinary navigation
+            // path. Its cursor samples omit the gaps between outage windows.
+            let is_full_path =
+                |trace: &&Trace| trace.name != "Navigation path during GNSS outage (lon,lat)";
+            let current = self
+                .traces
+                .iter()
+                .copied()
+                .filter(is_full_path)
+                .filter_map(|trace| {
+                    nearest_projected_map_path(
+                        projection,
+                        self.cursor_samples
+                            .iter()
+                            .copied()
+                            .filter(|sample| sample.trace_name == trace.name),
+                        pointer,
+                        point_stride,
+                        self.cursor_t_s,
+                    )
+                });
+            let baseline = self
+                .baseline_traces
+                .iter()
+                .copied()
+                .filter(is_full_path)
+                .filter_map(|trace| {
+                    nearest_projected_map_path(
+                        projection,
+                        self.baseline_cursor_samples?
+                            .iter()
+                            .filter(|sample| sample.trace_name == trace.name),
+                        pointer,
+                        point_stride,
+                        self.cursor_t_s,
+                    )
+                });
+            hovered_time.set(
+                closest_timed_candidate(current.chain(baseline), pointer, self.cursor_t_s)
+                    .map(|(_, time)| time),
+            );
+        }
         if let Some(color_series) = self.map_color.as_ref()
             && let Some(mouse_pos) = hover_pos
             && map_rect.contains(mouse_pos)
@@ -1233,36 +1282,86 @@ fn nearest_colorized_map_sample(
     mouse_pos: egui::Pos2,
     point_stride: usize,
 ) -> Option<(egui::Pos2, f64)> {
-    let mut best: Option<(f32, egui::Pos2, f64)> = None;
+    nearest_projected_map_path(
+        projection,
+        cursor_samples
+            .iter()
+            .copied()
+            .filter(|sample| is_navigation_map_trace(&sample.trace_name)),
+        mouse_pos,
+        point_stride,
+        None,
+    )
+}
+
+fn nearest_projected_map_path<'a>(
+    projection: MapOverlayProjection<'_>,
+    samples: impl Iterator<Item = &'a MapCursorSample>,
+    mouse_pos: egui::Pos2,
+    point_stride: usize,
+    cursor_time: Option<f64>,
+) -> Option<(egui::Pos2, f64)> {
+    nearest_timed_path_sample(
+        samples.step_by(point_stride.max(1)).map(|sample| {
+            (sample.t_s.is_finite()
+                && sample.lon_deg.is_finite()
+                && sample.lat_deg.is_finite()
+                && projection.contains(sample.lon_deg, sample.lat_deg))
+            .then(|| {
+                (
+                    projection.project(sample.lon_deg, sample.lat_deg),
+                    sample.t_s,
+                )
+            })
+        }),
+        mouse_pos,
+        cursor_time,
+    )
+}
+
+pub(super) fn closest_timed_candidate(
+    candidates: impl Iterator<Item = (egui::Pos2, f64)>,
+    mouse_pos: egui::Pos2,
+    cursor_time: Option<f64>,
+) -> Option<(egui::Pos2, f64)> {
+    candidates
+        .filter(|(point, _)| point.distance_sq(mouse_pos) <= 10.0_f32.powi(2))
+        .min_by(|(a, ta), (b, tb)| {
+            a.distance_sq(mouse_pos)
+                .total_cmp(&b.distance_sq(mouse_pos))
+                .then_with(|| {
+                    cursor_time.map_or_else(
+                        || ta.total_cmp(tb),
+                        |time| (ta - time).abs().total_cmp(&(tb - time).abs()),
+                    )
+                })
+        })
+}
+
+/// Resolve a screen-space path hit to acquisition time, respecting explicit
+/// gaps and preserving the nearby inspection time when paths coincide.
+pub(super) fn nearest_timed_path_sample(
+    samples: impl Iterator<Item = Option<(egui::Pos2, f64)>>,
+    mouse_pos: egui::Pos2,
+    cursor_time: Option<f64>,
+) -> Option<(egui::Pos2, f64)> {
     let mut previous: Option<(egui::Pos2, f64)> = None;
-    let stride = point_stride.max(1);
-    for sample in cursor_samples
-        .iter()
-        .copied()
-        .filter(|sample| is_navigation_map_trace(sample.trace_name.as_str()))
-        .step_by(stride)
-    {
-        if !sample.t_s.is_finite()
-            || !sample.lon_deg.is_finite()
-            || !sample.lat_deg.is_finite()
-            || !projection.contains(sample.lon_deg, sample.lat_deg)
-        {
-            previous = None;
-            continue;
+    let candidates = samples.filter_map(|current| {
+        let before = std::mem::replace(&mut previous, current);
+        let (point, time) = current?;
+        if let Some((start, start_t)) = before.filter(|(_, start_t)| *start_t < time) {
+            let (closest, fraction, _) = closest_point_on_segment(start, point, mouse_pos);
+            let time = if start == point {
+                cursor_time.unwrap_or(start_t).clamp(start_t, time)
+            } else {
+                start_t + (time - start_t) * f64::from(fraction)
+            };
+            Some((closest, time))
+        } else {
+            Some((point, time))
         }
-        let pos = projection.project(sample.lon_deg, sample.lat_deg);
-        if let Some((prev_pos, prev_t_s)) = previous {
-            let (closest_pos, segment_fraction, dist_sq) =
-                closest_point_on_segment(prev_pos, pos, mouse_pos);
-            let t_s = prev_t_s + (sample.t_s - prev_t_s) * segment_fraction as f64;
-            match best {
-                Some((best_dist_sq, _, _)) if dist_sq >= best_dist_sq => {}
-                _ => best = Some((dist_sq, closest_pos, t_s)),
-            }
-        }
-        previous = Some((pos, sample.t_s));
-    }
-    best.and_then(|(dist_sq, pos, t_s)| (dist_sq <= 10.0_f32 * 10.0_f32).then_some((pos, t_s)))
+    });
+    closest_timed_candidate(candidates, mouse_pos, cursor_time)
 }
 
 fn closest_point_on_segment(
@@ -1958,6 +2057,7 @@ fn road_segment_color(kind: &str, visuals: &egui::Visuals) -> egui::Color32 {
 pub(super) struct SyntheticTrajectoryTrace {
     pub(super) name: String,
     pub(super) points: Vec<[f64; 2]>,
+    pub(super) times: Vec<f64>,
     pub(super) color: egui::Color32,
 }
 
@@ -1994,9 +2094,19 @@ pub(super) fn synthetic_trajectory_traces(
             .find(|trace| trace.name.contains("Synthetic GNSS path"))
         && let Some(points) = lonlat_trace_to_local_en(gnss, reference)
     {
+        let mut times: Vec<_> = data
+            .map_cursor
+            .iter()
+            .filter(|sample| sample.trace_name == "GNSS-only path (lon,lat)")
+            .map(|sample| sample.t_s)
+            .collect();
+        if times.len() != points.len() {
+            times.clear();
+        }
         traces.push(SyntheticTrajectoryTrace {
             name: "GNSS".to_string(),
             points,
+            times,
             color: map_trace_color("GNSS", visuals),
         });
     }
@@ -2269,6 +2379,7 @@ fn push_position_pair_trace(
         out.push(SyntheticTrajectoryTrace {
             name: name.to_string(),
             points,
+            times: north.points.iter().map(|sample| sample[0]).collect(),
             color,
         });
     }

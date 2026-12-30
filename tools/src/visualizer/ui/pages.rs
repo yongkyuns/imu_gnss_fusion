@@ -7,8 +7,9 @@ use walkers::{Map, Tiles};
 use crate::visualizer::model::{HeadingSample, MapCursorSample, Page, PlotData, Trace};
 
 use super::maps::{
-    BasemapTheme, MapColorSource, TrackOverlay, decimate_trajectory_points, draw_map_attribution,
-    map_color_series, synthetic_cursor_markers, synthetic_trajectory_traces,
+    BasemapTheme, MapColorSource, TrackOverlay, closest_timed_candidate,
+    decimate_trajectory_points, draw_map_attribution, map_color_series, nearest_timed_path_sample,
+    synthetic_cursor_markers, synthetic_trajectory_traces,
 };
 use super::orthogonal::OrthogonalViewKind;
 use super::plots::{
@@ -21,6 +22,7 @@ use super::trace_query::{
     attitude_error_traces, concat_trace_refs, concat_trace_refs_matching, trace_refs,
     vehicle_body_velocity_traces,
 };
+use super::workspace_state::AnalysisPlot;
 use super::{App, LOG_Y_FLOOR, SYNTHETIC_TRAJECTORY_MAX_POINTS};
 
 impl App {
@@ -403,7 +405,7 @@ impl App {
                     plot_response = draw_analysis_sections_page(
                         ui,
                         "Calibration",
-                        "Additive IMU corrections and navigation uncertainty.",
+                        "Additive IMU corrections, timing, antenna and rear-axle geometry, and navigation uncertainty.",
                         vec![
                             plot_section(
                                 "Calibration States",
@@ -425,6 +427,21 @@ impl App {
                                                 .navigation_bias_accel
                                                 .as_slice()])
                                         },
+                                        true,
+                                    ),
+                                    run_plot(
+                                        AnalysisPlot::GnssImuDelay.title(),
+                                        |data| AnalysisPlot::GnssImuDelay.traces(data),
+                                        true,
+                                    ),
+                                    run_plot(
+                                        AnalysisPlot::AntennaHeight.title(),
+                                        |data| AnalysisPlot::AntennaHeight.traces(data),
+                                        true,
+                                    ),
+                                    run_plot(
+                                        AnalysisPlot::RearAxleDistance.title(),
+                                        |data| AnalysisPlot::RearAxleDistance.traces(data),
                                         true,
                                     ),
                                 ],
@@ -816,10 +833,11 @@ impl App {
         if !self.show_navigation {
             map_traces.retain(|t| !t.name.contains("Navigation"));
         }
-        let baseline_traces: Vec<&Trace> = self
+        let baseline = self
             .ghost_data
             .as_ref()
-            .filter(|_| self.workspace.show_baseline && self.show_navigation)
+            .filter(|_| self.workspace.show_baseline && self.show_navigation);
+        let baseline_traces: Vec<&Trace> = baseline
             .map(|data| {
                 data.navigation_map
                     .iter()
@@ -881,12 +899,15 @@ impl App {
             .flatten();
         let attribution = self.map_tiles.attribution();
         let basemap = BasemapTheme::new(self.ui_theme, &attribution);
+        let hovered_time = std::cell::Cell::new(None);
         let track = TrackOverlay {
             palette: basemap.palette(),
             baseline_traces,
             traces: map_traces,
             headings,
             cursor_samples,
+            baseline_cursor_samples: baseline.map(|data| data.map_cursor.as_slice()),
+            hovered_time: self.workspace.pinned_t_s.is_none().then_some(&hovered_time),
             road_events,
             road_segments,
             map_color,
@@ -907,6 +928,13 @@ impl App {
         );
         self.draw_map_color_source_control(ui, _map_response.rect);
         draw_map_attribution(ui, _map_response.rect, &attribution);
+        self.remember_plot_response(
+            ui.ctx(),
+            PlotResponse {
+                hovered_t_s: hovered_time.get(),
+                ..Default::default()
+            },
+        );
     }
 
     fn draw_map_color_source_control(&mut self, ui: &mut egui::Ui, map_rect: egui::Rect) {
@@ -997,7 +1025,28 @@ impl App {
         if !ui.ctx().will_discard() && std::mem::take(&mut self.workspace.recenter_requested) {
             plot = plot.reset();
         }
-        plot.show(ui, |plot_ui| {
+        let response = plot.show(ui, |plot_ui| {
+            let pointer = plot_ui
+                .response()
+                .hover_pos()
+                .filter(|_| self.workspace.pinned_t_s.is_none() && !plot_ui.response().dragged());
+            let hover = pointer.and_then(|pointer| {
+                let candidates = traces.iter().chain(&baseline_traces).filter_map(|trace| {
+                    nearest_timed_path_sample(
+                        trace.points.iter().zip(&trace.times).map(|(point, time)| {
+                            (time.is_finite() && point.iter().all(|v| v.is_finite())).then(|| {
+                                (
+                                    plot_ui.screen_from_plot(PlotPoint::new(point[0], point[1])),
+                                    *time,
+                                )
+                            })
+                        }),
+                        pointer,
+                        cursor_t_s,
+                    )
+                });
+                closest_timed_candidate(candidates, pointer, cursor_t_s).map(|(_, time)| time)
+            });
             let bounds = plot_ui.plot_bounds();
             let auto = plot_ui.auto_bounds();
             let resetting = plot_ui.response().double_clicked();
@@ -1066,7 +1115,15 @@ impl App {
                     );
                 }
             }
+            hover
         });
+        self.remember_plot_response(
+            ui.ctx(),
+            PlotResponse {
+                hovered_t_s: response.inner,
+                ..Default::default()
+            },
+        );
     }
 }
 
