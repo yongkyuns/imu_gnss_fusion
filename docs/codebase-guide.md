@@ -23,12 +23,22 @@ the demo:
    predicts every interval, schedules eligible constraints, assembles the shared
    noise factors, conditions the participating observations and commits a
    successful result. GNSS retains its own physical aperture.
-4. [`navigation/estimation.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/estimation.rs)
-   contains `ObservationBlock`, `ScalarConditioner` and `InnovationHistory`.
-   It gates each physical block before consuming its accepted scalar rows,
-   preserving the correlations needed by later blocks.
-5. Return to `fusion.rs` for `motion()`, `solution()` and `health()`. They derive
-   presentation quantities and usability from the retained core state.
+4. [`navigation/prediction.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/prediction.rs)
+   implements `Prediction::new()` and `mechanize()` for the normalized Heun
+   step. `transition()` and `input_jacobian()` expose its error-state
+   derivatives. `dense()` evaluates the trajectory inside the interval.
+5. [`navigation/measurement/`](https://github.com/yongkyuns/imu_gnss_fusion/tree/main/sensor_fusion/src/navigation/measurement)
+   defines the instantaneous physical models and their Jacobians.
+   `Prediction::integrated_constraints_selected()` and
+   `Prediction::transport_gnss()` transport these models to the jointly
+   conditioned interval.
+6. [`navigation/dense.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/dense.rs)
+   implements `DenseConditioner::update()` for physical-block gates and
+   `finish()` for the joint scalar covariance correction and rotation reset.
+   `write_forecast()` handles covariance-only propagation.
+7. Return to `filter.rs` for injection and commit, and to `fusion.rs` for
+   `motion()`, `solution()` and `health()`. These queries derive presentation
+   quantities and usability from the retained core state.
 
 The GNSS callback queues a fix after initialization; a later IMU call or
 `end_trip()` drains eligible intervals. One public call can therefore process
@@ -54,11 +64,18 @@ All paths in this table are under `sensor_fusion/src/`.
 | Where do the reusable covariance types come from? | [`navigation/covariance.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/covariance.rs) | Re-exports `Factor`, `Udu` and `NumericalError` from `stack-algebra`. |
 | Which health fields are public? | [`diagnostics.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/diagnostics.rs) and `fusion.rs` | `FusionState`, `FusionHealth`, reason bits and their calculation. |
 
-`Model<M>` describes a physical observation: its predicted value, state Jacobian
-`h` and direct six-column IMU-input Jacobian `d`. These matrices are distinct
-from prediction's compact stored derivative and from the temporary common-noise
-factor used for conditioning. This distinction helps when tracing a nonzero
-coefficient from an equation to an update.
+`Model<M>` describes a physical observation through its predicted value, state
+Jacobian `h` and direct six-column IMU-input Jacobian `d`. In `filter.rs`,
+`ApertureSources` and `LatentQuadrature` assemble rows with prior-error
+coefficients followed by shared IMU, latent process and independent observation
+noise coefficients. `dense.rs` combines those rows with the full prior covariance
+to form the joint moments. Its sparse products depend on the structural zeros
+defined by `DynamicJacobian` in `prediction.rs`.
+
+[`navigation/estimation.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/estimation.rs)
+defines the common observation and diagnostic types, and a general factor-based
+conditioner used for initialization and independent comparison of the dense
+runtime update.
 
 The full state transition and sampled-input Jacobian are available through
 `Prediction::transition()` and `input_jacobian()` for inspection. Normal runtime
