@@ -61,3 +61,40 @@ cargo test -p sensor_fusion --release --test navigation_theory --locked \
 The profile sets the constraint and covariance strides to one to measure
 per-interval work. Use the configured recording and firmware for deployment
 qualification. [Testing and recorded replay](../testing.md).
+
+## Navigation structure qualification (2026-12-30)
+
+The interval coordination refactor (`1574989`, baseline navigation code
+`65ed90a`) separates physical observation assembly and shared noise sources
+from the filter's stepping and commit logic. The deployed sparse numerical
+kernels retain their state ordering, noise products and accumulation order.
+
+Matched release builds were evaluated with the same bare-metal Cortex-M4F
+benchmark at 100 Hz IMU input, 2 Hz GNSS, and 10/20/50 Hz constraint cadence.
+Each run consumes 2,000 intervals with absent, intermittent or continuous
+qualified turns, including GNSS at interior and endpoint epochs. Both the
+ordinary and rank-two builds use covariance stride 5. Rust 1.99.1,
+`thumbv7em-none-eabihf`, `portable-math`, optimization level 3 and one codegen
+unit are matched. The rank-two build additionally enables `schmidt-turn`.
+QEMU 11.1.2 counts guest instructions and the fixture measures stack high-water
+with a fill pattern.
+
+| Profile | Instruction change across nine cases | Peak fixture stack, bytes | Linked text, bytes |
+| --- | ---: | ---: | ---: |
+| Ordinary | +0.033% to +0.134% | 39,812 → 37,492 | 105,784 → 106,008 |
+| Rank-two | +0.062% to +0.354% | 48,812 → 39,644 | 123,120 → 122,744 |
+
+All 18 embedded cases match accepted observation counts and the final nominal
+state and covariance checksum. Filter object size is unchanged. Host trace
+checksums include every nominal state, all 441 covariance entries, corrections
+and block innovations over 14,400 synthetic intervals at 10/20/50 Hz with both
+profiles. They match exactly. On the covered-parking GNSS outage recording,
+194,405 committed intervals per 10/20 Hz rank-two replay match the complete
+trace checksum with zero runtime errors. No external trajectory reference is
+used. The default, portable-math and all-feature Rust test runs pass (82, 82 and
+87 tests respectively, plus the ignored host timing test in each build).
+
+The instruction count and stack measurement are Cortex-M4F fixture results.
+Physical CoreS3 cycle time, cache behavior and stack use require measurement
+in the linked product. The NXRS IRAM selector patterns still cover the
+relocated latent-source functions and the existing numerical kernels.
