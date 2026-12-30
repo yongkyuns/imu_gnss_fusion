@@ -20,9 +20,8 @@ the demo:
    intervals. Automatic startup installs a local prior before normal draining.
 3. [`navigation/filter.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/filter.rs)
    implements `NavigationFilter::step()`. It validates a contiguous interval,
-   predicts every interval, schedules eligible constraints, assembles the shared
-   noise factors, conditions the participating observations and commits a
-   successful result. GNSS retains its own physical aperture.
+   schedules eligible constraints, chooses the prediction or aided path, and
+   commits a successful interval. GNSS retains its own acquisition epoch.
 4. [`navigation/prediction.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/prediction.rs)
    implements `Prediction::new()` and `mechanize()` for the normalized Heun
    step. `transition()` and `input_jacobian()` expose its error-state
@@ -32,11 +31,15 @@ the demo:
    `Prediction::integrated_constraints_selected()` and
    `Prediction::transport_gnss()` transport these models to the jointly
    conditioned interval.
-6. [`navigation/dense.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/dense.rs)
+6. [`navigation/filter/conditioning.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/filter/conditioning.rs)
+   coordinates covariance forecasting, builds participating observation blocks
+   with the shared source layout in `filter/sources.rs`, and invokes the
+   numerical conditioner.
+7. [`navigation/dense.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/dense.rs)
    implements `DenseConditioner::update()` for physical-block gates and
    `finish()` for the joint scalar covariance correction and rotation reset.
    `write_forecast()` handles covariance-only propagation.
-7. Return to `filter.rs` for injection and commit, and to `fusion.rs` for
+8. Return to `filter.rs` for injection and commit, and to `fusion.rs` for
    `motion()`, `solution()` and `health()`. These queries derive presentation
    quantities and usability from the retained core state.
 
@@ -54,6 +57,7 @@ All paths in this table are under `sensor_fusion/src/`.
 | What is estimated, and how is a correction applied? | [`navigation/state.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/state.rs) | `NominalState`, `ErrorIndex`, `inject()`, `reset_jacobian()`. |
 | How do samples propagate the state? | [`navigation/prediction.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/prediction.rs) | `ImuInput`, `Prediction`, `DensePrediction`, analytic Heun derivatives. |
 | When are vehicle constraints evaluated? | [`navigation/filter.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/filter.rs) | The consumed-interval schedule, separate eligible durations and independent constraint-noise scaling. |
+| How are observation and process noise combined? | [`navigation/filter/conditioning.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/filter/conditioning.rs), [`navigation/filter/sources.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/filter/sources.rs) | Batch forecast, physical block construction, shared aperture sources and latent quadrature. |
 | What does an observation predict? | [`navigation/measurement/`](https://github.com/yongkyuns/imu_gnss_fusion/tree/main/sensor_fusion/src/navigation/measurement) | `Model<M>`, `Geometry`, separate GNSS, rear-axle, gyro-turn and gravity modules. |
 | Where are noise units, gates, cadence and estimated/considered choices defined? | [`navigation/config.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/config.rs) | `SpectralDensity`, `MeasurementCovariance`, `NoiseModel`, `InnovationGates`, `CalibrationPolicy`, `FilterConfig.pseudo_measurement_stride`. |
 | Where are gravity orientation and prior refinement defined? | [`navigation/initialization.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/initialization.rs) | `gravity_alignment()`, `GravityObservation`, `refine_gravity_prior_with_policy()`. |
@@ -65,7 +69,7 @@ All paths in this table are under `sensor_fusion/src/`.
 | Which health fields are public? | [`diagnostics.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/diagnostics.rs) and `fusion.rs` | `FusionState`, `FusionHealth`, reason bits and their calculation. |
 
 `Model<M>` describes a physical observation through its predicted value, state
-Jacobian `h` and direct six-column IMU-input Jacobian `d`. In `filter.rs`,
+Jacobian `h` and direct six-column IMU-input Jacobian `d`. In `filter/sources.rs`,
 `ApertureSources` and `LatentQuadrature` assemble rows with prior-error
 coefficients followed by shared IMU, latent process and independent observation
 noise coefficients. `dense.rs` combines those rows with the full prior covariance
@@ -127,7 +131,7 @@ retain the limits of the reference system.
 
 For a new physical measurement, begin with its meaning, frame, epoch and noise
 sources in the formulation. Implement its model in `measurement/`, connect its
-common-noise columns in `filter.rs`, and add the independent model and reference
+common-noise columns in `filter/conditioning.rs`, and add the independent model and reference
 checks. A direct IMU dependence belongs in `d` and the shared noise factor; it
 must remain correlated with prediction.
 

@@ -182,7 +182,8 @@ stream; see [timing and lifecycle](runtime-state-and-persistence.md).
 | `navigation/state.rs` | Nominal state, local error order, additive corrections, left rotation injection and reset. |
 | `navigation/prediction.rs` | ECEF dynamics, Heun integration, compact analytic Jacobian blocks and within-interval evaluation. |
 | `navigation/measurement/` | Antenna position/velocity, rear-axle velocity, gyro-turn and startup gravity predictions and Jacobians. |
-| `navigation/filter.rs` | Common factor assembly, physical epochs, constraint cadence and eligible duration, correlation and commit. |
+| `navigation/filter.rs` | Physical epochs, constraint schedule, prediction batching and atomic commit. |
+| `navigation/filter/conditioning.rs`, `navigation/filter/sources.rs` | Covariance forecasting, physical observation blocks and shared aperture noise sources. |
 | `navigation/dense.rs` | Dense covariance propagation, physical-block gates, scalar conditioning, considered-parameter gains and rotation reset. |
 | `navigation/schmidt_turn.rs`, `navigation/turn_axis_aperture.rs` | Optional rank-two cross-covariance and correlated aperture moments. |
 | `navigation/estimation.rs` | General joint-factor inspection and conditioning helpers, diagnostics. |

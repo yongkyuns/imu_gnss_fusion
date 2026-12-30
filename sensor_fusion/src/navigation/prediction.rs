@@ -7,7 +7,8 @@
 use super::geodetic::{EARTH_RATE, Ecef, Mat3, Position, Sensor};
 use super::measurement::{self, Geometry, Model};
 use super::state::{
-    ErrorMatrix, ErrorState, InputJacobian, ModelError, NominalState, StoredDirection,
+    ERROR_DIM, ErrorIndex as E, ErrorMatrix, ErrorState, InputJacobian, ModelError, NominalState,
+    StoredDirection,
 };
 #[cfg(not(feature = "std"))]
 #[allow(unused_imports)] // Tests or unified dependencies can also link std.
@@ -21,6 +22,10 @@ use stack_algebra::{Factor, Matrix, MatrixWrite, Quaternion, Vector, vector};
 // Calibration, mounting and geometry coordinates remain constant in this map.
 type StoredDerivative = Vector<10>;
 
+// Shared with the sparse covariance products in dense.rs.
+pub(crate) const POSITION_TRANSITION_COLUMNS: usize = E::GYRO_CORRECTION;
+pub(crate) const VELOCITY_TRANSITION_COLUMNS: usize = E::MOUNT;
+
 // Heun RK2 structural zeros, not a magnitude threshold. Position has no
 // gyro-correction derivative: its second-stage velocity depends on the
 // first-stage acceleration, not the second-stage attitude. Attitude depends
@@ -28,8 +33,8 @@ type StoredDerivative = Vector<10>;
 // state rows are identity. The input Jacobian reuses correction columns.
 #[derive(Clone, Copy, Debug)]
 struct DynamicJacobian {
-    position: Matrix<3, 12>,
-    velocity: Matrix<3, 15>,
+    position: Matrix<3, POSITION_TRANSITION_COLUMNS>,
+    velocity: Matrix<3, VELOCITY_TRANSITION_COLUMNS>,
     // First three columns are attitude; last three are gyro correction.
     attitude: Matrix<3, 6>,
 }
@@ -45,20 +50,20 @@ impl DynamicJacobian {
 
     fn attitude_column(column: usize) -> Option<usize> {
         match column {
-            6..=8 => Some(column - 6),
-            12..=14 => Some(column - 9),
+            E::ATTITUDE..=E::ATTITUDE_LAST => Some(column - E::ATTITUDE),
+            E::GYRO_CORRECTION..=E::GYRO_CORRECTION_LAST => Some(column - E::ACCEL_CORRECTION),
             _ => None,
         }
     }
 
     fn set_column(&mut self, column: usize, tangent: &Vector<9>) {
         for row in 0..3 {
-            if column < 12 {
+            if column < POSITION_TRANSITION_COLUMNS {
                 self.position[(row, column)] = tangent[row];
             }
-            self.velocity[(row, column)] = tangent[3 + row];
+            self.velocity[(row, column)] = tangent[E::VELOCITY + row];
             if let Some(packed) = Self::attitude_column(column) {
-                self.attitude[(row, packed)] = tangent[6 + row];
+                self.attitude[(row, packed)] = tangent[E::ATTITUDE + row];
             }
         }
     }
@@ -71,18 +76,26 @@ impl DynamicJacobian {
 
     fn write_transition(&self, mut write: impl FnMut(usize, usize, f32)) {
         for row in 0..3 {
-            for column in 0..12 {
+            for column in 0..POSITION_TRANSITION_COLUMNS {
                 write(row, column, self.position[(row, column)]);
             }
-            for column in 0..15 {
-                write(3 + row, column, self.velocity[(row, column)]);
+            for column in 0..VELOCITY_TRANSITION_COLUMNS {
+                write(E::VELOCITY + row, column, self.velocity[(row, column)]);
             }
             for column in 0..3 {
-                write(6 + row, 6 + column, self.attitude[(row, column)]);
-                write(6 + row, 12 + column, self.attitude[(row, 3 + column)]);
+                write(
+                    E::ATTITUDE + row,
+                    E::ATTITUDE + column,
+                    self.attitude[(row, column)],
+                );
+                write(
+                    E::ATTITUDE + row,
+                    E::GYRO_CORRECTION + column,
+                    self.attitude[(row, 3 + column)],
+                );
             }
         }
-        for axis in 9..21 {
+        for axis in E::ACCEL_CORRECTION..ERROR_DIM {
             write(axis, axis, 1.0);
         }
     }
@@ -91,10 +104,10 @@ impl DynamicJacobian {
         let mut input = InputJacobian::zeros();
         input
             .block_mut_at::<3, 3, 0, 0>()
-            .copy_from(&self.position.block_at::<3, 3, 0, 9>());
+            .copy_from(&self.position.block_at::<3, 3, 0, { E::ACCEL_CORRECTION }>());
         input
             .block_mut_at::<3, 6, 3, 0>()
-            .copy_from(&self.velocity.block_at::<3, 6, 0, 9>());
+            .copy_from(&self.velocity.block_at::<3, 6, 0, { E::ACCEL_CORRECTION }>());
         input
             .block_mut_at::<3, 3, 6, 3>()
             .copy_from(&self.attitude.block_at::<3, 3, 0, 3>());
@@ -105,37 +118,37 @@ impl DynamicJacobian {
     fn propagate_white<const C: usize>(&self, white: &Matrix<6, 6>, output: &mut Factor<21, C>) {
         let upper = white.upper_triangular();
         upper.premul_prefix_into(
-            &self.position.block_at::<3, 3, 0, 9>(),
-            &mut output.block_mut_at::<3, 6, 0, 21>(),
+            &self.position.block_at::<3, 3, 0, { E::ACCEL_CORRECTION }>(),
+            &mut output.block_mut_at::<3, 6, 0, ERROR_DIM>(),
         );
         upper.premul_into(
-            &self.velocity.block_at::<3, 6, 0, 9>(),
-            &mut output.block_mut_at::<3, 6, 3, 21>(),
+            &self.velocity.block_at::<3, 6, 0, { E::ACCEL_CORRECTION }>(),
+            &mut output.block_mut_at::<3, 6, { E::VELOCITY }, ERROR_DIM>(),
         );
         upper.premul_split_into::<3, 3, 3, 3, 6>(
             &self.attitude.block_at::<3, 3, 0, 3>(),
-            &mut output.block_mut_at::<3, 6, 6, 21>(),
+            &mut output.block_mut_at::<3, 6, { E::ATTITUDE }, ERROR_DIM>(),
         );
     }
 
     // H times the computed part of Phi, in original row/column order.
     // The caller adds the identity rows only after extracting input columns.
     fn premul<const M: usize>(&self, h: &Matrix<M, 21>, output: &mut Matrix<M, 21>) {
-        for column in 0..15 {
+        for column in 0..VELOCITY_TRANSITION_COLUMNS {
             let attitude = Self::attitude_column(column);
             for row in 0..M {
                 let mut value = 0.0;
-                if column < 12 {
+                if column < POSITION_TRANSITION_COLUMNS {
                     for k in 0..3 {
                         value += h[(row, k)] * self.position[(k, column)];
                     }
                 }
                 for k in 0..3 {
-                    value += h[(row, 3 + k)] * self.velocity[(k, column)];
+                    value += h[(row, E::VELOCITY + k)] * self.velocity[(k, column)];
                 }
                 if let Some(packed) = attitude {
                     for k in 0..3 {
-                        value += h[(row, 6 + k)] * self.attitude[(k, packed)];
+                        value += h[(row, E::ATTITUDE + k)] * self.attitude[(k, packed)];
                     }
                 }
                 output[(row, column)] = value;
@@ -293,7 +306,7 @@ impl Prediction {
         let mut dynamic = DynamicJacobian::zero();
         // The first fifteen coordinates cover every dynamic direction. Inputs
         // enter through their sum with the six correction coordinates.
-        for col in 0..15 {
+        for col in 0..VELOCITY_TRANSITION_COLUMNS {
             let (d0, dk0, de) = self.euler_direction(col);
             let dk1 = self.derivative_euler.apply(&de, col);
             let dr = Vector::from_fn(|i, _| d0[i] + (offset - beta) * dk0[i] + beta * dk1[i]);
@@ -307,7 +320,10 @@ impl Prediction {
             if !tangent.iter().all(|x| x.is_finite()) {
                 return Err(ModelError::InvalidState);
             }
-            debug_assert!(col < 12 || tangent.segment_at::<3, 0>().iter().all(|&x| x == 0.));
+            debug_assert!(
+                col < POSITION_TRANSITION_COLUMNS
+                    || tangent.segment_at::<3, 0>().iter().all(|&x| x == 0.)
+            );
             debug_assert!(
                 DynamicJacobian::attitude_column(col).is_some()
                     || tangent.segment_at::<3, 6>().iter().all(|&x| x == 0.)
@@ -395,7 +411,7 @@ impl Prediction {
             result.value[row] =
                 (0.5 * self.dt * (m0.value[row] as f32 + m1.value[row] as f32)) as f64;
         }
-        for col in 0..15 {
+        for col in 0..VELOCITY_TRANSITION_COLUMNS {
             let (_, _, de) = self.euler_direction(col);
             let attitude = if DynamicJacobian::attitude_column(col).is_some() {
                 left_project(
@@ -416,7 +432,7 @@ impl Prediction {
                 for i in 0..3 {
                     h1 += m1.h[(r, i + 6)] * attitude[i];
                 }
-                if col >= 9 {
+                if col >= E::ACCEL_CORRECTION {
                     h1 += m1.h[(r, col)];
                 }
                 result.h[(r, col)] = 0.5 * self.dt * (m0.h[(r, col)] + h1);
@@ -426,11 +442,11 @@ impl Prediction {
             if !active[r] {
                 continue;
             }
-            for col in 15..21 {
+            for col in E::MOUNT..ERROR_DIM {
                 result.h[(r, col)] = 0.5 * self.dt * (m0.h[(r, col)] + m1.h[(r, col)]);
             }
             for col in 0..6 {
-                result.d[(r, col)] = result.h[(r, 9 + col)];
+                result.d[(r, col)] = result.h[(r, E::ACCEL_CORRECTION + col)];
             }
         }
         result
@@ -458,7 +474,9 @@ impl Prediction {
         // calibration/geometry rows. The sampled-input product is exactly
         // columns 9..15 of the dynamic product, before the identity terms.
         dense.dynamic.premul(&instantaneous.h, &mut result.h);
-        result.d.copy_from(&result.h.block_at::<6, 6, 0, 9>());
+        result
+            .d
+            .copy_from(&result.h.block_at::<6, 6, 0, { E::ACCEL_CORRECTION }>());
         result.d += instantaneous.d;
         for column in 9..21 {
             for row in 0..6 {

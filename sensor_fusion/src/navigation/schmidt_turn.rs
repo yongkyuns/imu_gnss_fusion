@@ -2,6 +2,9 @@
 use super::turn_axis_aperture::compact_axis_aperture;
 use super::*;
 use crate::navigation::dense::TurnAxisMoments;
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)]
+use stack_algebra::Float as _;
 
 const NAV: usize = 21;
 

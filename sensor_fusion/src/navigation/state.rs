@@ -6,9 +6,10 @@ use stack_algebra::{Matrix, Vector};
 
 pub const ERROR_DIM: usize = 21;
 pub const NOMINAL_DIM: usize = 23;
+pub(crate) const IMU_INPUT_DIM: usize = 6;
 pub type ErrorState = Vector<ERROR_DIM>;
 pub type ErrorMatrix = Matrix<ERROR_DIM, ERROR_DIM>;
-pub type InputJacobian = Matrix<ERROR_DIM, 6>;
+pub type InputJacobian = Matrix<ERROR_DIM, IMU_INPUT_DIM>;
 pub(crate) type StoredDirection = Vector<NOMINAL_DIM>;
 
 /// Block starts in the local error vector, never quaternion component indices.
@@ -23,6 +24,12 @@ impl ErrorIndex {
     pub const DELAY: usize = 18;
     pub const HEIGHT: usize = 19;
     pub const REAR_DISTANCE: usize = 20;
+
+    // Inclusive ends for the sparse covariance and prediction kernels.
+    pub(crate) const POSITION_LAST: usize = Self::VELOCITY - 1;
+    pub(crate) const VELOCITY_LAST: usize = Self::ATTITUDE - 1;
+    pub(crate) const ATTITUDE_LAST: usize = Self::ACCEL_CORRECTION - 1;
+    pub(crate) const GYRO_CORRECTION_LAST: usize = Self::MOUNT - 1;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

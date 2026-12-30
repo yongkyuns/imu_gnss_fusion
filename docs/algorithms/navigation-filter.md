@@ -655,7 +655,8 @@ extension or expose a correlation-time setting.
 | Nominal/error ordering and injection | [`state.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/state.rs) |
 | Heun map, compact derivatives and dense epochs | [`prediction.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/prediction.rs) |
 | Physical values and Jacobians | [`measurement/`](https://github.com/yongkyuns/imu_gnss_fusion/tree/main/sensor_fusion/src/navigation/measurement) |
-| Shared sources, interval association and atomic commit | [`filter.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/filter.rs) |
+| Interval association, cadence and atomic commit | [`filter.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/filter.rs) |
+| Physical block assembly and shared noise sources | [`filter/conditioning.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/filter/conditioning.rs), [`filter/sources.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/filter/sources.rs) |
 | Runtime covariance propagation, block gates, scalar innovations and reset | [`dense.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/dense.rs) |
 | Observation types, diagnostics and general factor-based conditioning | [`estimation.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/estimation.rs) |
 | Physical noise and configuration types | [`config.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/config.rs) |
