@@ -1,0 +1,21 @@
+{
+  "nxrs_commit": "34f86ad9b841a770ff0ea64637d1c7b7245fe0aa",
+  "fusion_commit": "62b3bc76b9cb06a6c082456abef21c372d2239e9",
+  "nuttx_commit": "4268617f28ad0ed7e900a081ea1b33c9347458b3",
+  "nuttx_apps_commit": "3c772ea35b9245972e18999828f7b533e6fc57cc",
+  "image_sha256": "bfbe447976d05f0cd481fdfb0433b539c1436ad55e99f5bb269beb9bae9a4b5f",
+  "image_bytes": 2199024,
+  "resolved_config_sha256": "555cf6533c97c79bbf86ead30bbe80d0052bc3ef6c8d27a82497462af34e8d47",
+  "fixture_sha256": "4bface2f2f7fccfe741bfc0a2c025f1c25324ef1f5bd066c4a1f0c30c7dd818c",
+  "covariance_stride": 5,
+  "pseudo_measurement_stride": 5,
+  "imu_rate_hz": 100,
+  "nominal_nhc_rate_hz": 20,
+  "nominal_gyro_turn_rate_hz": 20,
+  "elf_text_bytes": 1341613,
+  "elf_data_bytes": 845436,
+  "dram0_bss_bytes": 77320,
+  "dram0_data_bytes": 22632,
+  "probe_abi_compatible": true,
+  "reference_report_commit": "ea3d937a58883a81ac19c76d4d2e517f9c7b3123"
+}

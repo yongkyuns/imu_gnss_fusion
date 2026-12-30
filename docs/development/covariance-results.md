@@ -394,3 +394,53 @@ Evidence: [summary](../_static/validation/rank-two-turn/physical-cores3/physical
 [fixture identity](../_static/validation/rank-two-turn/physical-cores3/fixture.json),
 [reproduction steps](../_static/validation/rank-two-turn/physical-cores3/reproduction.txt),
 [full-flash restoration receipt](../_static/validation/rank-two-turn/physical-cores3/restore.json).
+
+### CoreS3 20 Hz NHC rate comparison (2026-12-29)
+
+The same physical CoreS3, NXRS revision, fixture, compiler, resolved
+NuttX configuration, probe, and explicit reduced-Y rank-two profile
+were used with `pseudo_measurement_stride=5` on both estimators, compared
+with the earlier stride-10 rank-two measurement. Covariance stride stays
+five. The shared pseudo scheduler increases the rear-axle NHC and
+eligible gyro-turn cadence together. CPU counters use the same 105–200 s
+interval after initialization; timing includes the entire frame-limited
+run and shutdown. The 10 Hz result is the preceding independent run
+above on the same device.
+
+| Measurement | 10 Hz | 20 Hz |
+| --- | ---: | ---: |
+| Fusion worker CPU duty (one core) | 56.57% | 67.94% |
+| Total busy CPU (two-core capacity) | 46.43% | 53.75% |
+| Motion Tracker task CPU duty (one core) | 18.84% | 20.57% |
+| Fusion peak stack used / 61,216 B | 50,992 B | 50,992 B |
+| Fusion stack headroom | 16.70% | 16.70% |
+| IMU lane operations processed | 42,368 | 42,370 |
+| Mean / maximum IMU processing time | 1.398 / 60.198 ms | 1.755 / 78.966 ms |
+| IMU operations ≥15 ms | 805 (1.90%) | 954 (2.25%) |
+| Mean / maximum IMU capture age | 6.103 / 116.562 ms | 8.155 / 126.044 ms |
+| GNSS lane operations processed | 618 | 618 |
+| Late GNSS rejection / continuity reset | 0 / 0 | 0 / 0 |
+| IMU sequence gaps and rejected lane measurements | 0 | 0 |
+| Final active health, both lanes | Running | Running |
+
+Doubling the pseudo rate costs an additional 11.36 percentage points of
+one core (20.1% relative), leaving 32.1% of one core available relative to
+fusion duty and 46.3% of aggregate CPU capacity idle. The prior recorded
+left-turn analysis shows the maximum position correction falling from
+31.3 to 15.3 cm at 20 Hz. The existing known-truth results retain zero
+low endpoint marginal coverages across the 189 state/motion pairs at both
+rates, with joint NEES/21 of 0.517 and 0.523. The physical playback meets
+the CPU capacity and minimum stack criteria with the existing warning
+below 20% stack headroom. Peak latency increases. The two bounded runs
+support 20 Hz for the tested workload; the production pseudo rate remains
+10 Hz pending any decision to adopt the new setting.
+
+Evidence: [20 Hz summary](../_static/validation/rank-two-turn/physical-cores3/rate-20hz/physical-summary.csv),
+[CPU interval](../_static/validation/rank-two-turn/physical-cores3/rate-20hz/worker-cpu-interval.csv),
+[CPU counters](../_static/validation/rank-two-turn/physical-cores3/rate-20hz/worker-cpu-samples.csv),
+[stack samples](../_static/validation/rank-two-turn/physical-cores3/rate-20hz/stack-samples.csv),
+[operation timing](../_static/validation/rank-two-turn/physical-cores3/rate-20hz/physical-timing.csv),
+[GNSS delivery](../_static/validation/rank-two-turn/physical-cores3/rate-20hz/physical-gnss-delivery.csv),
+[build provenance](../_static/validation/rank-two-turn/physical-cores3/rate-20hz/build-provenance.json),
+[10 Hz baseline](../_static/validation/rank-two-turn/physical-cores3/physical-summary.csv),
+[full-flash restoration receipt](../_static/validation/rank-two-turn/physical-cores3/rate-20hz/restore.json).
