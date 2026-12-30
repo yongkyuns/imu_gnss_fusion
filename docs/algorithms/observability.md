@@ -83,7 +83,12 @@ correction to other coordinates.
 The sustained-turn test establishes excitation, while the deployment's motion
 profile establishes applicability. Unsupported bank, suspension or slip
 intervals should omit the affected constraint rows. Arbitrarily inflating
-variance does not derive a valid physical model for those intervals.
+variance does not derive a valid physical model for those intervals. The
+[considered turn-axis model](navigation-filter.md#considered-turn-axis-correlation)
+accounts for finite temporal correlation under its stationary assumptions.
+A persistent bank that is confounded with mounting tilt remains unobservable
+from these gyro-turn observations alone; the qualification study found roll
+undercoverage with a constant bank.
 
 ## Rear-axle distance
 

@@ -32,6 +32,7 @@ change its physical model mid-trip.
 | `filter.geometry` | Known fixed antenna and rear-axle lever components in car FRD. |
 | `filter.gates` | Squared Mahalanobis limits for original physical observation blocks. |
 | `filter.calibration` | Calibration means to estimate or deliberately hold fixed with retained uncertainty. |
+| `filter.schmidt_turn` (feature `schmidt-turn`) | Optional two-axis considered OU disturbance for gyro-turn correlation. |
 | `filter.pseudo_measurement_stride` | Positive `NonZeroU16` count of consumed IMU intervals between vehicle-constraint opportunities; default 10. |
 | `filter.covariance_stride` | Maximum prediction-only batch length in IMU intervals; default 5. Set to 1 for per-interval propagation. |
 | `filter.max_interval_s` | Largest supported physical IMU interval. |
@@ -45,6 +46,12 @@ in the committed automotive recordings. Receiver uncertainty, installed geometry
 startup priors and motion-constraint error still need characterization for the
 deployment. The [noise-profile report](development/recorded-noise-profile.md)
 records the baseline measurements and their limits.
+
+The optional `schmidt-turn` feature exposes `Config::rank_two_turn_baseline()`
+as an explicit reduced-Y replay/deployment profile. `Config::default()` leaves
+this model inactive. See the [formulation](algorithms/navigation-filter.md#considered-turn-axis-correlation)
+and [qualification results](development/covariance-results.md#compact-rank-two-gyro-turn-observation-2026-12-29)
+for the likelihood parameters, supported cadence and limitations.
 
 For direct interval callers, `NavigationFilter::covariance()` returns the most
 recent committed `DenseCovariance`. Use `variances()` for marginal variances

@@ -250,8 +250,9 @@ every tenth successfully consumed IMU interval: approximately 10 Hz for regular
 even when neither constraint is applicable, so it is a schedule of opportunities,
 not a count of accepted measurements.
 
-Every interval still propagates the state and covariance, and GNSS is evaluated
-in its own aperture regardless of this schedule. Between scheduled opportunities,
+Every interval propagates the nominal state. Covariance may be batched across
+prediction-only intervals as described in [prediction-only batching](#prediction-only-batching).
+GNSS is evaluated in its own aperture regardless of the constraint schedule. Between scheduled opportunities,
 the runtime skips constraint residual and Jacobian evaluation. At an opportunity,
 it uses only the current aperture's two Heun stages. It does not store or average
 the skipped constraint observations. If GNSS and constraints coincide, their
@@ -346,6 +347,8 @@ $$
 
 The implementation keeps the prior as a symmetric matrix. It combines the
 prior term `J P Jᵀ` with the products of the shared physical noise columns.
+The first 21 columns carry prior-state sensitivities. The mathematical
+factor $\mathbf L_0$ need not be explicitly formed.
 The propagation kernel traverses the fixed nonzero transition blocks and
 uses the identity rows for the twelve static coordinates. The columns
 describe sources of uncertainty while the estimator state stays 21-dimensional. The maximum production factor has 65 columns: 21 prior, six IMU,
@@ -358,6 +361,108 @@ interior GNSS epoch partitions the interval so drift after acquisition cannot
 affect that observation. This also preserves the correct clock-drift timing
 sensitivity. These factors approximate the continuous driving process to the
 order described in the paper; no numerical differentiation runs in production.
+
+## Considered turn-axis correlation
+
+Qualified turns supply mounting-tilt information, but chassis roll and pitch
+motion can create temporally correlated transverse angular rates. The optional
+`schmidt-turn` feature models two considered, zero-mean turn-axis errors while
+retaining the 21 navigation coordinates. Select `Config::rank_two_turn_baseline()`
+explicitly. `Config::default()` retains the independent white gyro-turn model.
+The [qualification results](../development/covariance-results.md#compact-rank-two-gyro-turn-observation-2026-12-29)
+describe the fitted profile and remaining limitations.
+
+Let $a_i$, $i\in\{1,2\}$, be the small transverse-to-axial angular-rate
+disturbances in the car-forward and car-right gyro-turn rows. The considered
+estimates are zero, so $\delta a_i=a_i-\hat a_i=a_i$. Each is an independent
+stationary Ornstein–Uhlenbeck process with angle standard deviation
+$\sigma_{a,i}$ and correlation time $T_{a,i}$:
+
+$$
+\begin{aligned}
+\delta\dot a_i&=-\delta a_i/T_{a,i}+\nu_{a,i},\\
+\mathbb E[\nu_{a,i}(t)\nu_{a,j}(t')]&=
+(2\sigma_{a,i}^2/T_{a,i})\delta_{ij}\delta(t-t').
+\end{aligned}
+$$
+
+The stationary covariance is $\boldsymbol\Sigma_a=\operatorname{diag}(\sigma_{a,i}^2)$.
+The filter stores $\mathbf C_{za,k}=\operatorname{Cov}(\delta\mathbf z_k,\delta\mathbf a_k)$,
+a $21\times2$ cross-covariance initialized to zero. Over the selected physical
+aperture of length $h$, define $\rho_i=\exp(-h/T_{a,i})$ and
+$\beta_{a,i}=T_{a,i}(1-\rho_i)$. Then
+$\delta a_{i,k+1}=\rho_i\delta a_{i,k}+\eta_{a,i,k}$ and
+$I_{i,k}=\int_{t_k}^{t_{k+1}}\delta a_i(t)\,dt=\beta_{a,i}\delta a_{i,k}+\eta_{I,i,k}$,
+with exact conditional moments
+
+$$
+\begin{aligned}
+q_{aa,i}&=\sigma_{a,i}^2(1-\rho_i^2),\\
+q_{aI,i}&=\sigma_{a,i}^2T_{a,i}(1-\rho_i)^2,\\
+q_{II,i}&=2\sigma_{a,i}^2T_{a,i}^2
+\left[\frac{h}{T_{a,i}}-2(1-\rho_i)+\frac{1-\rho_i^2}{2}\right].
+\end{aligned}
+$$
+
+Here $q_{aa,i}$ and $q_{II,i}$ are the conditional endpoint and integral
+variances, and $q_{aI,i}$ is their covariance. In the admitted turn aperture,
+$\hat\omega_{c,k}=\hat\omega_{ec,3}^c(t_k+h/2)$ is the signed estimated car-down
+body angular rate at the nominal midpoint. The extra residual term is
+$-\hat\omega_{c,k}I_{i,k}$, consistent with the integrated zero-target gyro-turn
+residual. Its coefficient against the aperture-start error is
+$g_{i,k}=-\hat\omega_{c,k}\beta_{a,i}$, stationary variance is
+$v_{i,k}=g_{i,k}^2\sigma_{a,i}^2+\hat\omega_{c,k}^2q_{II,i}$, and covariance
+with the endpoint axis error is $c_{i,k}=-\hat\omega_{c,k}\sigma_{a,i}^2\beta_{a,i}$.
+The OU term is integrated over the actual aperture $h$; the $h^2/T_X$ scaling
+applies only to the independent white constraint covariance.
+
+Let $\mathbf E_{T,k}$ embed the two turn rows in the stacked observation vector
+(zero for all other rows), $\mathbf A_{a,k}=\mathbf E_{T,k}\operatorname{diag}(g_{i,k})$,
+and $\boldsymbol\Phi_{a,k}=\operatorname{diag}(\rho_i)$. Subscript $\mathrm{ref}$
+denotes the ordinary joint moments from the common factor. The added likelihood
+moments and forecast cross-covariance are
+
+$$
+\begin{aligned}
+\mathbf C_{za,k+1}^-&=\boldsymbol\Phi_k\mathbf C_{za,k}\boldsymbol\Phi_{a,k}^{\mathsf T},\\
+\mathbf C_{ey}&=\mathbf C_{ey,\mathrm{ref}}+\boldsymbol\Phi_k\mathbf C_{za,k}\mathbf A_{a,k}^{\mathsf T},\\
+\mathbf S&=\mathbf S_{\mathrm{ref}}+\mathbf A_{y,k}\mathbf C_{za,k}\mathbf A_{a,k}^{\mathsf T}\\
+&\quad+\mathbf A_{a,k}\mathbf C_{za,k}^{\mathsf T}\mathbf A_{y,k}^{\mathsf T}
++\mathbf E_{T,k}\operatorname{diag}(v_{i,k})\mathbf E_{T,k}^{\mathsf T},\\
+\mathbf C_{ya}&=\mathbf A_{y,k}\mathbf C_{za,k}\boldsymbol\Phi_{a,k}^{\mathsf T}
++\mathbf E_{T,k}\operatorname{diag}(c_{i,k}).
+\end{aligned}
+$$
+
+These moments enter the original physical-block gates and scalar conditioner.
+After the accepted update, the actual navigation gain $\mathbf K$ and
+rotation-coordinate reset $\mathbf J$ give
+
+$$
+\mathbf C_{za,k+1}^+=\mathbf J(\mathbf C_{za,k+1}^- - \mathbf K\mathbf C_{ya}).
+$$
+
+The navigation covariance uses the same augmented $\mathbf S$ and
+$\mathbf C_{ey}$ for its correction. The disturbance means and stationary
+variances remain fixed. Other accepted observations, including GNSS and
+rear-axle velocity, also update the stored cross-covariance when correlated.
+A prediction-only batch uses its batched transition and the OU decay over its
+total duration. The implementation evaluates the aperture moments and the two
+cross-covariance columns without expanding the main covariance to a dense
+23-coordinate filter.
+
+The explicit reduced-Y profile uses the following independent gyro-turn
+white intensities and OU parameters:
+
+| Car axis | White intensity (rad²/s) | $\sigma_{a,i}$ (rad) | $T_{a,i}$ (s) |
+| --- | ---: | ---: | ---: |
+| Forward (X) | $1.19604365\times10^{-5}$ | 0.04911165 | 0.4227031 |
+| Right (Y) | $1.6878051\times10^{-5}$ | 0.043211564 | 1.0290558 |
+
+The fit is selection-conditioned at native 10 Hz constraint cadence. A fixed
+bank can produce a persistent axis ambiguity outside the stationary,
+finite-correlation model. Qualification does not demonstrate correct covariance
+under all road motions or at every constraint rate.
 
 ## Joint correction
 
@@ -412,11 +517,11 @@ the scalar gains as they are applied.
 
 ### Inject once and reset rotation errors
 
-For the gain actually applied, the posterior error factor before rotation reset
-is
+For the gain actually applied, a conceptual posterior error factor before
+rotation reset for consistent factors of the selected joint moments is
 
 $$
-\mathbf L_{\mathrm{err}}=\mathbf L_e^- -\mathbf K\mathbf L_y.
+\mathbf L_{\mathrm{err}}=\mathbf L_e-\mathbf K\mathbf L_y.
 $$
 
 The correction is added to Euclidean quantities and left-multiplied into both
@@ -444,8 +549,8 @@ $$
 The implementation applies the reset to the symmetric posterior covariance
 without constructing the intermediate posterior factor. It checks the
 computed covariance for finite entries and nonnegative marginal variances.
-`NavigationFilter::step` commits the state and covariance together after
-the step succeeds.
+`NavigationFilter::step` commits each successful correction or covariance
+flush atomically; prediction-only steps can leave a pending covariance batch.
 
 ### Prediction-only batching
 

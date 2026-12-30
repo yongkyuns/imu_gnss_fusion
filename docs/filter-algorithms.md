@@ -26,8 +26,9 @@ and {download}`LaTeX source <navigation-filter-formulation.tex>` contain the
 per-interval reference derivations. The pages above connect those equations to
 the code and explain the current default
 [sparse constraint schedule](algorithms/navigation-filter.md#constraint-cadence).
-Every raw IMU interval predicts the state and covariance; valid vehicle
-constraints are evaluated every ten consumed intervals by default. Their
+Every raw IMU interval predicts the nominal state. Covariance propagation may
+be batched over five prediction-only intervals by default, and valid vehicle
+constraints are evaluated every ten consumed intervals. Their
 representative weighting is an approximation to the per-interval likelihood.
 GNSS keeps its own acquisition timing. No external reference repository is
 needed to follow the formulation.
@@ -44,8 +45,11 @@ needed to follow the formulation.
 
 The baseline has 21 local error coordinates. Mounting and installed lengths are
 uncertain constants; additive corrections and clock offset use the configured
-random-walk model. Scale factors, persistent constraint-error states and the
-paper's conditional Gauss–Markov alternative are outside this implementation.
+random-walk model. The optional [considered turn-axis correlation](algorithms/navigation-filter.md#considered-turn-axis-correlation)
+model preserves those 21 coordinates and carries two navigation-to-disturbance
+covariance columns for finite gyro-turn correlation. Scale factors and the
+paper's conditional Gauss–Markov **IMU correction** alternative remain outside
+the implementation.
 Gravity provides initial tilt. Subsequent mounting refinement uses the accepted
 navigation observations, including qualified gyro turns; there is no recurring
 gravity-leveling or zero-roll measurement.

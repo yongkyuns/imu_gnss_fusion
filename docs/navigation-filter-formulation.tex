@@ -58,7 +58,7 @@
 {\Large\bfseries An Error-State IMU/GNSS Navigation Filter\\[3pt]
 with Mounting-Tilt and Time-Offset Estimation\par}
 \vspace{0.7em}
-{\small 14 December 2026}
+{\small 30 December 2026}
 \end{center}
 \vspace{0.2em}
 \begin{abstract}
@@ -73,8 +73,11 @@ assumptions. In an ideal vertical-axis turn, its direct mounting sensitivity is
 to tilt. All accepted observations update the joint state through its full
 cross-covariance, including the gyro noise shared with prediction. A single Heun integration
 step, physical noise intensities, shared sensor errors and acquisition-time
-observations define the discrete model. The state layout, measurement
-Jacobians and covariance relations form a self-contained mathematical specification.
+observations define the discrete reference model. The implemented covariance
+batching and dense scalar conditioner, and an optional rank-two considered
+gyro-turn correlation model, are specified alongside the reference equations.
+The state layout, measurement Jacobians and covariance relations form a
+self-contained mathematical specification.
 \end{abstract}
 
 \section{Problem definition and notation}
@@ -633,6 +636,21 @@ be derived jointly. Adding another full IMU white-noise integral would count
 the represented component twice. The observation's finite-aperture gyro model
 is retained; an instantaneous ideal white-noise value has no finite variance.
 
+\paragraph{Prediction-only covariance batches.}
+The implementation advances the nominal state over every physical IMU
+interval. In the absence of observations it can accumulate up to five
+prediction-only intervals (the default \texttt{covariance\_stride}). With
+$H=\sum_j h_j$ and duration-weighted input
+$\bar{\m u}=H^{-1}\sum_j h_j\tilde{\m u}_j$, it evaluates the transition and
+process-noise factors for one batch prediction from the stored batch-start
+state. The marginalized prior is propagated by Eq.~\eqref{eq:predcov} using
+that batch transition. The nominal state is still the one obtained from the
+individual intervals. Batching is an approximation when the input and
+linearization change. Aiding and partial physical apertures flush a preceding
+batch before the current observation is conditioned. A stride of one evaluates
+covariance on every interval. The vehicle-constraint cadence and GNSS timestamp
+association are independent of this covariance schedule.
+
 \section{Measurement equations}
 \label{sec:measurements}
 
@@ -1034,7 +1052,8 @@ An invalid constraint contributes no observation rows.
 
 \paragraph{Sparse representative constraint policy.}
 The positive \texttt{pseudo\_measurement\_stride} defaults to 10 consumed IMU
-intervals. Every raw interval still predicts the state and covariance; only
+intervals. Every raw interval predicts the nominal state. Prediction-only
+covariance propagation can be batched as described above; only
 scheduled intervals evaluate eligible vehicle constraints. For each family
 $X\in\{N,T\}$, let $T_{X,k}$ be its contiguous eligible duration since the
 previous scheduled opportunity or its most recent invalid interval. The
@@ -1128,12 +1147,145 @@ Step refinement bounds its truncation error. Interval subdivision preserves
 the original IMU noise primitive; independent continuous drift increments
 are introduced only on disjoint physical subintervals.
 
+\subsection{Compact considered turn-axis correlation}
+\label{sec:schmidtturn}
+
+A gyro-turn residual is informative about mounting tilt under an appropriate
+physical motion model. Chassis motion can create temporal correlation in the
+transverse body angular rates. The optional \texttt{schmidt-turn} feature
+represents it with two independent stationary Ornstein--Uhlenbeck (OU) angle
+disturbances $a_i$, $i=1,2$, for the car-forward and car-right gyro-turn rows.
+They represent small deviations of the transverse-to-axial rate ratio, in the
+same car frame as $\hat{\bw}_{ec}^{c}$ in the gyro-turn model. Since the
+considered estimates are $\hat a_i=0$, their errors are
+$\delta a_i=a_i-\hat a_i=a_i$. Their stationary covariance is
+$\bSigma_a=\diag(\sigma_{a,i}^2)$. The navigation state retains 21 local error
+coordinates and stores the additional cross-covariance
+$\m C_{za,k}=\Cov(\dz_k,\delta\m a_k)\in\mathbb R^{21\times2}$, initially zero,
+where $\delta\m a=\col(\delta a_1,\delta a_2)$. Using the same continuous white
+drive convention as the IMU correction model,
+\begin{align}
+ \delta\dot a_i&=-\frac{\delta a_i}{T_{a,i}}+\nu_{a,i},\\
+ \E[\nu_{a,i}(t)\nu_{a,j}(t')]&=
+ \frac{2\sigma_{a,i}^2}{T_{a,i}}\delta_{ij}\delta(t-t').
+ \label{eq:turnoudynamics}
+\end{align}
+Here $T_{a,i}$ is the disturbance correlation time and $\delta_{ij}$ is the
+Kronecker delta. The independent drives $\nu_{a,i}$ are distinct from the IMU
+noise and the ordinary white turn-constraint error.
+
+\paragraph{Exact aperture moments.}
+For the selected physical aperture $[t_k,t_{k+1}]$ of duration $h$, let
+$\rho_i=e^{-h/T_{a,i}}$ and $\beta_{a,i}=T_{a,i}(1-\rho_i)$.
+The endpoint and integral $I_{i,k}=\int_{t_k}^{t_{k+1}}\delta a_i(t)dt$ obey
+\begin{align}
+ \delta a_{i,k+1}&=\rho_i\delta a_{i,k}+\eta_{a,i,k},\\
+ I_{i,k}&=\beta_{a,i}\delta a_{i,k}+\eta_{I,i,k}.
+ \label{eq:turnouaperture}
+\end{align}
+The two zero-mean process increments integrate the same OU drive in the
+current aperture. Suppressing the aperture index on their conditional moments,
+\begin{align}
+ q_{aa,i}&=\Var(\eta_{a,i,k})=\sigma_{a,i}^2(1-\rho_i^2),\\
+ q_{aI,i}&=\Cov(\eta_{a,i,k},\eta_{I,i,k})=\sigma_{a,i}^2 T_{a,i}(1-\rho_i)^2,\\
+ q_{II,i}&=\Var(\eta_{I,i,k})\\
+ &=2\sigma_{a,i}^2 T_{a,i}^2
+ \left[\frac{h}{T_{a,i}}-2(1-\rho_i)+\frac{1-\rho_i^2}{2}\right].
+ \label{eq:turnounoise}
+\end{align}
+The joint endpoint/integral noise factor shares its first process column
+between these quantities. Equivalent cancellation-free series are used for
+small aperture-to-correlation-time ratios.
+
+At an eligible scheduled gyro-turn observation, denote the signed estimated
+car-down body angular rate at the predicted midpoint by
+$\hat\omega_{c,k}=\hat\omega_{ec,3}^{c}(t_k+h/2)$. A true transverse angular-rate
+component modeled by $\hat\omega_{c,k}\delta a_i$ contributes
+$-\hat\omega_{c,k} I_{i,k}$ to the integrated zero-target residual in
+Eq.~\eqref{eq:integral}. Its sensitivity to the aperture-start disturbance,
+stationary variance, and covariance with the endpoint disturbance are
+\begin{align}
+ g_{i,k}&=-\hat\omega_{c,k}\beta_{a,i},\\
+ v_{i,k}&=g_{i,k}^2\sigma_{a,i}^2+\hat\omega_{c,k}^2q_{II,i},\\
+ c_{i,k}&=-\hat\omega_{c,k}(\rho_i\sigma_{a,i}^2\beta_{a,i}+q_{aI,i})\\
+        &=-\hat\omega_{c,k}\sigma_{a,i}^2\beta_{a,i}.
+ \label{eq:turnoumoments}
+\end{align}
+These moments use the raw scheduled aperture $h$. Only the ordinary
+independent white constraint covariance follows Eq.~\eqref{eq:sparseconstraintcov};
+the OU integral is evaluated even at a sparse cadence over a single physical
+interval.
+
+\paragraph{Joint likelihood and considered cross-covariance.}
+In the stacked observation vector of Eq.~\eqref{eq:obsmap}, let $\m E_{T,k}$
+embed the two gyro-turn rows (zero elsewhere), and define
+$\m A_{a,k}=\m E_{T,k}\diag(g_{i,k})$ and
+$\bPhi_{a,k}=\diag(\rho_i)$. Let
+$\m C_{ey,\mathrm{ref}}$ and $\m S_{\mathrm{ref}}$ be the ordinary endpoint--observation
+and observation moments from Eq.~\eqref{eq:jointfactor}. The marginal
+navigation forecast $\m P_{k+1}^-$ is unchanged. The augmented quantities are
+\begin{align}
+ \m C_{za,k+1}^- &=\bPhi_k\m C_{za,k}\bPhi_{a,k}\tr,\\
+ \m C_{ey} &=\m C_{ey,\mathrm{ref}}+\bPhi_k\m C_{za,k}\m A_{a,k}\tr,\\
+ \m S &=\m S_{\mathrm{ref}}+\m A_{y,k}\m C_{za,k}\m A_{a,k}\tr
+                 +\m A_{a,k}\m C_{za,k}\tr\m A_{y,k}\tr\\
+       &\qquad +\m E_{T,k}\diag(v_{i,k})\m E_{T,k}\tr,\\
+ \m C_{ya}&=\Cov(\Delta\m y_k,\delta\m a_{k+1})\\
+ &=\m A_{y,k}\m C_{za,k}\bPhi_{a,k}\tr+\m E_{T,k}\diag(c_{i,k}).
+ \label{eq:turnoujoint}
+\end{align}
+Apply the physical-block gates to the augmented innovation covariance $\m S$
+and retain only accepted rows. Use the updated $\m C_{ey}$ and $\m S$ for the
+actual navigation gain $\m K$. The same gain and error-coordinate reset
+$\m J$ give
+\begin{equation}
+ \boxed{\m C_{za,k+1}^+=\m J(\m C_{za,k+1}^- -\m K\m C_{ya})}.
+ \label{eq:turnoucross}
+\end{equation}
+The considered means and their stationary variances remain fixed. Other
+accepted measurements, including GNSS and rear-axle velocity, may change the
+cross-covariance. When no turn observation is present, $\m E_{T,k}=\m0$;
+existing correlations with other observations remain in $\m C_{ya}$.
+For prediction-only covariance batches, use the approximate batch transition
+in the forecast cross-covariance with the OU decay over the total duration.
+
+The runtime retains $\m C_{za,k}$ and the stationary disturbance parameters,
+evaluates Eq.~\eqref{eq:turnoumoments} at the scheduled raw aperture, and adds
+the rank-two contributions to its dense conditioner. It updates the two
+cross-covariance columns using the same scalar gains and rotation-coordinate
+reset as the 21-state correction.
+
+\paragraph{Explicit reduced-Y profile.}
+The library's default configuration uses the independent white gyro-turn
+likelihood. With the optional feature enabled, explicitly select the compact
+model using the following configuration and parameters:
+\begin{center}
+\texttt{Config::rank\_two\_turn\_baseline()}\par\medskip
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Car axis & White intensity (rad$^2$/s) & $\sigma_{a,i}$ (rad) & $T_{a,i}$ (s)\\
+\midrule
+Forward (X) & $1.19604365\times10^{-5}$ & 0.04911165 & 0.4227031\\
+Right (Y) & $1.6878051\times10^{-5}$ & 0.043211564 & 1.0290558\\
+\bottomrule
+\end{tabular}
+\end{center}
+This profile was fitted to admitted raw apertures at native 10 Hz constraints
+and evaluated on synthetic and recorded motion. The finite stationary
+correlation model addresses temporal correlation within the assumed motion
+population. A persistent bank is confounded with mounting tilt and remains
+outside the identifiable model under gyro-turn observations alone. Qualification
+found remaining transient pitch and fixed-bank covariance errors; the considered
+axis model does not guarantee calibrated covariance for every driving condition.
+
 \subsection{Accepted joint update}
 \label{sec:jointupdate}
 
 After editing physical observation blocks, stack every accepted residual in
-$\Delta\m y$. The joint factors define
-$\m C_{ey}=\m L_e\m L_y\tr$ and $\m S=\m L_y\m L_y\tr$.
+$\Delta\m y$. For the reference model, the joint factors define
+$\m C_{ey}=\m L_e\m L_y\tr$ and $\m S=\m L_y\m L_y\tr$. With the
+considered turn-axis model, these moments instead include the terms in
+Eq.~\eqref{eq:turnoujoint}.
 For the estimated state, the minimum-mean-square linear gain
 \cite[Sec.~5.1]{nasa2025} is
 \begin{equation}
@@ -1193,14 +1345,15 @@ The correction and the covariance of its \emph{actual estimation error} are
  &=(\m L_e-\m K\m L_y)(\m L_e-\m K\m L_y)\tr .
  \label{eq:chosenP}
 \end{align}
-The last expression is refactored from its rectangular factor by QR or an
-equivalent positive unit-upper/diagonal factorization. With the full gain in
-Eq.~\eqref{eq:jointgain}, it is algebraically equivalent to
-$\m P^- -\m C_{ey}\m S^{-1}\m C_{ey}\tr$ without performing that
-subtraction numerically. The factor expression also remains valid with the
-optional considered-parameter policy in Eq.~\eqref{eq:considergain}; the
-unmodified optimal Schur complement would not. A considered parameter retains
-its uncertainty and cross-covariances rather than being declared exact.
+The last expression is a covariance identity for factors of the selected
+joint moments. When the considered turn-axis model is active, the reference
+columns in Eq.~\eqref{eq:jointfactor} alone do not factor the augmented
+likelihood; use the augmented moments from Eq.~\eqref{eq:turnoujoint} in the
+moment expression. With the full gain in Eq.~\eqref{eq:jointgain}, it is algebraically equivalent
+to $\m P^- -\m C_{ey}\m S^{-1}\m C_{ey}\tr$. The first expression also
+remains valid with the optional considered-parameter policy in
+Eq.~\eqref{eq:considergain}; the unmodified optimal Schur complement would
+not. A considered parameter retains its uncertainty and cross-covariances.
 
 Inject Euclidean corrections by addition, and inject the two rotations on the
 left:
@@ -1221,20 +1374,30 @@ For either injected rotation vector $\m a$, the reset Jacobian is
 The positive first-order sign follows from the left error:
 $\Exp(\sk{\m a+\boldsymbol\epsilon})\Exp(-\sk{\m a})
 \simeq\Exp(\sk{\m J_l(\m a)\boldsymbol\epsilon})$.
-Embed these two $3\times3$ blocks in the full identity matrix $\m J$,
-then refactor $\m J(\m L_e-\m K\m L_y)$.
-Both rotation resets remain three dimensional. Keep every cross-block.
+Embed these two $3\times3$ blocks in the full identity matrix $\m J$.
+The stored covariance is $\m J\m P_{\mathrm{err}}^+\m J\tr$; when the
+considered turn-axis model is enabled, reset its cross-covariance using
+Eq.~\eqref{eq:turnoucross}. Both resets keep all correlated coordinates.
 
-The factor representation preserves positive semidefiniteness without
-subtracting nearly equal covariance matrices. Its uncertainty follows the
-stated model; clipping eigenvalues or adding arbitrary diagonal noise does
-not derive a different valid posterior.
+The implementation stores the symmetric covariance directly. It forms the
+lower triangle of the joint state/residual covariance using the prior and
+the common noise products. Accepted residuals are conditioned sequentially:
+for a conditional variance $s$ and state/residual cross-vector $\m c$, the
+scalar gain is $\m c/s$. The dense joint triangle and remaining residuals
+are updated by the corresponding scalar Schur complement, respecting zero
+gain for considered coordinates. The resulting posterior is reset and
+validated before state injection and commit. There is no UDU refactorization
+in this regular interval path; UDU remains a supported prior and inspection
+representation. The dense form retains the correlated measurement moments
+and uses the actual applied gain in the covariance update.
 
-Factorized covariance is supported by NASA's UDU treatment
-\cite[Chap.~8]{nasa2025} and INSLIB's Bierman--Thornton implementation
-\cite[Estimation backend]{inslib}. The present numerical realization factors
-the joint residual factor directly; it does not require independent scalar
-measurement noise or discard its common columns.
+The mathematical factor identity supports positive semidefiniteness in exact
+arithmetic. In finite precision, numerical conditioning and validation remain
+necessary. Clipping eigenvalues or adding arbitrary diagonal noise would
+change the stated model. Factorized covariance is supported by NASA's UDU
+treatment \cite[Chap.~8]{nasa2025} and INSLIB's Bierman--Thornton implementation
+\cite[Estimation backend]{inslib}; the present dense numerical realization
+instead retains symmetric covariance and common physical noise products.
 
 Global ECEF position and absolute epochs retain double precision; local state,
 Jacobian and covariance arithmetic use single precision. NASA recommends
@@ -1759,8 +1922,10 @@ effects of linearization and editing must also be assessed.
 \subsection{Conditional Gauss--Markov bias model}
 \label{sec:gmoption}
 
-The 21-coordinate baseline retains Eq.~\eqref{eq:baselinebias}.
-A first-order Gauss--Markov alternative is appropriate only for a profile
+The implemented IMU correction dynamics retain Eq.~\eqref{eq:baselinebias}.
+The following conditional IMU bias Gauss--Markov alternative is a mathematical
+extension, separate from the implemented considered turn-axis correlation
+in Section~\ref{sec:schmidtturn}. It is appropriate only for a profile
 whose residual correction has a justified known mean and characterized
 correlation time. Let $\m b=\col(\m b_f,\m b_\omega)$ and
 $\bnu_b=\col(\bnu_{b_f},\bnu_{b_\omega})$,
