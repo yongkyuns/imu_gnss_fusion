@@ -96,5 +96,31 @@ used. The default, portable-math and all-feature Rust test runs pass (82, 82 and
 
 The instruction count and stack measurement are Cortex-M4F fixture results.
 Physical CoreS3 cycle time, cache behavior and stack use require measurement
-in the linked product. The NXRS IRAM selector patterns still cover the
-relocated latent-source functions and the existing numerical kernels.
+in the linked product.
+
+### CoreS3 target build
+
+Matched dual-IMU Motion Tracker probe builds on NXRS `62583815` use 20 Hz
+constraint cadence, covariance stride five, the rank-two profile and the
+production IRAM linker placement. Both pass the target ABI checks and use
+identical resolved Kconfig and the same covered-parking playback fixture
+(window 1330–1570 s, SHA-256 `4bface2f2f7fccfe741bfc0a2c025f1c25324ef1f5bd066c4a1f0c30c7dd818c`).
+
+| Linked section or image | Main `65ed90a` (B) | Refactor `edd2779` (B) |
+| --- | ---: | ---: |
+| IRAM text | 115,652 | 113,308 |
+| Shared SRAM reservation | 116,736 | 114,432 |
+| Flash text | 1,226,365 | 1,228,461 |
+| Initialized DRAM | 22,648 | 22,648 |
+| DRAM BSS | 77,320 | 77,320 |
+| Boot image | 2,199,256 | 2,199,256 |
+
+The selected joint conditioner and prediction kernels retain IRAM placement.
+The outlined batch forecast contains inlined sample-noise and latent-source
+products in flash, reducing the shared SRAM reservation by 2,304 B. Its
+instruction-cache effect remains to be measured in the product.
+
+Both images are ready for the quiet physical replay. The CoreS3 USB-JTAG
+interface did not respond to the read-only bootloader connection checks.
+No flash was written. Worker CPU duty, peak handler latency, capture age and
+stack high-water on the physical device remain pending.
