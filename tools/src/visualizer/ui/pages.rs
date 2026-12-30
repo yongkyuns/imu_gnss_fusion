@@ -21,6 +21,7 @@ use super::trace_query::{
     attitude_error_traces, concat_trace_refs, concat_trace_refs_matching, trace_refs,
     vehicle_body_velocity_traces,
 };
+use super::workspace_state::AnalysisPlot;
 use super::{App, LOG_Y_FLOOR, SYNTHETIC_TRAJECTORY_MAX_POINTS};
 
 impl App {
@@ -403,7 +404,7 @@ impl App {
                     plot_response = draw_analysis_sections_page(
                         ui,
                         "Calibration",
-                        "Additive IMU corrections and navigation uncertainty.",
+                        "Additive IMU corrections, timing, antenna and rear-axle geometry, and navigation uncertainty.",
                         vec![
                             plot_section(
                                 "Calibration States",
@@ -425,6 +426,21 @@ impl App {
                                                 .navigation_bias_accel
                                                 .as_slice()])
                                         },
+                                        true,
+                                    ),
+                                    run_plot(
+                                        AnalysisPlot::GnssImuDelay.title(),
+                                        |data| AnalysisPlot::GnssImuDelay.traces(data),
+                                        true,
+                                    ),
+                                    run_plot(
+                                        AnalysisPlot::AntennaHeight.title(),
+                                        |data| AnalysisPlot::AntennaHeight.traces(data),
+                                        true,
+                                    ),
+                                    run_plot(
+                                        AnalysisPlot::RearAxleDistance.title(),
+                                        |data| AnalysisPlot::RearAxleDistance.traces(data),
                                         true,
                                     ),
                                 ],

@@ -329,6 +329,7 @@ fn main() -> Result<()> {
         group_stats("navigation_meas_accel", &data.navigation_meas_accel),
         group_stats("navigation_bias_gyro", &data.navigation_bias_gyro),
         group_stats("navigation_bias_accel", &data.navigation_bias_accel),
+        group_stats("navigation_calibration", &data.navigation_calibration),
         group_stats("navigation_cov_bias", &data.navigation_cov_bias),
         group_stats("navigation_cov_nonbias", &data.navigation_cov_nonbias),
         group_stats("navigation_mount_sigma", &data.navigation_mount_sigma),

@@ -303,6 +303,7 @@ pub fn decimate_for_transport(data: &mut PlotData, max_points_per_trace: usize) 
     decimate_group(&mut data.navigation_meas_accel, max_points_per_trace);
     decimate_band_group(&mut data.navigation_bias_gyro, max_points_per_trace);
     decimate_band_group(&mut data.navigation_bias_accel, max_points_per_trace);
+    decimate_band_group(&mut data.navigation_calibration, max_points_per_trace);
     decimate_band_group(&mut data.navigation_cov_bias, max_points_per_trace);
     decimate_band_group(&mut data.navigation_cov_nonbias, max_points_per_trace);
     decimate_band_group(&mut data.navigation_mount_sigma, max_points_per_trace);

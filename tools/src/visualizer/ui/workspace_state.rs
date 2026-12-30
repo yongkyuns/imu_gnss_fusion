@@ -44,6 +44,9 @@ pub(super) enum AnalysisPlot {
     MountYaw,
     GyroCorrection,
     AccelCorrection,
+    GnssImuDelay,
+    AntennaHeight,
+    RearAxleDistance,
     RawGyro,
     RawAccel,
     Initialization,
@@ -54,7 +57,7 @@ pub(super) enum AnalysisPlot {
 }
 
 impl AnalysisPlot {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 25] = [
         Self::Speed,
         Self::Roll,
         Self::Pitch,
@@ -70,6 +73,9 @@ impl AnalysisPlot {
         Self::MountYaw,
         Self::GyroCorrection,
         Self::AccelCorrection,
+        Self::GnssImuDelay,
+        Self::AntennaHeight,
+        Self::RearAxleDistance,
         Self::RawGyro,
         Self::RawAccel,
         Self::Initialization,
@@ -96,6 +102,9 @@ impl AnalysisPlot {
             Self::MountYaw => "Mount yaw · deg",
             Self::GyroCorrection => "Gyro correction · deg/s",
             Self::AccelCorrection => "Specific-force correction · m/s²",
+            Self::GnssImuDelay => "GNSS/IMU delay · s",
+            Self::AntennaHeight => "Antenna height (vertical offset) · m",
+            Self::RearAxleDistance => "Rear-axle distance · m",
             Self::RawGyro => "Measured angular rate · deg/s",
             Self::RawAccel => "Measured specific force · m/s²",
             Self::Initialization => "Navigation initialization markers",
@@ -149,6 +158,14 @@ impl AnalysisPlot {
             }
             Self::GyroCorrection => trace_refs(&data.navigation_bias_gyro),
             Self::AccelCorrection => trace_refs(&data.navigation_bias_accel),
+            Self::GnssImuDelay | Self::AntennaHeight | Self::RearAxleDistance => {
+                let name = match self {
+                    Self::GnssImuDelay => "Navigation GNSS/IMU delay [s]",
+                    Self::AntennaHeight => "Navigation antenna height [m]",
+                    _ => "Navigation rear-axle distance [m]",
+                };
+                data.trace_by_name(name).into_iter().collect()
+            }
             Self::RawGyro => trace_refs(&data.imu_raw_gyro),
             Self::RawAccel => trace_refs(&data.imu_raw_accel),
             Self::Initialization => concat_trace_refs_matching(

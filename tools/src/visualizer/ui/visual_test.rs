@@ -1030,6 +1030,62 @@ fn pinned_cursor_stays_fixed_while_hover_tooltip_inspects_another_time() -> Resu
 }
 
 #[test]
+fn workspace_exposes_all_navigation_state_estimates_and_uncertainty() -> Result<()> {
+    let (data, replay) = synthetic_result()?;
+    let plots = [
+        AnalysisPlot::PositionNorth,
+        AnalysisPlot::PositionEast,
+        AnalysisPlot::PositionDown,
+        AnalysisPlot::VelocityNorth,
+        AnalysisPlot::VelocityEast,
+        AnalysisPlot::VelocityDown,
+        AnalysisPlot::Roll,
+        AnalysisPlot::Pitch,
+        AnalysisPlot::Heading,
+        AnalysisPlot::GyroCorrection,
+        AnalysisPlot::AccelCorrection,
+        AnalysisPlot::MountRoll,
+        AnalysisPlot::MountPitch,
+        AnalysisPlot::MountYaw,
+        AnalysisPlot::GnssImuDelay,
+        AnalysisPlot::AntennaHeight,
+        AnalysisPlot::RearAxleDistance,
+    ];
+    let mut states = std::collections::HashSet::new();
+    for plot in plots {
+        let traces = plot.traces(&data);
+        assert!(AnalysisPlot::ALL.contains(&plot));
+        assert!(traces.iter().any(|trace| trace.name.starts_with("Navigation ")));
+        for trace in traces
+            .into_iter()
+            .filter(|trace| trace.name.starts_with("Navigation "))
+        {
+            states.insert(trace.name.as_str());
+            let (sigma_name, _) = super::uncertainty::sigma_channel(&trace.name).unwrap();
+            let sigma = data.trace_by_name(sigma_name).unwrap();
+            assert_eq!(trace.points.len(), sigma.points.len());
+            assert!(
+                trace.points.iter().zip(&sigma.points).all(|(mean, sigma)| mean[0] == sigma[0])
+            );
+            assert!(trace.points.iter().all(|point| point[1].is_finite()));
+            assert!(
+                sigma.points.iter().any(|point| point[1].is_finite() && point[1] > 0.0)
+            );
+        }
+    }
+    assert_eq!(states.len(), 21);
+
+    let (mut app, context) = workspace(data, replay, UiTheme::Dark, WorkspaceLayout::MapAndPlots);
+    app.workspace.plot_search = "antenna offset".into();
+    let output = settled_frame(&mut app, &context, VIEWPORT);
+    let position = painted_label_center(&output, "Plots · 2");
+    let mut tick = 0;
+    let output = click_at(&mut app, &context, &mut tick, position);
+    assert!(painted_label_position(&output, AnalysisPlot::AntennaHeight.title()).is_some());
+    Ok(())
+}
+
+#[test]
 fn plot_picker_search_uses_available_current_and_baseline_traces() -> Result<()> {
     let (mut data, replay) = synthetic_result()?;
     data.sat_cn0.clear();

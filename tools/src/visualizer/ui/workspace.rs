@@ -180,7 +180,8 @@ impl App {
                 egui::ScrollArea::vertical().max_height(390.0).show(ui, |ui| {
                     let mut found = false;
                     for plot in AnalysisPlot::ALL {
-                        if !plot.title().to_lowercase().contains(&search) {
+                        let title = plot.title().to_lowercase();
+                        if !search.split_whitespace().all(|word| title.contains(word)) {
                             continue;
                         }
                         let mut selected = self.workspace.plots.contains(&plot);
