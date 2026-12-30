@@ -49,7 +49,9 @@ The persistent core state is expressed in the Earth-centered, Earth-fixed frame
 plus additive IMU corrections, sensor-to-car mounting, GNSS time offset, antenna
 height and rear-axle distance. Two unit quaternions bring the stored nominal
 representation to 23 scalars. Their local rotation errors have three coordinates
-each, so the covariance has 21 rows and columns.
+each, so the navigation covariance has 21 rows and columns. The optional
+[compact considered turn-axis model](algorithms/navigation-filter.md#considered-turn-axis-correlation)
+adds two cross-covariance columns with fixed-mean disturbances.
 
 The code's `q_es` represents the paper's computed sensor attitude
 $\mathbf C_{\tilde e s}$, and `q_cs` represents the computed mounting
@@ -66,7 +68,8 @@ frame ($n$):
 | `solution()` | `Option<NavigationSolution>`: the same quantities plus the transformed 21-by-21 covariance. | Uncertainty plots, detailed inspection and consumers that use cross-covariances. |
 
 Both return `None` before a state exists. These are projections of the same ECEF
-state. Neither creates another running filter. The reporting anchor stays fixed
+state. `navigation_snapshot()` additionally exposes the native nominal state
+(including residual timing and geometry) and core covariance at the same epoch. The reporting anchor stays fixed
 after initialization; an application
 that needs latitude/longitude can query `position_lla_f64()` instead of treating
 the reporting frame as a moving local tangent plane.
@@ -80,7 +83,7 @@ also shares the associated sample-noise coordinates.
 
 ```{figure} _static/diagrams/interval-conditioning.svg
 :target: _static/diagrams/interval-conditioning.svg
-:alt: One IMU mean and the prior produce a predicted trajectory and common noise factors. Available physical observation blocks are gated and scalar conditioned, followed by one rotation reset, factorization and state commit.
+:alt: One IMU mean and the prior produce a predicted trajectory and common noise factors. Available physical observation blocks are gated and scalar conditioned, followed by one rotation reset and state/covariance commit.
 :class: framed
 
 Blocks determine which physical measurements are accepted. Scalar innovations
@@ -106,13 +109,15 @@ A successful `NavigationFilter::step()` performs this sequence:
 5. **Condition accepted rows one at a time.** Earlier scalar innovation
    directions remain available when processing later correlated rows. One
    accumulated 21-coordinate correction contains their combined contribution.
-6. **Reset error coordinates and commit.** The two rotation-error blocks are
-   reset on the error factor, the factor is compressed once to $\mathbf P=\mathbf U\mathbf D\mathbf U^{\mathsf T}$, and
-   the correction is injected into the predicted nominal state. The persistent
-   state, covariance, epoch and constraint-schedule state change only after the
-   full calculation succeeds.
+6. **Reset error coordinates and commit.** The symmetric posterior covariance
+   and any considered turn-axis cross-covariance are transformed by the two
+   rotation-error reset blocks. The correction is injected into the predicted
+   nominal state. The persistent state, covariance, epoch and schedule change
+   only after the full calculation succeeds.
 
-Prediction processes every IMU interval. `FilterConfig.pseudo_measurement_stride`
+Nominal prediction processes every IMU interval. Covariance propagation can be
+batched across up to five prediction-only intervals by default, flushing before
+aiding. `FilterConfig.pseudo_measurement_stride`
 schedules vehicle constraints every ten successfully consumed intervals by
 default. Between those opportunities, the core tracks eligible duration for
 each constraint family without evaluating its residual or Jacobian. GNSS remains
@@ -144,7 +149,11 @@ $$
 Here $\mathbf L_e$ maps the common independent noise sources to the predicted
 state error, and $\mathbf L_y$ maps them to observation residuals. The same column
 in both factors represents the same source. This also preserves receiver
-position/velocity correlation and indirect corrections through the prior.
+position/velocity correlation and indirect corrections through the prior. The
+runtime forms these moments using the dense symmetric prior and shared noise
+columns, without refactorizing a UDU covariance each update. When configured,
+the compact considered turn-axis contribution augments the joint moments and
+retains its two cross-covariance columns.
 
 The runtime builds one physical block at a time, with at most three raw rows.
 That bound is a **block size**, not a total observation limit. Source-factor
@@ -173,18 +182,25 @@ stream; see [timing and lifecycle](runtime-state-and-persistence.md).
 | `navigation/state.rs` | Nominal state, local error order, additive corrections, left rotation injection and reset. |
 | `navigation/prediction.rs` | ECEF dynamics, Heun integration, compact analytic Jacobian blocks and within-interval evaluation. |
 | `navigation/measurement/` | Antenna position/velocity, rear-axle velocity, gyro-turn and startup gravity predictions and Jacobians. |
-| `navigation/filter.rs` | Common factor assembly, physical epochs, constraint cadence and eligible duration, correlation and commit. |
-| `navigation/estimation.rs` | Physical-block gates, scalar innovation history, considered-parameter policy and diagnostics. |
+| `navigation/filter.rs` | Physical epochs, constraint schedule, prediction batching and atomic commit. |
+| `navigation/filter/conditioning.rs`, `navigation/filter/sources.rs` | Covariance forecasting, physical observation blocks and shared aperture noise sources. |
+| `navigation/dense.rs` | Dense covariance propagation, physical-block gates, scalar conditioning, considered-parameter gains and rotation reset. |
+| `navigation/schmidt_turn.rs`, `navigation/turn_axis_aperture.rs` | Optional rank-two cross-covariance and correlated aperture moments. |
+| `navigation/estimation.rs` | General joint-factor inspection and conditioning helpers, diagnostics. |
 | `mount_alignment.rs`, `fusion.rs` | Coarse mount acquisition and the shared GNSS seed. |
 | `navigation/initialization.rs` | Gravity refinement of a caller-owned prior. |
 | `navigation/geodetic.rs` | Application frame names, WGS84 conversions and re-exported algebra types. |
 | `stack-algebra` | Fixed matrices and vectors, frame-aware rotations, numerical factorization and scalar covariance operations. |
 
-Position and absolute epochs use `f64`. Local errors, velocity, rotations,
-Jacobians and covariance factors use `f32`. WGS84 coordinate conversion retains
-double precision. Compact prediction stores the structurally nonzero blocks of
-the integration derivative while retaining every prior correlation. Full
-transition and input matrices can still be materialized for inspection.
+Position, absolute epochs and WGS84 coordinate conversion use `f64` to resolve
+small increments at large absolute scales. Local errors, velocity, rotations,
+Jacobians and covariance arithmetic use `f32` to reduce numerical kernel cost
+on embedded targets with native single-precision arithmetic. Precision choices
+require numerical accuracy and covariance validity across the supported state
+and noise range, as well as target latency measurements. Compact prediction
+stores the structurally nonzero blocks of the integration derivative while
+retaining every prior correlation. Full transition and input matrices can
+still be materialized for inspection.
 
 Navigation calls primitive floating-point methods directly. Standard builds use
 the target math path; builds without `std` import the shared `stack_algebra::Float`
@@ -210,9 +226,10 @@ so a reader can follow the implementation without another repository.
 
 The implemented bias-correction model is a random walk. Rigid mounting and
 installed lengths are uncertain constants with zero process noise. Scale
-factors and persistent constraint-error states are not part of this state.
-The paper also derives a conditional Gauss–Markov extension. The current runtime
-does not implement it or expose a correlation-time setting.
+factors and evolving constraint-error means are not part of the navigation
+state. The optional considered turn-axis model has two stationary disturbances
+with configurable correlation times. The paper's separate conditional
+Gauss–Markov IMU correction model is not implemented.
 
 ## Host and tool boundaries
 
@@ -241,5 +258,6 @@ execution time. Use [testing](testing.md), the
 Implementation sources:
 [`fusion.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/fusion.rs),
 [`filter.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/filter.rs),
+[`dense.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/dense.rs),
 [`estimation.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/estimation.rs)
 and [`prediction.rs`](https://github.com/yongkyuns/imu_gnss_fusion/blob/main/sensor_fusion/src/navigation/prediction.rs).

@@ -155,7 +155,7 @@ matching correction columns.
 
 The three stored blocks contain 99 `f32` coefficients, or 396 bytes. That is a
 coefficient count, not a whole-object, peak-stack or timing measurement. Runtime
-products retain every prior factor column, including correlations with
+products retain every prior covariance cross-block, including correlations with
 calibration parameters, while skipping the absent transition blocks.
 `Prediction::transition()` and `input_jacobian()` materialize the full matrices
 for inspection; `DensePrediction` provides the same methods at an offset within
@@ -171,17 +171,17 @@ observation factor only when the corresponding model is needed.
 
 The runtime stores at most three raw rows in any `ObservationBlock<C, M>`:
 three for GNSS position or full velocity, and two for rear-axle velocity or
-gyro-turn. `MAX_BLOCK_ROWS = 3` bounds a **physical gate**. There is no aggregate
-observation-row capacity constant in the normal interval path.
+gyro-turn. `MAX_BLOCK_ROWS = 3` bounds a **physical gate**. The dense joint
+conditioner supports up to ten accepted observation rows.
 
 Constraint blocks are generated only when their family is eligible and the
 configured cadence is due; intervening intervals still run prediction. Each
 participating block is statistically tested in its original common-noise
 coordinates. If accepted, its rows are consumed as scalar innovations.
-`InnovationHistory` retains the prepared directions from earlier accepted
-blocks so later residuals can remove the information already used. This
-preserves shared IMU noise and correlated GNSS position/velocity errors across
-blocks.
+The dense conditioner retains the accepted row sensitivities and assembles
+one joint lower triangle for navigation and accepted residuals. Each scalar
+innovation updates the remaining conditional moments, preserving shared IMU
+noise and correlated GNSS position/velocity errors across blocks.
 
 The runtime order is GNSS velocity, GNSS position, gyro-turn, then rear-axle
 velocity, skipping unavailable, inapplicable or unscheduled blocks. Within each
@@ -189,14 +189,14 @@ block it consumes rows in reverse order. The gate remains a test of the original
 physical block; this numerical order does not turn it into a set of independent
 one-dimensional acceptance tests.
 
-`ScalarConditioner` accumulates the actual 21-coordinate correction and updates
-the error factor in place. A considered calibration parameter receives zero mean
-correction while retaining its uncertainty and the cross-covariances of the
-applied estimator. `finish()` resets the two rotation-error coordinate
-blocks and compresses the factor to UDU once. `NavigationFilter` then injects
-the correction once. The runtime does not build an unused full gain matrix or a
-combined observation matrix. Earlier accepted innovation directions still
-occupy temporary storage until the later correlated rows have been processed.
+`DenseConditioner` accumulates the actual 21-coordinate correction and updates
+the joint triangle. A considered calibration parameter receives zero mean
+correction while retaining its uncertainty and cross-covariances. `finish()`
+resets both rotation-error blocks on the symmetric covariance. The optional
+considered turn-axis model applies the same scalar gains and reset to its two
+cross-covariance columns. `NavigationFilter` injects the correction once.
+The runtime stores a dense covariance, while UDU remains supported at the
+prior and inspection interfaces.
 
 The common-source width is separate from physical row count:
 
@@ -211,7 +211,8 @@ The common-source width is separate from physical row count:
 
 The receiver case can split continuous-drive quadrature around an interior
 observation epoch, which accounts for its larger source capacity. These are
-independent uncertainty columns, not extra filter states or observation rows.
+prior-sensitivity and independent noise columns, rather than extra navigation
+states or observation rows.
 Constraint cadence changes the scale of the independent constraint columns:
 for selected interval duration $h$ and represented eligible duration $T$, their
 factor is $\sqrt{h}\sqrt{h/T}\sqrt{\mathcal R}$. The prior, physical IMU,

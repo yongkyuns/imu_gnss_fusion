@@ -103,7 +103,10 @@ representative approximation; it is not an exact average of their observations.
 The physical IMU, prior, latent-drive and receiver factors keep their original
 scaling. See the [navigation formulation](algorithms/navigation-filter.md) for
 the derivation and limits. Setting the stride to one selects every eligible
-interval and gives $T=h$.
+interval and gives $T=h$. The optional considered turn-axis model integrates
+its correlated disturbance over the selected physical aperture and propagates
+its cross-covariance over prediction-only batches. Its independent white
+noise follows the same eligible-duration scaling.
 
 ## Invalid input and rejected likelihoods
 

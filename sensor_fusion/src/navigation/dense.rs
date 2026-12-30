@@ -8,14 +8,15 @@ use super::covariance::NumericalError;
 use super::estimation::{
     BlockDiagnostic, ConditionError, MeasurementKind, ObservationBlock, UpdateDiagnostics,
 };
-use super::state::ErrorState;
+use super::prediction::{POSITION_TRANSITION_COLUMNS, VELOCITY_TRANSITION_COLUMNS};
+use super::state::{ERROR_DIM, ErrorIndex as E, ErrorState, IMU_INPUT_DIM};
 #[cfg(not(feature = "std"))]
 #[allow(unused_imports)]
 use stack_algebra::Float as _;
 use stack_algebra::robotics::left_jacobian;
 use stack_algebra::{Factor, Matrix, Vector};
 
-const N: usize = 21;
+const N: usize = ERROR_DIM;
 const OBS: usize = 10;
 const JOINT: usize = N + OBS;
 
@@ -57,7 +58,14 @@ impl DenseCovariance {
         mount_error: &Matrix<3, 3>,
     ) -> Result<Vector<3>, NumericalError> {
         // Keep the attitude-mount cross terms and the full state ordering.
-        const AXES: [usize; 6] = [6, 7, 8, 15, 16, 17];
+        const AXES: [usize; 6] = [
+            E::ATTITUDE,
+            E::ATTITUDE + 1,
+            E::ATTITUDE + 2,
+            E::MOUNT,
+            E::MOUNT + 1,
+            E::MOUNT + 2,
+        ];
         let covariance = Matrix::<6, 6>::from_fn(|i, j| self.0[(AXES[i], AXES[j])]);
         let mut map = Matrix::<3, 6>::zeros();
         map.block_mut_at::<3, 3, 0, 0>().copy_from(sensor_error);
@@ -507,7 +515,7 @@ impl Conditioning<'_> {
         reset_covariance(&mut covariance, &delta);
         #[cfg(feature = "schmidt-turn")]
         if let Some(cross) = &mut turn_axis_cross {
-            for base in [6, 15] {
+            for base in [E::ATTITUDE, E::MOUNT] {
                 let angle = Vector::from_array([delta[base], delta[base + 1], delta[base + 2]]);
                 let reset = left_jacobian(&angle);
                 for column in 0..2 {
@@ -614,11 +622,15 @@ fn state_covariance(
 fn state_weight(prior: &Matrix<N, N>, axis: usize, row: &[f32]) -> [f32; N] {
     let mut out = [0.0; N];
     match axis {
-        0..=2 => weight_block::<0, 12>(prior, row, &mut out),
-        3..=5 => weight_block::<0, 15>(prior, row, &mut out),
-        6..=8 => {
-            weight_block::<6, 3>(prior, row, &mut out);
-            weight_block::<12, 3>(prior, row, &mut out);
+        E::POSITION..=E::POSITION_LAST => {
+            weight_block::<0, POSITION_TRANSITION_COLUMNS>(prior, row, &mut out)
+        }
+        E::VELOCITY..=E::VELOCITY_LAST => {
+            weight_block::<0, VELOCITY_TRANSITION_COLUMNS>(prior, row, &mut out)
+        }
+        E::ATTITUDE..=E::ATTITUDE_LAST => {
+            weight_block::<{ E::ATTITUDE }, 3>(prior, row, &mut out);
+            weight_block::<{ E::GYRO_CORRECTION }, 3>(prior, row, &mut out);
         }
         // The last twelve transition rows are exactly identity.
         _ => out.copy_from_slice(&prior.as_slice()[axis * N..(axis + 1) * N]),
@@ -646,11 +658,15 @@ fn weight_block<const START: usize, const LEN: usize>(
 fn state_prior_cross(axis: usize, weighted: &[f32; N], right: &[f32]) -> f32 {
     let mut prior = 0.0;
     match axis {
-        0..=2 => dot_block::<0, 12>(weighted, right, &mut prior),
-        3..=5 => dot_block::<0, 15>(weighted, right, &mut prior),
-        6..=8 => {
-            dot_block::<6, 3>(weighted, right, &mut prior);
-            dot_block::<12, 3>(weighted, right, &mut prior);
+        E::POSITION..=E::POSITION_LAST => {
+            dot_block::<0, POSITION_TRANSITION_COLUMNS>(weighted, right, &mut prior)
+        }
+        E::VELOCITY..=E::VELOCITY_LAST => {
+            dot_block::<0, VELOCITY_TRANSITION_COLUMNS>(weighted, right, &mut prior)
+        }
+        E::ATTITUDE..=E::ATTITUDE_LAST => {
+            dot_block::<{ E::ATTITUDE }, 3>(weighted, right, &mut prior);
+            dot_block::<{ E::GYRO_CORRECTION }, 3>(weighted, right, &mut prior);
         }
         _ => prior = weighted[axis],
     }
@@ -662,8 +678,8 @@ fn state_prior_cross(axis: usize, weighted: &[f32; N], right: &[f32]) -> f32 {
 #[inline]
 fn state_noise_start(axis: usize) -> usize {
     match axis {
-        0..=8 => N,
-        9..=14 | 18 => N + 6,
+        E::POSITION..=E::ATTITUDE_LAST => N,
+        E::ACCEL_CORRECTION..=E::GYRO_CORRECTION_LAST | E::DELAY => N + IMU_INPUT_DIM,
         _ => usize::MAX,
     }
 }
@@ -698,7 +714,7 @@ fn dot_noise(left: &[f32], right: &[f32]) -> f32 {
 }
 
 fn reset_covariance(covariance: &mut Matrix<N, N>, delta: &ErrorState) {
-    for base in [6, 15] {
+    for base in [E::ATTITUDE, E::MOUNT] {
         let rotation = Vector::from_array([delta[base], delta[base + 1], delta[base + 2]]);
         if rotation.iter().all(|&axis| axis == 0.0) {
             continue;

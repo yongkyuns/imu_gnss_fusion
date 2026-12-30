@@ -1,7 +1,7 @@
 {
   "name": "interval-conditioning",
   "title": "One physical interval, one joint correction",
-  "description": "The prior and one physical IMU mean produce a nominal trajectory and predicted error factor. Available GNSS and constraint blocks share the same prior, IMU and drift noise columns. Each physical block is gated before its accepted scalar rows are conditioned, retaining previous innovation directions. One rotation-error reset and UDU compression precede one nominal-state injection and atomic commit.",
+  "description": "The prior and one physical IMU mean produce a nominal trajectory and common error factors. GNSS and constraint blocks share the same prior, IMU and drift noise columns. Each physical block is gated before its accepted scalar rows are conditioned in a joint covariance triangle. Both rotation-error blocks are reset before the nominal state and dense covariance are committed.",
   "output": "docs/_static/diagrams/interval-conditioning.svg",
   "profile": "balanced",
   "direction": "DOWN",
@@ -90,10 +90,10 @@
     },
     {
       "id": "Reset",
-      "title": "Reset and compress",
+      "title": "Reset covariance",
       "subtitle": [
         "Both rotation-error blocks",
-        "One UDU factorization"
+        "Retain full cross-covariance"
       ],
       "role": "core",
       "row": 3,

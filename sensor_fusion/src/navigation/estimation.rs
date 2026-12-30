@@ -1,4 +1,6 @@
-//! A joint interval correction from the accepted physical observations.
+//! General factor-based joint conditioning, observation types and diagnostics.
+//! Streaming navigation uses the optimized dense conditioner in `dense.rs`.
+//! This module supplies initialization and the general numerical reference.
 //!
 //! State and residual rows share latent columns. This retains the correlation
 //! between prediction, GNSS lever velocity, rear-axle velocity and gyro-turn

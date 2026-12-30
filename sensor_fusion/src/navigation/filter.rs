@@ -2,17 +2,21 @@
 
 use super::config::{ConfigError, FilterConfig, MeasurementCovariance};
 use super::covariance::{NumericalError, Udu};
-use super::dense::{DenseConditioner, DenseCorrection, DenseCovariance, write_forecast};
-use super::estimation::{self, MeasurementKind, ObservationBlock, UpdateDiagnostics};
-use super::geodetic::{EARTH_RATE, Ecef, Mat3, Ned, Position};
-use super::measurement::{self, Model};
+use super::dense::DenseCovariance;
+#[cfg(test)]
+use super::estimation::MeasurementKind;
+use super::estimation::{self, UpdateDiagnostics};
+use super::geodetic::{Ecef, Mat3, Ned, Position};
+#[cfg(any(test, feature = "schmidt-turn"))]
+use super::measurement;
+use super::measurement::Model;
 use super::prediction::{ImuInput, Prediction, nominal_end};
 use super::state::{ErrorMatrix, ErrorState, ModelError, NominalState};
-#[cfg(not(feature = "std"))]
-#[allow(unused_imports)] // Tests or unified dependencies can also link std.
-use stack_algebra::Float as _;
 use stack_algebra::robotics::{Rotation, Vector3};
-use stack_algebra::{Factor, MapMut, Matrix, MatrixWrite, Vector, eye};
+use stack_algebra::{Matrix, MatrixWrite, Vector, eye};
+
+mod conditioning;
+mod sources;
 
 #[cfg(feature = "schmidt-turn")]
 #[path = "schmidt_turn.rs"]
@@ -27,9 +31,9 @@ use schmidt_turn::SchmidtTurnState;
 
 /// Maximum common factor: prior21 + IMU6 + four Gauss nodes*latent7 + receiver6
 /// + constraint4. None of these temporary noise coordinates are filter states.
-pub const FACTOR_COLUMNS: usize = 65;
+pub const FACTOR_COLUMNS: usize = sources::LATENT_SOURCE_START + 4 * 7 + 6 + 4;
 // Prediction uses prior21, IMU6 and up to two nodes with seven sources.
-const FORECAST_FACTOR_COLUMNS: usize = 21 + 6 + 2 * 7;
+const FORECAST_FACTOR_COLUMNS: usize = sources::LATENT_SOURCE_START + 2 * 7;
 // A vehicle-only correction can add four constraint noise columns.
 const IMU_FACTOR_COLUMNS: usize = FORECAST_FACTOR_COLUMNS + 4;
 
@@ -229,6 +233,13 @@ impl PendingCovariance {
     }
 }
 
+/// Constraint cadence candidate for the current interval. Persist only on success.
+struct ConstraintSchedule {
+    intervals: u16,
+    due: bool,
+    valid_duration: [f32; 2],
+}
+
 /// Allocation-free navigation filter. Configuration is immutable after creation.
 ///
 /// The caller associates observations with a not-yet-consumed aperture. A
@@ -327,7 +338,12 @@ impl NavigationFilter {
             return Ok(self.covariance);
         };
         let mut covariance = DenseCovariance(Matrix::zeros());
-        self.flush_covariance(batch, &mut covariance)?;
+        self.flush_covariance(
+            batch,
+            &mut covariance,
+            #[cfg(feature = "schmidt-turn")]
+            None,
+        )?;
         Ok(covariance)
     }
 
@@ -378,63 +394,10 @@ impl NavigationFilter {
         mut observations: Observations,
         measured_aperture_s: f32,
     ) -> Result<StepReport, FilterError> {
-        if !interval.start_s.is_finite()
-            || !interval.end_s.is_finite()
-            || interval.end_s <= interval.start_s
-        {
-            return Err(FilterError::InvalidEpoch);
-        }
-        if interval.start_s != self.epoch_s {
-            return Err(FilterError::NonContiguousInterval);
-        }
-        let dt = (interval.end_s - interval.start_s) as f32;
-        if !measured_aperture_s.is_finite() || measured_aperture_s < dt {
-            return Err(FilterError::InvalidObservation);
-        }
-        if dt > self.config.max_interval_s {
-            return Err(FilterError::IntervalTooLong);
-        }
-        let gnss_epoch_offset = if let Some(g) = observations.gnss {
-            if !g.stamp_s.is_finite()
-                || !g.position_e.is_finite()
-                || (g.velocity_projection.dimensions() > 0 && !g.velocity_e.is_finite())
-            {
-                return Err(FilterError::InvalidObservation);
-            }
-            if self.last_gnss_stamp_s.is_some_and(|last| g.stamp_s <= last) {
-                return Err(FilterError::DuplicateObservation);
-            }
-            let offset = g.stamp_s - interval.start_s;
-            if offset < 0.0 || offset > interval.end_s - interval.start_s {
-                return Err(FilterError::ObservationOutsideInterval);
-            }
-            Some(offset as f32)
-        } else {
-            None
-        };
-
-        // Track only elapsed eligible time. The skipped samples contribute no
-        // constraint residual, Jacobian or additional covariance factor.
-        let intervals = self.intervals_since_pseudo + 1;
-        let pseudo_due = intervals == self.config.pseudo_measurement_stride.get();
-        let valid = [
-            observations.constraints.rear_axle,
-            observations.constraints.gyro_turn,
-        ];
-        let valid_duration = core::array::from_fn(|family| {
-            if valid[family] {
-                self.pseudo_valid_duration_s[family] + dt
-            } else {
-                0.
-            }
-        });
-        if !valid_duration
-            .iter()
-            .all(|duration: &f32| duration.is_finite())
-        {
-            return Err(NumericalError::NonFinite.into());
-        }
-        if !pseudo_due {
+        let (dt, gnss_epoch_offset) =
+            self.validate_aperture(interval, observations.gnss, measured_aperture_s)?;
+        let schedule = self.constraint_schedule(observations.constraints, dt)?;
+        if !schedule.due {
             observations.constraints = ConstraintValidity::default();
         }
 
@@ -448,47 +411,7 @@ impl NavigationFilter {
                 .pending_covariance
                 .is_none_or(|batch| batch.duration + dt <= self.config.max_interval_s)
         {
-            let candidate =
-                nominal_end(&self.state, interval.input, dt)?.inject(&ErrorState::zeros())?;
-            let mut batch = self
-                .pending_covariance
-                .unwrap_or_else(|| PendingCovariance::new(self.state));
-            batch.add(interval.input, dt);
-            if !batch.force_integral.is_finite() || !batch.angular_integral.is_finite() {
-                return Err(NumericalError::NonFinite.into());
-            }
-            if batch.apertures == stride {
-                let mut candidate_covariance = DenseCovariance(Matrix::zeros());
-                #[cfg(feature = "schmidt-turn")]
-                let prediction = batch.prediction()?;
-                #[cfg(feature = "schmidt-turn")]
-                self.flush_covariance_prediction(&prediction, &mut candidate_covariance)?;
-                #[cfg(not(feature = "schmidt-turn"))]
-                self.flush_covariance(&batch, &mut candidate_covariance)?;
-                #[cfg(feature = "schmidt-turn")]
-                let schmidt_candidate = self
-                    .schmidt_turn
-                    .map(|state| state.forecast(&prediction))
-                    .transpose()?;
-                self.covariance = candidate_covariance;
-                #[cfg(feature = "schmidt-turn")]
-                {
-                    self.schmidt_turn = schmidt_candidate;
-                }
-                self.pending_covariance = None;
-            } else {
-                self.pending_covariance = Some(batch);
-            }
-            self.state = candidate;
-            self.epoch_s = interval.end_s;
-            self.intervals_since_pseudo = if pseudo_due { 0 } else { intervals };
-            self.pseudo_valid_duration_s = if pseudo_due { [0.; 2] } else { valid_duration };
-            return Ok(StepReport {
-                epoch_s: interval.end_s,
-                diagnostics: UpdateDiagnostics::default(),
-                timing_rejected: false,
-                correction: ErrorState::zeros(),
-            });
+            return self.advance_prediction_batch(interval, dt, stride, schedule);
         }
 
         // Materialize any preceding unobserved batch before conditioning the
@@ -498,18 +421,12 @@ impl NavigationFilter {
         let mut schmidt_candidate = self.schmidt_turn;
         let prior = if let Some(batch) = &self.pending_covariance {
             forecast = DenseCovariance(Matrix::zeros());
-            #[cfg(feature = "schmidt-turn")]
-            let prediction = batch.prediction()?;
-            #[cfg(feature = "schmidt-turn")]
-            self.flush_covariance_prediction(&prediction, &mut forecast)?;
-            #[cfg(not(feature = "schmidt-turn"))]
-            self.flush_covariance(batch, &mut forecast)?;
-            #[cfg(feature = "schmidt-turn")]
-            {
-                schmidt_candidate = schmidt_candidate
-                    .map(|state| state.forecast(&prediction))
-                    .transpose()?;
-            }
+            self.flush_covariance(
+                batch,
+                &mut forecast,
+                #[cfg(feature = "schmidt-turn")]
+                Some(&mut schmidt_candidate),
+            )?;
             &forecast
         } else {
             &self.covariance
@@ -519,40 +436,18 @@ impl NavigationFilter {
         let prediction_storage = Prediction::new(&self.state, interval.input, dt);
         let prediction = prediction_storage.as_ref().map_err(|error| *error)?;
         #[cfg(feature = "schmidt-turn")]
-        let correction_storage = {
-            let direct_axis = schmidt_candidate
-                .as_ref()
-                .filter(|state| state.needs_direct_moments(observations));
-            if observations.gnss.is_some() {
-                self.condition_with_capacity::<FACTOR_COLUMNS>(
-                    prior,
-                    prediction,
-                    observations,
-                    gnss_epoch_offset,
-                    measured_aperture_s,
-                    valid_duration,
-                    direct_axis,
-                )
-            } else {
-                self.condition_with_capacity::<IMU_FACTOR_COLUMNS>(
-                    prior,
-                    prediction,
-                    observations,
-                    None,
-                    measured_aperture_s,
-                    valid_duration,
-                    direct_axis,
-                )
-            }
-        };
-        #[cfg(not(feature = "schmidt-turn"))]
+        let direct_axis = schmidt_candidate
+            .as_ref()
+            .filter(|state| state.needs_direct_moments(observations));
         let correction_storage = self.condition(
             prior,
             prediction,
             observations,
             gnss_epoch_offset,
             measured_aperture_s,
-            valid_duration,
+            schedule.valid_duration,
+            #[cfg(feature = "schmidt-turn")]
+            direct_axis,
         );
         let correction = correction_storage.as_ref().map_err(|error| *error)?;
         #[cfg(feature = "schmidt-turn")]
@@ -573,8 +468,7 @@ impl NavigationFilter {
         }
         self.pending_covariance = None;
         self.epoch_s = interval.end_s;
-        self.intervals_since_pseudo = if pseudo_due { 0 } else { intervals };
-        self.pseudo_valid_duration_s = if pseudo_due { [0.; 2] } else { valid_duration };
+        self.commit_schedule(schedule);
         if let Some(g) = observations.gnss {
             self.last_gnss_stamp_s = Some(g.stamp_s);
         }
@@ -586,590 +480,143 @@ impl NavigationFilter {
         })
     }
 
-    #[inline(never)]
-    fn flush_covariance(
+    #[inline(always)]
+    fn validate_aperture(
         &self,
-        batch: &PendingCovariance,
-        candidate: &mut DenseCovariance,
-    ) -> Result<(), FilterError> {
-        let prediction = batch.prediction()?;
-        self.flush_covariance_prediction(&prediction, candidate)
-    }
-
-    #[cfg_attr(feature = "diagnostic-innovations", inline(never))]
-    #[cfg_attr(not(feature = "diagnostic-innovations"), inline(always))]
-    fn flush_covariance_prediction(
-        &self,
-        prediction: &Prediction,
-        candidate: &mut DenseCovariance,
-    ) -> Result<(), FilterError> {
-        let white = self.config.noise.imu.factor();
-        let mut factor = Factor::<21, FORECAST_FACTOR_COLUMNS>::zero();
-        prediction.forecast_factors(&white, &mut factor);
-        scale_sample_noise(&mut factor, 1.0 / prediction.dt.sqrt());
-        let midpoint = prediction.state_at(prediction.dt * 0.5)?;
-        let latent = LatentQuadrature::new(prediction, &midpoint, &self.config, None);
-        latent.fill_error(prediction.dt, &mut factor);
-        write_forecast(&self.covariance, &factor, 27 + latent.columns(), candidate)?;
-        Ok(())
-    }
-
-    #[cfg(any(test, not(feature = "schmidt-turn")))]
-    fn condition(
-        &self,
-        covariance: &DenseCovariance,
-        prediction: &Prediction,
-        observations: Observations,
-        gnss_epoch_offset: Option<f32>,
+        interval: ImuInterval,
+        gnss: Option<GnssObservation>,
         measured_aperture_s: f32,
-        pseudo_valid_duration_s: [f32; 2],
-    ) -> Result<DenseCorrection, FilterError> {
-        if observations.gnss.is_some() {
-            self.condition_with_capacity::<FACTOR_COLUMNS>(
-                covariance,
-                prediction,
-                observations,
-                gnss_epoch_offset,
-                measured_aperture_s,
-                pseudo_valid_duration_s,
-                #[cfg(feature = "schmidt-turn")]
-                None,
-            )
-        } else {
-            self.condition_with_capacity::<IMU_FACTOR_COLUMNS>(
-                covariance,
-                prediction,
-                observations,
-                None,
-                measured_aperture_s,
-                pseudo_valid_duration_s,
-                #[cfg(feature = "schmidt-turn")]
-                None,
-            )
-        }
-    }
-
-    // Keep the larger receiver source factor out of the common IMU stack.
-    #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
-    fn condition_with_capacity<const C: usize>(
-        &self,
-        covariance: &DenseCovariance,
-        prediction: &Prediction,
-        observations: Observations,
-        gnss_epoch_offset: Option<f32>,
-        measured_aperture_s: f32,
-        pseudo_valid_duration_s: [f32; 2],
-        #[cfg(feature = "schmidt-turn")] direct_axis: Option<&SchmidtTurnState>,
-    ) -> Result<DenseCorrection, FilterError> {
-        #[cfg(feature = "schmidt-turn")]
-        let axis_moments;
-        let mut update =
-            DenseConditioner::<C>::new(self.config.calibration.considered(), covariance);
-        let white = self.config.noise.imu.factor();
-        let mean_scale = 1.0 / measured_aperture_s.sqrt();
-        prediction.forecast_factors(&white, &mut update.error);
-        scale_sample_noise(&mut update.error, mean_scale);
-        let midpoint = prediction.state_at(prediction.dt * 0.5)?;
-        #[cfg(feature = "schmidt-turn")]
+    ) -> Result<(f32, Option<f32>), FilterError> {
+        if !interval.start_s.is_finite()
+            || !interval.end_s.is_finite()
+            || interval.end_s <= interval.start_s
         {
-            axis_moments = direct_axis.map(|state| {
-                state.direct_moments(prediction, &midpoint, observations.constraints.gyro_turn)
-            });
-            update.turn_axis = axis_moments.as_ref();
+            return Err(FilterError::InvalidEpoch);
         }
-        let latent = LatentQuadrature::new(prediction, &midpoint, &self.config, gnss_epoch_offset);
-        latent.fill_error(prediction.dt, &mut update.error);
-        let rear_column = 27 + latent.columns();
-        let turn_column = rear_column
-            + if observations.constraints.rear_axle {
-                2
-            } else {
-                0
-            };
-        let receiver_column = turn_column
-            + if observations.constraints.gyro_turn {
-                2
-            } else {
-                0
-            };
-        update.columns = receiver_column + if observations.gnss.is_some() { 6 } else { 0 };
-        debug_assert!(update.columns <= C);
-        let sources = ApertureSources {
-            white: &white,
-            mean_scale,
-            pseudo_valid_duration_s,
-            latent: &latent,
-            rear_column,
-            turn_column,
-            receiver_column,
-        };
-        if let (Some(gnss), Some(offset)) = (observations.gnss, gnss_epoch_offset) {
-            self.condition_receiver(
-                &mut update,
-                prediction,
-                &midpoint,
-                &sources,
-                gnss,
-                offset,
-                observations.constraints,
-            )?;
+        if interval.start_s != self.epoch_s {
+            return Err(FilterError::NonContiguousInterval);
+        }
+        let dt = (interval.end_s - interval.start_s) as f32;
+        if !measured_aperture_s.is_finite() || measured_aperture_s < dt {
+            return Err(FilterError::InvalidObservation);
+        }
+        if dt > self.config.max_interval_s {
+            return Err(FilterError::IntervalTooLong);
+        }
+        let gnss_epoch_offset = if let Some(g) = gnss {
+            if !g.stamp_s.is_finite()
+                || !g.position_e.is_finite()
+                || (g.velocity_projection.dimensions() > 0 && !g.velocity_e.is_finite())
+            {
+                return Err(FilterError::InvalidObservation);
+            }
+            if self.last_gnss_stamp_s.is_some_and(|last| g.stamp_s <= last) {
+                return Err(FilterError::DuplicateObservation);
+            }
+            let offset = g.stamp_s - interval.start_s;
+            if offset < 0.0 || offset > interval.end_s - interval.start_s {
+                return Err(FilterError::ObservationOutsideInterval);
+            }
+            Some(offset as f32)
         } else {
-            self.condition_constraints(
-                &mut update,
-                prediction,
-                &midpoint,
-                &sources,
-                observations.constraints,
-            )?;
-        }
-        Ok(update.finish(rear_column)?)
+            None
+        };
+        Ok((dt, gnss_epoch_offset))
     }
 
-    // The receiver model is evaluated once. Build and gate one physical block
-    // at a time; retain only its prepared innovations for subsequent blocks.
-    #[inline(never)]
-    #[allow(clippy::too_many_arguments, clippy::op_ref)]
-    fn condition_receiver<const C: usize>(
+    #[inline(always)]
+    fn constraint_schedule(
         &self,
-        update: &mut DenseConditioner<'_, C>,
-        prediction: &Prediction,
-        midpoint: &NominalState,
-        sources: &ApertureSources<'_>,
-        gnss: GnssObservation,
-        offset: f32,
         validity: ConstraintValidity,
-    ) -> Result<(), FilterError> {
-        let dense = prediction.dense(offset)?;
-        let mut instantaneous =
-            measurement::gnss_at_timestamp(&dense.state, prediction.input, &self.config.geometry);
-        let mut model = Prediction::transport_gnss(&dense, &instantaneous);
-        gnss.velocity_projection.apply(&mut model);
-        gnss.velocity_projection.apply(&mut instantaneous);
-        let local_h = instantaneous.h;
-
-        let gates = self.config.gates.limits();
-        let dimensions = gnss.velocity_projection.dimensions();
-        let noise = gnss.covariance.factor();
-        let mut velocity = ObservationBlock::<C, 3>::zero(dimensions);
-        if dimensions != 0 {
-            let projected = gnss.velocity_projection.matrix() * gnss.velocity_e.as_vector();
-            for row in 0..dimensions {
-                velocity.residual[row] = projected[row] - model.value[row + 3] as f32;
-            }
-            sources.fill_block(&mut velocity, &model, 3, &local_h, offset, false);
-            add_block_noise(&mut velocity, &noise, 3, sources.receiver_column, 1.0);
-            let gate = if dimensions == 2 {
-                self.config.gates.gnss_horizontal_velocity
+        dt: f32,
+    ) -> Result<ConstraintSchedule, FilterError> {
+        // Track only elapsed eligible time. The skipped samples contribute no
+        // constraint residual, Jacobian or additional covariance factor.
+        let intervals = self.intervals_since_pseudo + 1;
+        let pseudo_due = intervals == self.config.pseudo_measurement_stride.get();
+        let valid = [validity.rear_axle, validity.gyro_turn];
+        let valid_duration = core::array::from_fn(|family| {
+            if valid[family] {
+                self.pseudo_valid_duration_s[family] + dt
             } else {
-                gates[MeasurementKind::GnssVelocity.index()]
-            };
-            update.update(&velocity, MeasurementKind::GnssVelocity, gate)?;
+                0.
+            }
+        });
+        if !valid_duration
+            .iter()
+            .all(|duration: &f32| duration.is_finite())
+        {
+            return Err(NumericalError::NonFinite.into());
         }
-
-        let mut position = ObservationBlock::<C, 3>::zero(3);
-        for row in 0..3 {
-            position.residual[row] = (gnss.position_e[row] - model.value[row]) as f32;
-        }
-        sources.fill_block(&mut position, &model, 0, &local_h, offset, false);
-        add_block_noise(&mut position, &noise, 0, sources.receiver_column, 1.0);
-        update.update(
-            &position,
-            MeasurementKind::GnssPosition,
-            gates[MeasurementKind::GnssPosition.index()],
-        )?;
-        self.condition_constraints(update, prediction, midpoint, sources, validity)
+        Ok(ConstraintSchedule {
+            intervals,
+            due: pseudo_due,
+            valid_duration,
+        })
     }
 
-    #[inline(never)]
-    fn condition_constraints<const C: usize>(
-        &self,
-        update: &mut DenseConditioner<'_, C>,
-        prediction: &Prediction,
-        midpoint: &NominalState,
-        sources: &ApertureSources<'_>,
-        validity: ConstraintValidity,
-    ) -> Result<(), FilterError> {
-        if !validity.rear_axle && !validity.gyro_turn {
-            return Ok(());
-        }
-        let model = prediction.integrated_constraints_selected(
-            &self.config.geometry,
-            validity.rear_axle,
-            validity.gyro_turn,
-        );
-        let local_h = if sources.latent.columns() != 0 {
-            measurement::constraints_selected(
-                midpoint,
-                prediction.input,
-                &self.config.geometry,
-                validity.rear_axle,
-                validity.gyro_turn,
-            )
-            .h
+    #[inline(always)]
+    fn commit_schedule(&mut self, schedule: ConstraintSchedule) {
+        self.intervals_since_pseudo = if schedule.due { 0 } else { schedule.intervals };
+        self.pseudo_valid_duration_s = if schedule.due {
+            [0.; 2]
         } else {
-            Matrix::zeros()
+            schedule.valid_duration
         };
-        // A selected constraint average has independent covariance R/T.
-        // Its residual is integrated over the raw aperture h, giving the
-        // factor sqrt(h)*sqrt(h/T)*sqrt(R). Shared sources are unchanged.
-        let scale = |family: usize| {
-            prediction.dt.sqrt() * (prediction.dt / sources.pseudo_valid_duration_s[family]).sqrt()
-        };
-        let gates = self.config.gates.limits();
+    }
 
-        // Reverse physical and scalar order matches the existing conditioner.
-        let mut turn = ObservationBlock::<C, 2>::zero(if validity.gyro_turn { 2 } else { 0 });
-        if validity.gyro_turn {
-            for row in 0..2 {
-                turn.residual[row] = -model.value[row + 2] as f32;
-            }
-            sources.fill_block(&mut turn, &model, 2, &local_h, prediction.dt, true);
-            add_block_noise(
-                &mut turn,
-                &self.config.noise.gyro_turn.factor(),
-                0,
-                sources.turn_column,
-                scale(1),
-            );
-            update.update(
-                &turn,
-                MeasurementKind::GyroTurn,
-                gates[MeasurementKind::GyroTurn.index()],
+    // Keep prediction-only batch storage outside the aided-update frame.
+    #[inline(never)]
+    fn advance_prediction_batch(
+        &mut self,
+        interval: ImuInterval,
+        dt: f32,
+        stride: u16,
+        schedule: ConstraintSchedule,
+    ) -> Result<StepReport, FilterError> {
+        let candidate =
+            nominal_end(&self.state, interval.input, dt)?.inject(&ErrorState::zeros())?;
+        let mut batch = self
+            .pending_covariance
+            .unwrap_or_else(|| PendingCovariance::new(self.state));
+        batch.add(interval.input, dt);
+        if !batch.force_integral.is_finite() || !batch.angular_integral.is_finite() {
+            return Err(NumericalError::NonFinite.into());
+        }
+        if batch.apertures == stride {
+            let mut candidate_covariance = DenseCovariance(Matrix::zeros());
+            #[cfg(feature = "schmidt-turn")]
+            let mut schmidt_candidate = self.schmidt_turn;
+            self.flush_covariance(
+                &batch,
+                &mut candidate_covariance,
+                #[cfg(feature = "schmidt-turn")]
+                Some(&mut schmidt_candidate),
             )?;
-        }
-        if validity.rear_axle {
-            let mut rear = ObservationBlock::<C, 2>::zero(2);
-            for row in 0..2 {
-                rear.residual[row] = -model.value[row] as f32;
+            self.covariance = candidate_covariance;
+            #[cfg(feature = "schmidt-turn")]
+            {
+                self.schmidt_turn = schmidt_candidate;
             }
-            sources.fill_block(&mut rear, &model, 0, &local_h, prediction.dt, true);
-            add_block_noise(
-                &mut rear,
-                &self.config.noise.rear_axle.factor(),
-                0,
-                sources.rear_column,
-                scale(0),
-            );
-            update.update(
-                &rear,
-                MeasurementKind::RearAxleVelocity,
-                gates[MeasurementKind::RearAxleVelocity.index()],
-            )?;
+            self.pending_covariance = None;
+        } else {
+            self.pending_covariance = Some(batch);
         }
-        Ok(())
-    }
-}
-
-/// Immutable source maps, shared by every physical measurement of one aperture.
-struct ApertureSources<'a> {
-    white: &'a Matrix<6, 6>,
-    mean_scale: f32,
-    pseudo_valid_duration_s: [f32; 2],
-    latent: &'a LatentQuadrature,
-    rear_column: usize,
-    turn_column: usize,
-    receiver_column: usize,
-}
-
-impl ApertureSources<'_> {
-    fn fill_block<const C: usize, const M: usize, const N: usize>(
-        &self,
-        block: &mut ObservationBlock<C, M>,
-        model: &Model<N>,
-        first: usize,
-        local_h: &Matrix<N, 21>,
-        epoch: f32,
-        integrated: bool,
-    ) {
-        for row in 0..block.rows {
-            let axis = first + row;
-            let h = model.h.block::<1, 21>(axis, 0).expect("observation axis");
-            let d = model.d.block::<1, 6>(axis, 0).expect("observation axis");
-            let destination = block.factor.row_mut(row);
-            for (column, value) in destination[..21].iter_mut().enumerate() {
-                *value = h[(0, column)];
-            }
-            self.white.upper_triangular().premul_into(
-                &d,
-                &mut MapMut::<1, 6, _>::from_slice(&mut destination[21..27])
-                    .expect("IMU columns fit"),
-            );
-            for value in &mut destination[21..27] {
-                *value *= self.mean_scale;
-            }
-        }
-        self.latent
-            .fill_block(block, first, local_h, epoch, integrated);
-    }
-}
-
-fn add_block_noise<const C: usize, const M: usize, const K: usize>(
-    block: &mut ObservationBlock<C, M>,
-    noise: &Matrix<K, K>,
-    first: usize,
-    column: usize,
-    scale: f32,
-) {
-    for row in 0..block.rows {
-        for c in 0..K {
-            block.factor[row][column + c] = noise[(first + row, c)] * scale;
-        }
-    }
-}
-
-fn scale_sample_noise<const C: usize>(error: &mut Factor<21, C>, scale: f32) {
-    for row in error.rows_mut().take(9) {
-        for value in &mut row[21..27] {
-            *value *= scale;
-        }
-    }
-}
-
-/// Nonzero coefficients of B, AB and A^2B for one driving-noise source.
-/// Store these once, then construct only the currently needed source vector.
-#[derive(Clone, Copy)]
-struct DrivingResponse {
-    bias_clock: Vector<7>,
-    acceleration: Vector3<Ecef>,
-    angular_rate: Vector3<Ecef>,
-    acceleration_rate: Vector3<Ecef>,
-    angular_rate_rate: Vector3<Ecef>,
-}
-
-impl DrivingResponse {
-    const ZERO: Self = Self {
-        bias_clock: Vector::from_columns([[0.0; 7]]),
-        acceleration: Vector3::from_array([0.0; 3]),
-        angular_rate: Vector3::from_array([0.0; 3]),
-        acceleration_rate: Vector3::from_array([0.0; 3]),
-        angular_rate_rate: Vector3::from_array([0.0; 3]),
-    };
-
-    fn project<const N: usize>(
-        &self,
-        h: &Matrix<N, 21>,
-        row: usize,
-        include_quadratic: bool,
-    ) -> [f32; 3] {
-        // Only the nonzero blocks of B, AB and A²B can contribute.
-        let mut constant = h[(row, 18)] * self.bias_clock[6];
-        let mut linear = 0.;
-        let mut quadratic = 0.;
-        for axis in 0..3 {
-            let velocity = h[(row, 3 + axis)];
-            let attitude = h[(row, 6 + axis)];
-            constant += h[(row, 9 + axis)] * self.bias_clock[axis]
-                + h[(row, 12 + axis)] * self.bias_clock[3 + axis];
-            linear += velocity * self.acceleration[axis] + attitude * self.angular_rate[axis];
-            if include_quadratic {
-                quadratic += h[(row, axis)] * self.acceleration[axis]
-                    + velocity * self.acceleration_rate[axis]
-                    + attitude * self.angular_rate_rate[axis];
-            }
-        }
-        [constant, linear, quadratic]
-    }
-}
-
-/// Positive second-order frozen-system quadrature, split at the receiver epoch.
-/// The source order is invariant across prediction and every observation.
-struct LatentQuadrature {
-    responses: [DrivingResponse; 7],
-    source_count: usize,
-    nodes: [(f32, f32); 4],
-    node_count: usize,
-}
-
-impl LatentQuadrature {
-    fn new(
-        prediction: &Prediction,
-        midpoint: &NominalState,
-        config: &FilterConfig,
-        gnss_epoch_offset: Option<f32>,
-    ) -> Self {
-        let intensity = config.noise.bias_clock.factor();
-        let mut result = Self {
-            responses: [DrivingResponse::ZERO; 7],
-            source_count: 0,
-            nodes: [(0.0, 0.0); 4],
-            node_count: 0,
-        };
-        let force = midpoint
-            .q_es
-            .rotate(prediction.input.specific_force + midpoint.b_f);
-        for c in 0..7 {
-            if intensity[(c, c)] == 0.0 {
-                continue;
-            }
-            let acceleration = midpoint.q_es.rotate(Vector3::from_array([
-                intensity[(0, c)],
-                intensity[(1, c)],
-                intensity[(2, c)],
-            ]));
-            let angular_rate = midpoint.q_es.rotate(Vector3::from_array([
-                intensity[(3, c)],
-                intensity[(4, c)],
-                intensity[(5, c)],
-            ]));
-            let coriolis = EARTH_RATE.cross(&acceleration);
-            let attitude_acceleration = force.cross(&angular_rate);
-            let earth_rotation = EARTH_RATE.cross(&angular_rate);
-            result.responses[result.source_count] = DrivingResponse {
-                bias_clock: Vector::from_fn(|row, _| intensity[(row, c)]),
-                acceleration,
-                angular_rate,
-                acceleration_rate: Vector3::from_array(core::array::from_fn(|row| {
-                    -2.0 * coriolis[row] - attitude_acceleration[row]
-                })),
-                angular_rate_rate: -earth_rotation,
-            };
-            result.source_count += 1;
-        }
-        if result.source_count != 0 {
-            let split = gnss_epoch_offset.unwrap_or(prediction.dt);
-            for (lo, hi) in [(0.0, split), (split, prediction.dt)] {
-                if hi <= lo {
-                    continue;
-                }
-                let scale = ((hi - lo) * 0.5).sqrt();
-                for node in [0.211_324_87_f32, 0.788_675_1_f32] {
-                    result.nodes[result.node_count] = (lo + node * (hi - lo), scale);
-                    result.node_count += 1;
-                }
-            }
-        }
-        result
-    }
-
-    fn columns(&self) -> usize {
-        self.source_count * self.node_count
-    }
-
-    fn fill_error<const C: usize>(&self, dt: f32, error: &mut Factor<21, C>) {
-        for (source, response) in self.responses[..self.source_count].iter().enumerate() {
-            for (node, &(impulse, scale)) in self.nodes[..self.node_count].iter().enumerate() {
-                let remaining = dt - impulse;
-                let quadratic = 0.5 * remaining * remaining;
-                let column = 27 + node * self.source_count + source;
-                for axis in 0..3 {
-                    error[(axis, column)] = scale * (quadratic * response.acceleration[axis]);
-                    error[(3 + axis, column)] = scale
-                        * (remaining * response.acceleration[axis]
-                            + quadratic * response.acceleration_rate[axis]);
-                    error[(6 + axis, column)] = scale
-                        * (remaining * response.angular_rate[axis]
-                            + quadratic * response.angular_rate_rate[axis]);
-                    error[(9 + axis, column)] = scale * response.bias_clock[axis];
-                    error[(12 + axis, column)] = scale * response.bias_clock[3 + axis];
-                }
-                error[(18, column)] = scale * response.bias_clock[6];
-            }
-        }
-    }
-
-    fn fill_block<const C: usize, const M: usize, const N: usize>(
-        &self,
-        block: &mut ObservationBlock<C, M>,
-        first: usize,
-        h: &Matrix<N, 21>,
-        epoch: f32,
-        integrated: bool,
-    ) {
-        // GNSS sees only nodes before its capture epoch. A vehicle
-        // constraint integrates the response up to the aperture end.
-        let mut weights = [([0.; 3], 0.); 4];
-        let mut nodes = 0;
-        for &(impulse, scale) in &self.nodes[..self.node_count] {
-            if impulse > epoch {
-                break;
-            }
-            let span = epoch - impulse;
-            let half_span_squared = 0.5 * span * span;
-            let coefficients = if integrated {
-                [span, half_span_squared, 0.]
-            } else {
-                [1., span, half_span_squared]
-            };
-            weights[nodes] = (coefficients, scale);
-            nodes += 1;
-        }
-        if nodes == 0 {
-            return;
-        }
-
-        for (source, response) in self.responses[..self.source_count].iter().enumerate() {
-            for row in 0..block.rows {
-                let [constant, linear, quadratic] = response.project(h, first + row, !integrated);
-                let destination = block.factor.row_mut(row);
-                for (node, &([w0, w1, w2], scale)) in weights[..nodes].iter().enumerate() {
-                    let column = 27 + node * self.source_count + source;
-                    destination[column] = scale * (w0 * constant + w1 * linear + w2 * quadratic);
-                }
-            }
-        }
+        self.state = candidate;
+        self.epoch_s = interval.end_s;
+        self.commit_schedule(schedule);
+        Ok(StepReport {
+            epoch_s: interval.end_s,
+            diagnostics: UpdateDiagnostics::default(),
+            timing_rejected: false,
+            correction: ErrorState::zeros(),
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn latent_observation_projection_matches_dense_response() {
-        fn basis(response: &DrivingResponse) -> (ErrorState, ErrorState, ErrorState) {
-            let mut b = ErrorState::zeros();
-            let mut ab = ErrorState::zeros();
-            let mut aab = ErrorState::zeros();
-            for row in 0..3 {
-                b[9 + row] = response.bias_clock[row];
-                b[12 + row] = response.bias_clock[3 + row];
-                ab[3 + row] = response.acceleration[row];
-                ab[6 + row] = response.angular_rate[row];
-                aab[row] = response.acceleration[row];
-                aab[3 + row] = response.acceleration_rate[row];
-                aab[6 + row] = response.angular_rate_rate[row];
-            }
-            b[18] = response.bias_clock[6];
-            (b, ab, aab)
-        }
-
-        let mut latent = LatentQuadrature {
-            responses: [DrivingResponse::ZERO; 7],
-            source_count: 1,
-            nodes: [(0.001, 0.08), (0.004, 0.03), (0.007, 0.045), (0.009, 0.028)],
-            node_count: 4,
-        };
-        latent.responses[0] = DrivingResponse {
-            bias_clock: Vector::from_array([0.2, -0.1, 0.3, -0.4, 0.5, 0.6, 0.7]),
-            acceleration: Vector3::new(0.1, -0.5, 0.2),
-            angular_rate: Vector3::new(-0.3, 0.4, 0.8),
-            acceleration_rate: Vector3::new(0.4, 0.2, -0.6),
-            angular_rate_rate: Vector3::new(0.3, -0.2, 0.9),
-        };
-        let h = Matrix::<4, 21>::from_fn(|r, c| ((r * 7 + c * 3) % 19) as f32 * 0.13 - 1.);
-        let (b, ab, aab) = basis(&latent.responses[0]);
-        for (epoch, integrated) in [(0., false), (0.008, false), (0.01, true)] {
-            let mut block = ObservationBlock::<31, 2>::zero(2);
-            latent.fill_block(&mut block, 1, &h, epoch, integrated);
-            for (node, &(impulse, scale)) in latent.nodes.iter().enumerate() {
-                for row in 0..2 {
-                    let expected = if impulse > epoch {
-                        0.
-                    } else {
-                        let span = epoch - impulse;
-                        let direction = if integrated {
-                            b * span + ab * (0.5 * span * span)
-                        } else {
-                            b + ab * span + aab * (0.5 * span * span)
-                        };
-                        scale * (h.block::<1, 21>(1 + row, 0).unwrap() * direction)[0]
-                    };
-                    assert!((block.factor[(row, 27 + node)] - expected).abs() < 2e-8);
-                }
-            }
-        }
-    }
 
     #[test]
     fn velocity_projection_preserves_ecef_and_selects_observed_rows() {
@@ -1365,10 +812,19 @@ mod tests {
                     None,
                     batch.duration,
                     [0.0; 2],
+                    #[cfg(feature = "schmidt-turn")]
+                    None,
                 )
                 .unwrap();
             let mut candidate = DenseCovariance(Matrix::zeros());
-            filter.flush_covariance(&batch, &mut candidate).unwrap();
+            filter
+                .flush_covariance(
+                    &batch,
+                    &mut candidate,
+                    #[cfg(feature = "schmidt-turn")]
+                    None,
+                )
+                .unwrap();
             assert_eq!(candidate.0, reference.estimate.covariance.0);
             assert_eq!(filter.covariance().to_covariance(), prior);
         }
@@ -1471,6 +927,8 @@ mod tests {
                     None,
                     0.01,
                     [0.01; 2],
+                    #[cfg(feature = "schmidt-turn")]
+                    None,
                 )
                 .unwrap();
             let full = filter

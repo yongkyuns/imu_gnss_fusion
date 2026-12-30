@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="716" height="750" viewBox="0 0 716 750" role="img" aria-labelledby="interval-conditioning-title" aria-describedby="interval-conditioning-description">
   <title id="interval-conditioning-title">One physical interval, one joint correction</title>
-  <desc id="interval-conditioning-description">The prior and one physical IMU mean produce a nominal trajectory and predicted error factor. Available GNSS and constraint blocks share the same prior, IMU and drift noise columns. Each physical block is gated before its accepted scalar rows are conditioned, retaining previous innovation directions. One rotation-error reset and UDU compression precede one nominal-state injection and atomic commit.</desc>
+  <desc id="interval-conditioning-description">The prior and one physical IMU mean produce a nominal trajectory and common error factors. GNSS and constraint blocks share the same prior, IMU and drift noise columns. Each physical block is gated before its accepted scalar rows are conditioned in a joint covariance triangle. Both rotation-error blocks are reset before the nominal state and dense covariance are committed.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" markerWidth="6" markerHeight="6" refX="9" refY="5" orient="auto" markerUnits="strokeWidth">
       <path d="M 0 0 L 10 5 L 0 10 Z" fill="#7db4ff"/>
@@ -35,9 +35,9 @@
 <text x="204" y="394.0" text-anchor="middle" font-size="14" font-weight="400" fill="#b8c4d8">Retain earlier innovation directions</text>
 <text x="204" y="411.0" text-anchor="middle" font-size="14" font-weight="400" fill="#b8c4d8">Accumulate one joint correction</text></g>
 <g><rect x="64" y="484" width="280" height="86" rx="10" fill="#101a2c" stroke="#7db4ff" stroke-width="2" />
-<text x="204" y="517.0" text-anchor="middle" font-size="18" font-weight="600" fill="#e6edf7">Reset and compress</text>
+<text x="204" y="517.0" text-anchor="middle" font-size="18" font-weight="600" fill="#e6edf7">Reset covariance</text>
 <text x="204" y="534.0" text-anchor="middle" font-size="14" font-weight="400" fill="#b8c4d8">Both rotation-error blocks</text>
-<text x="204" y="551.0" text-anchor="middle" font-size="14" font-weight="400" fill="#b8c4d8">One UDU factorization</text></g>
+<text x="204" y="551.0" text-anchor="middle" font-size="14" font-weight="400" fill="#b8c4d8">Retain full cross-covariance</text></g>
 <g><rect x="64" y="624" width="280" height="86" rx="10" fill="#101a2c" stroke="#79b9ac" stroke-width="2" />
 <text x="204" y="657.0" text-anchor="middle" font-size="18" font-weight="600" fill="#e6edf7">Inject and commit</text>
 <text x="204" y="674.0" text-anchor="middle" font-size="14" font-weight="400" fill="#b8c4d8">Nominal state · covariance · epoch</text>
